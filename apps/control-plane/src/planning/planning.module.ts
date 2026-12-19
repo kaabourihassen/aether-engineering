@@ -3,7 +3,11 @@ import type { Request } from 'express';
 import { ApprovalsModule } from '../approvals/approvals.module.js';
 import { Auth, Roles } from '../auth/auth.types.js';
 import { sessionActor } from '../common/session.js';
+import { MemoryModule } from '../memory/memory.module.js';
 import { RunsModule } from '../runs/runs.module.js';
+import { TasksModule } from '../tasks/tasks.module.js';
+import { ArchitecturePolicy } from './architecture.policy.js';
+import { PlanRunsService } from './plan-runs.service.js';
 import { PlanningPolicy } from './planning.policy.js';
 import { PlanningService } from './planning.service.js';
 
@@ -22,9 +26,9 @@ export class PlanningController {
 }
 
 @Module({
-  imports: [RunsModule, ApprovalsModule],
+  imports: [RunsModule, ApprovalsModule, TasksModule, MemoryModule],
   controllers: [PlanningController],
-  providers: [PlanningService, PlanningPolicy],
+  providers: [PlanningService, PlanningPolicy, PlanRunsService, ArchitecturePolicy],
   exports: [PlanningService],
 })
 export class PlanningModule {}

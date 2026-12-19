@@ -4,7 +4,7 @@ import type { Actor } from '../audit/audit-hash.js';
 import { AuditService } from '../audit/audit.service.js';
 import { newId } from '../common/ids.js';
 import { ProblemException, problems } from '../common/problem.js';
-import { DB, type Db } from '../database/database.module.js';
+import { DB, type Db, type Tx } from '../database/database.module.js';
 import { type TaskRow, type TaskStatus, type TaskTransitionRow, taskTransitions, tasks } from '../database/schema.js';
 import { OutboxService } from '../outbox/outbox.service.js';
 import { actorClass } from './actor-class.js';
@@ -33,8 +33,9 @@ export class WorkflowService {
     private readonly outbox: OutboxService,
   ) {}
 
-  async transition(input: TransitionInput): Promise<{ task: TaskRow; transitionId: string }> {
-    return this.db.transaction(async (tx) => {
+  /** With `outer`, the transition runs in the caller's transaction (as a savepoint): workflow policies use this. */
+  async transition(input: TransitionInput, outer?: Tx): Promise<{ task: TaskRow; transitionId: string }> {
+    return (outer ?? this.db).transaction(async (tx) => {
       const [task] = await tx.select().from(tasks).where(eq(tasks.id, input.taskId)).for('update');
       if (!task) throw problems.notFound('Task');
       if (task.version !== input.expectedVersion) {
