@@ -1,0 +1,36 @@
+{
+  "taskId": "7f0c1a52-3b5e-4c1d-9a8e-2f4b6c8d0e11",
+  "branch": "aether/t1",
+  "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "objective": "create",
+  "summary": "done",
+  "filesChanged": [
+    {
+      "path": "src/a.ts",
+      "changeType": "added",
+      "purpose": "handler"
+    }
+  ],
+  "technicalDecisions": [
+    {
+      "decision": "zod",
+      "rationale": "validation"
+    }
+  ],
+  "testsExecuted": [
+    {
+      "testRunId": "7f0c1a52-3b5e-4c1d-9a8e-2f4b6c8d0e11",
+      "suite": "unit"
+    }
+  ],
+  "acceptanceCriteria": [
+    {
+      "criterionId": "7f0c1a52-3b5e-4c1d-9a8e-2f4b6c8d0e11",
+      "status": "met",
+      "evidence": "test run"
+    }
+  ],
+  "addressedFindings": [],
+  "knownLimitations": [],
+  "newDependencies": []
+}

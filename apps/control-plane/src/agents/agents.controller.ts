@@ -1,0 +1,52 @@
+import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import type { Request } from 'express';
+import { z } from 'zod';
+import { Auth, Roles } from '../auth/auth.types.js';
+import { parseBody } from '../common/problem.js';
+import { sessionActor } from '../common/session.js';
+import { toRunDto } from '../runs/runs.controller.js';
+import { RunsService } from '../runs/runs.service.js';
+import { AgentRegistryService } from './agent-registry.service.js';
+
+const PatchBody = z.object({ enabled: z.boolean() }).strict();
+const RunsQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50) });
+
+@Auth('session')
+@Controller('api/v1/agents')
+export class AgentsController {
+  constructor(
+    private readonly registry: AgentRegistryService,
+    private readonly runs: RunsService,
+  ) {}
+
+  @Get()
+  async list() {
+    return { items: await this.registry.list() };
+  }
+
+  @Get(':key')
+  get(@Param('key') key: string) {
+    return this.registry.detail(key);
+  }
+
+  @Roles('owner') // enabling/disabling agents is a PO decision (doc 09)
+  @Patch(':key')
+  patch(@Req() req: Request, @Param('key') key: string, @Body() body: unknown) {
+    const { enabled } = parseBody(PatchBody, body);
+    return this.registry.setEnabled(key, enabled, sessionActor(req));
+  }
+
+  @Roles('owner')
+  @Post(':key/versions/:version/activate')
+  @HttpCode(200)
+  activate(@Req() req: Request, @Param('key') key: string, @Param('version') version: string) {
+    return this.registry.activate(key, version, sessionActor(req));
+  }
+
+  @Get(':key/runs')
+  async agentRuns(@Param('key') key: string, @Query() query: unknown) {
+    await this.registry.resolve(key); // 404 for unknown agents
+    const { limit } = parseBody(RunsQuery, query);
+    return { items: (await this.runs.list({ limit, agentKey: key })).map(toRunDto) };
+  }
+}

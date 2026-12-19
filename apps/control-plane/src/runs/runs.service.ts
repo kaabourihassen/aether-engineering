@@ -1,4 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { AgentRegistryService } from '../agents/agent-registry.service.js';
+import { resolveModelPolicy, UnknownModelAlias } from '../agents/model-policy.js';
+import { PricingService, type RunPrice } from '../agents/pricing.service.js';
 import {
   type AgentRunResult,
   assertContract,
@@ -18,9 +21,8 @@ import { ProblemException, problems } from '../common/problem.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import { isUniqueViolation } from '../database/pg-errors.js';
-import { type AgentRunRow, agentRuns, deadLetters, type RunStatus, runEvents } from '../database/schema.js';
+import { type AgentRunRow, agentRuns, agents, deadLetters, llmCalls, type RunStatus, runEvents } from '../database/schema.js';
 import { currentTraceparent, OutboxService } from '../outbox/outbox.service.js';
-import { findAgent } from './agent-catalog.js';
 import { canTransition, infraRetryDelayMs, isActive, statusFromResult, TERMINAL_STATUSES } from './run-state.js';
 
 const TOKEN_RENEW_BEFORE_MS = 5 * 60_000;
@@ -39,18 +41,19 @@ export class RunsService {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly tokens: CapabilityTokensService,
+    private readonly registry: AgentRegistryService,
+    private readonly pricing: PricingService,
   ) {}
 
   // ───────────────────────── Public (Product Owner) ─────────────────────────
 
   async create(userId: string, body: CreateRunInput, idempotencyKey: string): Promise<{ run: AgentRunRow; created: boolean }> {
-    const agent = findAgent(body.agentKey);
-    if (!agent) throw problems.validation([{ path: 'agentKey', message: `Unknown agent "${body.agentKey}"` }]);
     const key = `api:${userId}:${idempotencyKey}`;
     const requestHash = sha256Hex(canonicalJson(body));
 
     const existing = await this.findByIdempotencyKey(key);
     if (existing) return this.idempotentReplay(existing, requestHash);
+    const agent = await this.resolveAgentForRun(body.agentKey);
 
     const id = newId();
     const actor: Actor = { type: 'human', userId };
@@ -63,6 +66,7 @@ export class RunsService {
             rootRunId: id,
             agentKey: agent.key,
             agentVersion: agent.version,
+            agentVersionId: agent.versionId,
             promptSha256: agent.promptSha256,
             outputSchema: agent.outputSchema,
             modelPolicy: agent.modelPolicy,
@@ -99,11 +103,11 @@ export class RunsService {
     return run;
   }
 
-  list(opts: { limit: number; rootRunId?: string }): Promise<AgentRunRow[]> {
+  list(opts: { limit: number; rootRunId?: string; agentKey?: string }): Promise<AgentRunRow[]> {
     return this.db
       .select()
       .from(agentRuns)
-      .where(opts.rootRunId ? eq(agentRuns.rootRunId, opts.rootRunId) : undefined)
+      .where(and(opts.rootRunId ? eq(agentRuns.rootRunId, opts.rootRunId) : undefined, opts.agentKey ? eq(agentRuns.agentKey, opts.agentKey) : undefined))
       .orderBy(opts.rootRunId ? asc(agentRuns.attempt) : desc(agentRuns.queuedAt))
       .limit(opts.limit);
   }
@@ -153,11 +157,28 @@ export class RunsService {
   // ───────────────────────── Internal (agent runtime) ─────────────────────────
 
   async claim(runId: string, workerId: string): Promise<ClaimResponse> {
-    return this.db.transaction(async (tx) => {
+    const outcome = await this.db.transaction(async (tx) => {
       const run = await this.lock(tx, runId);
       const reclaim = run.status === 'CLAIMED' && run.workerId === workerId; // lost claim response, same worker retries
       if (run.status !== 'QUEUED' && !reclaim) {
         throw problems.conflict('RUN_NOT_CLAIMABLE', `Run is ${run.status}`, { status: run.status });
+      }
+      // IN-22: a queued run of an agent disabled since creation is cancelled, never executed. The cancellation must
+      // commit, so the refusal is thrown after the transaction.
+      // A queued run pinned to a version that is no longer active (a redeploy moved on) is cancelled too: the runtime
+      // no longer ships that version's files, so it could only fail.
+      const [agentRow] = await tx.select({ enabled: agents.enabled, activeVersionId: agents.activeVersionId }).from(agents).where(eq(agents.key, run.agentKey));
+      const refusal = !agentRow || run.status !== 'QUEUED'
+        ? null
+        : !agentRow.enabled
+          ? { code: 'AGENT_DISABLED', message: `Agent ${run.agentKey} is disabled` }
+          : run.agentVersionId && run.agentVersionId !== agentRow.activeVersionId
+            ? { code: 'AGENT_VERSION_RETIRED', message: `${run.agentKey}@${run.agentVersion} is no longer the active version` }
+            : null;
+      if (refusal) {
+        await this.setStatus(tx, run, 'CANCELLED', { error: { class: 'POLICY_DENIED', ...refusal }, finishedAt: new Date() });
+        await this.audit.append(tx, { actor: { type: 'service', service: 'agent_runtime' }, action: 'run.cancelled', subject: { type: 'agent_run', id: runId }, data: { reason: refusal.code } });
+        return { refused: true as const, agentKey: run.agentKey, ...refusal };
       }
       const now = new Date();
       const leaseExpiresAt = new Date(now.getTime() + this.config.RUN_LEASE_SECONDS * 1000);
@@ -168,7 +189,9 @@ export class RunsService {
         await this.audit.append(tx, { actor: { type: 'service', service: 'agent_runtime' }, action: 'run.claimed', subject: { type: 'agent_run', id: runId }, data: { workerId, attempt: run.attempt } });
       }
       const { token } = await this.issueToken(updated);
-      return assertContract('ClaimResponse', {
+      const pricing = await this.pricingFor(updated, tx);
+      const spent = await this.spentFor(updated, tx);
+      return { refused: false as const, response: assertContract('ClaimResponse', {
         run: {
           runId: updated.id,
           attempt: updated.attempt,
@@ -186,11 +209,79 @@ export class RunsService {
           input: updated.input,
           limits: updated.limits,
           allowedTools: updated.allowedTools,
+          ...(pricing ? { pricing } : {}),
+          spent,
         },
         capabilityToken: token,
         lease: { expiresAt: leaseExpiresAt.toISOString(), heartbeatIntervalSec: this.config.RUN_HEARTBEAT_INTERVAL_SECONDS },
-      });
+      }) };
     });
+    if (outcome.refused) throw problems.conflict('RUN_NOT_CLAIMABLE', `${outcome.message}; the run was cancelled`, { status: 'CANCELLED', reason: outcome.code });
+    return outcome.response;
+  }
+
+  /** Resolves the active version of an agent into what a run stores (IN-18, IN-21, IN-22). */
+  private async resolveAgentForRun(key: string) {
+    let resolved;
+    try {
+      resolved = await this.registry.resolve(key);
+    } catch (e) {
+      if (e instanceof ProblemException && e.getStatus() === 404) throw problems.validation([{ path: 'agentKey', message: `Unknown agent "${key}"` }]);
+      throw e;
+    }
+    const def = resolved.definition;
+    if (!resolved.enabled) throw problems.conflict('POLICY_DENIED', `Agent ${key} is disabled`);
+    let model;
+    try {
+      model = resolveModelPolicy(def.model_policy, this.config.MODEL_ALIASES);
+    } catch (e) {
+      if (e instanceof UnknownModelAlias) throw problems.conflict('POLICY_DENIED', e.message);
+      throw e;
+    }
+    if (def.limits.max_cost_usd > 0) {
+      for (const ref of model.refs) {
+        if (!(await this.pricing.priceFor(ref.provider, ref.model))) {
+          throw problems.conflict('POLICY_DENIED', `No price for model ${ref.provider}/${ref.model}: the run's cost limit could not be enforced (IN-21)`);
+        }
+      }
+    }
+    return {
+      key: def.key,
+      version: def.version,
+      versionId: resolved.version.id,
+      promptSha256: resolved.promptSha256,
+      outputSchema: def.output_schema,
+      modelPolicy: model.policy,
+      limits: { maxSteps: def.limits.max_steps, maxCostUsd: def.limits.max_cost_usd, wallClockSec: def.limits.wall_clock_s, maxOutputTokens: def.limits.max_output_tokens },
+      tools: def.tools,
+    };
+  }
+
+  /** IN-19: prices the runtime uses for its own limit checks, keyed by model id. */
+  /** What earlier attempts of this run (same root) already cost, per llm_calls: retries never get a fresh budget. */
+  private async spentFor(run: AgentRunRow, tx: Tx): Promise<{ costUsd: number; outputTokens: number }> {
+    const [row] = await tx
+      .select({
+        cost: sql<string>`coalesce(sum(${llmCalls.costUsd}), 0)`,
+        output: sql<string>`coalesce(sum(${llmCalls.outputTokens}), 0)`,
+      })
+      .from(llmCalls)
+      .innerJoin(agentRuns, eq(agentRuns.id, llmCalls.runId))
+      .where(eq(agentRuns.rootRunId, run.rootRunId));
+    return { costUsd: Number(row?.cost ?? 0), outputTokens: Number(row?.output ?? 0) };
+  }
+
+  private async pricingFor(run: AgentRunRow, tx: Tx): Promise<Record<string, RunPrice> | undefined> {
+    const models = run.modelPolicy.models;
+    if (!models) return undefined;
+    const out: Record<string, RunPrice> = {};
+    for (const [alias, model] of [[run.modelPolicy.primary, models.primary], [run.modelPolicy.fallback, models.fallback]] as const) {
+      if (!alias || !model) continue;
+      const ref = this.config.MODEL_ALIASES[alias];
+      const row = await this.pricing.priceFor(ref?.provider ?? 'anthropic', model, new Date(), tx);
+      if (row) out[model] = PricingService.toRunPrice(row);
+    }
+    return out;
   }
 
   async heartbeat(cap: VerifiedCapability, runId: string, body: HeartbeatRequest): Promise<HeartbeatResponse> {
@@ -231,8 +322,51 @@ export class RunsService {
         )
         .onConflictDoNothing()
         .returning({ id: runEvents.id });
+      for (const e of batch.events) {
+        if (e.type === 'llm_call') await this.recordLlmCall(tx, runId, e);
+      }
       return { accepted: inserted.length };
     });
+  }
+
+  /**
+   * IN-19: the control plane is the cost authority. Each llm_call event becomes one immutable `llm_calls` row priced
+   * from `model_prices` for the served model; whatever cost the runtime reported is ignored. Replays are no-ops.
+   */
+  private async recordLlmCall(tx: Tx, runId: string, e: Extract<RunEventBatch['events'][number], { type: 'llm_call' }>): Promise<void> {
+    const provider = Object.values(this.config.MODEL_ALIASES).find((a) => a.model === e.model)?.provider ?? 'anthropic';
+    const occurredAt = new Date(e.at);
+    const price = await this.pricing.priceFor(provider, e.model, occurredAt, tx);
+    const u = { inputTokens: e.usage.inputTokens, outputTokens: e.usage.outputTokens, cachedInputTokens: e.usage.cachedInputTokens, cacheWriteTokens: e.usage.cacheWriteTokens ?? 0 };
+    const cost = price ? this.pricing.cost(u, price) : 0;
+    const inserted = await tx
+      .insert(llmCalls)
+      .values({
+        id: newId(),
+        eventId: e.eventId,
+        runId,
+        step: e.step,
+        provider,
+        model: e.model,
+        inputTokens: u.inputTokens,
+        outputTokens: u.outputTokens,
+        cachedTokens: u.cachedInputTokens,
+        cacheWriteTokens: u.cacheWriteTokens,
+        costUsd: cost.toFixed(6),
+        latencyMs: e.latencyMs,
+        stopReason: e.stopReason,
+        occurredAt,
+      })
+      .onConflictDoNothing({ target: llmCalls.eventId })
+      .returning({ id: llmCalls.id });
+    if (inserted.length && !price) {
+      await this.audit.append(tx, {
+        actor: { type: 'system', component: 'pricing' },
+        action: 'run.cost_unpriced',
+        subject: { type: 'agent_run', id: runId },
+        data: { provider, model: e.model, eventId: e.eventId },
+      });
+    }
   }
 
   async complete(cap: VerifiedCapability, runId: string, result: AgentRunResult): Promise<AgentRunRow> {
@@ -246,7 +380,21 @@ export class RunsService {
       }
       if (!canTransition(run.status, target)) throw problems.conflict('INVALID_TRANSITION', `${run.status} → ${target}`);
       const now = new Date();
-      const u = result.usage;
+      // IN-19: when the run made LLM calls, its totals are the sums of the control plane's own llm_calls rows.
+      const [sums] = await tx
+        .select({
+          calls: sql<number>`count(*)::int`,
+          input: sql<number>`coalesce(sum(${llmCalls.inputTokens}), 0)::bigint`,
+          output: sql<number>`coalesce(sum(${llmCalls.outputTokens}), 0)::bigint`,
+          cached: sql<number>`coalesce(sum(${llmCalls.cachedTokens}), 0)::bigint`,
+          cost: sql<string>`coalesce(sum(${llmCalls.costUsd}), 0)`,
+        })
+        .from(llmCalls)
+        .where(eq(llmCalls.runId, runId));
+      const u =
+        sums && sums.calls > 0
+          ? { ...result.usage, inputTokens: Number(sums.input), outputTokens: Number(sums.output), cachedInputTokens: Number(sums.cached), costUsd: Number(sums.cost), llmCalls: sums.calls }
+          : result.usage;
       const updated = await this.setStatus(tx, run, target, {
         output: result.output ?? null,
         error: (result.error as Record<string, unknown> | undefined) ?? null,

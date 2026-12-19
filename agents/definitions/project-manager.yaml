@@ -1,0 +1,17 @@
+key: project-manager
+version: 1.0.0
+display_name: Project Manager
+role_class: management
+identity:
+  git_author_name: "Aether Project Manager"
+  github_marker: "aether:project-manager"
+prompt: prompts/project-manager.md
+model_policy: { primary: reasoning-high, fallback: coding }
+limits: { max_steps: 40, max_cost_usd: 3, wall_clock_s: 3600, max_output_tokens: 200000 }
+output_schema: outputs/ProjectPlan@1
+tools: [memory.search, memory.propose, task.get, task.list, plan.submit, task.request_transition, handoff.create, escalate.raise]
+activation:
+  - on: requirements.submitted
+  - on: task.blocked
+  - on: run.escalated
+concurrency: { max_per_project: 1 }

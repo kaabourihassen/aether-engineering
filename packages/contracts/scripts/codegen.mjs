@@ -7,6 +7,7 @@
  *   - src/generated/types.ts   (TypeScript types, json-schema-to-typescript)
  *   - src/generated/bundle.ts  (the bundled schema, for Ajv runtime validation)
  *   - python/src/aether_contracts/models.py (Pydantic v2 models, datamodel-code-generator)
+ *   - python/src/aether_contracts/bundle.json (the bundled schema, for output_schema() in Python)
  *
  * Usage:  node scripts/codegen.mjs           # write generated files
  *         node scripts/codegen.mjs --check   # exit 1 if generated files are stale (CI)
@@ -25,6 +26,7 @@ const outputs = {
   types: join(root, 'src', 'generated', 'types.ts'),
   bundle: join(root, 'src', 'generated', 'bundle.ts'),
   python: join(root, 'python', 'src', 'aether_contracts', 'models.py'),
+  pythonBundle: join(root, 'python', 'src', 'aether_contracts', 'bundle.json'),
 };
 const BANNER = '/* eslint-disable */\n// GENERATED FILE: do not edit. Source: packages/contracts/schemas. Run `pnpm codegen`.\n';
 
@@ -96,6 +98,7 @@ async function main() {
     [outputs.types]: await generateTypes(bundle),
     [outputs.bundle]: generateBundleModule(bundle),
     [outputs.python]: generatePython(bundle),
+    [outputs.pythonBundle]: `${JSON.stringify(bundle, null, 2)}\n`,
   };
   const stale = [];
   for (const [path, content] of Object.entries(generated)) {

@@ -24,6 +24,9 @@ const generators = {
   executor_service_token: () => randomBytes(32).toString('base64url'),
 };
 
+// Provided by the operator, never generated: created empty if missing and never overwritten, not even with --force.
+const placeholders = ['anthropic_api_key'];
+
 mkdirSync(dir, { recursive: true });
 if (process.platform !== 'win32') chmodSync(dir, 0o700);
 for (const [name, gen] of Object.entries(generators)) {
@@ -34,4 +37,13 @@ for (const [name, gen] of Object.entries(generators)) {
   }
   writeFileSync(file, gen(), { mode: 0o644 });
   console.log(`generated ${name}`);
+}
+for (const name of placeholders) {
+  const file = join(dir, name);
+  if (existsSync(file)) {
+    console.log(`keep      ${name}`);
+    continue;
+  }
+  writeFileSync(file, '', { mode: 0o644 });
+  console.log(`created   ${name} (empty: paste your API key into ${file} to enable LLM agents)`);
 }

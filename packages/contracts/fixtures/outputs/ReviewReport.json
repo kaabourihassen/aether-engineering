@@ -1,0 +1,25 @@
+{
+  "pullRequestId": "7f0c1a52-3b5e-4c1d-9a8e-2f4b6c8d0e11",
+  "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "outcome": "CHANGES_REQUESTED",
+  "summary": "one issue",
+  "criteriaAssessment": [
+    {
+      "criterionId": "7f0c1a52-3b5e-4c1d-9a8e-2f4b6c8d0e11",
+      "status": "partial",
+      "evidence": "diff"
+    }
+  ],
+  "findings": [
+    {
+      "severity": "HIGH",
+      "category": "correctness",
+      "file": "src/a.ts",
+      "line": 3,
+      "title": "off by one",
+      "rationale": "r",
+      "suggestion": "s",
+      "blocking": true
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "overview": "API + DB",
+  "components": [
+    {
+      "name": "api",
+      "responsibility": "HTTP",
+      "interfaces": [
+        "REST"
+      ]
+    }
+  ],
+  "apiContracts": [
+    {
+      "name": "createTask",
+      "method": "POST",
+      "path": "/tasks",
+      "request": "{title:string}",
+      "response": "{id:uuid}",
+      "errors": [
+        "400 invalid"
+      ]
+    }
+  ],
+  "dataModels": [
+    {
+      "name": "Task",
+      "fields": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "description": "pk"
+        }
+      ],
+      "migrationsNeeded": true
+    }
+  ],
+  "adrDrafts": [
+    {
+      "title": "Use Postgres",
+      "context": "c",
+      "decision": "d",
+      "alternatives": [
+        "sqlite"
+      ],
+      "consequences": [
+        "ops"
+      ]
+    }
+  ],
+  "risks": [],
+  "openQuestions": []
+}

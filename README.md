@@ -32,6 +32,16 @@ AETHER_OWNER_EMAIL=... AETHER_OWNER_PASSWORD=... make smoke   # M1 acceptance ch
 
 Both are bound to localhost only.
 
+### LLM agents (API key)
+
+LLM-backed agents call Anthropic. The key lives only in the agent runtime's Docker secret; the control plane never sees it. `make up` creates `infra/compose/secrets/anthropic_api_key` empty. Re-running it, even with `--force`, never overwrites that file. To enable the agents, create an API key in the Claude Console, put it in that file (one line, no quotes) and restart the runtime:
+
+```sh
+docker compose -f infra/compose/docker-compose.yml up -d --force-recreate agent-runtime
+```
+
+Without a key, LLM agents end `needs_human` with `LLM_NOT_CONFIGURED`. The `echo` agent works either way. Model prices (used to enforce each run's cost limit) are at `GET/PUT /api/v1/settings/model-prices`. Models are chosen by alias in `MODEL_ALIASES`. `ANTHROPIC_API_KEY=... uv run pytest services/agent-runtime/tests/test_anthropic_live.py` makes one real call. Without a key it is skipped.
+
 ## Test
 
 ```sh

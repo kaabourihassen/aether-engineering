@@ -29,6 +29,7 @@
         "inputTokens": { "type": "integer", "minimum": 0 },
         "outputTokens": { "type": "integer", "minimum": 0 },
         "cachedInputTokens": { "type": "integer", "minimum": 0 },
+        "cacheWriteTokens": { "type": "integer", "minimum": 0, "description": "Input tokens written to the prompt cache (IN-19: charged at 1.25 x the input rate)" },
         "costUsd": { "type": "number", "minimum": 0 },
         "llmCalls": { "type": "integer", "minimum": 0 },
         "toolCalls": { "type": "integer", "minimum": 0 },

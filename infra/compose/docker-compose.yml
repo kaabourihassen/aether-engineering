@@ -92,8 +92,11 @@ services:
       REDIS_HOST: redis
       REDIS_PASSWORD_FILE: /run/secrets/redis_password
       RUNTIME_SERVICE_TOKEN_FILE: /run/secrets/runtime_service_token
+      # LLM key (doc 13): only this service holds it. Empty file = LLM agents end needs_human / LLM_NOT_CONFIGURED.
+      ANTHROPIC_API_KEY_FILE: /run/secrets/anthropic_api_key
+      AGENTS_DIR: /app/agents
       RUNTIME_CONCURRENCY: "4"
-    secrets: [redis_password, runtime_service_token]
+    secrets: [redis_password, runtime_service_token, anthropic_api_key]
     networks: [core]
     depends_on:
       control-plane: { condition: service_healthy }
@@ -159,3 +162,4 @@ secrets:
   token_signing_key: { file: ./secrets/token_signing_key }
   runtime_service_token: { file: ./secrets/runtime_service_token }
   executor_service_token: { file: ./secrets/executor_service_token }
+  anthropic_api_key: { file: ./secrets/anthropic_api_key }

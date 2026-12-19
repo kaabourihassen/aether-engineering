@@ -1,0 +1,15 @@
+key: release-manager
+version: 1.0.0
+display_name: Release Manager
+role_class: release
+identity:
+  git_author_name: "Aether Release Manager"
+  github_marker: "aether:release-manager"
+prompt: prompts/release-manager.md
+model_policy: { primary: coding, fallback: reasoning-high }
+limits: { max_steps: 30, max_cost_usd: 2, wall_clock_s: 3600, max_output_tokens: 200000 }
+output_schema: outputs/ReleaseReadinessReport@1
+tools: [memory.search, task.get, task.list, release.prepare, release.readiness, handoff.create, escalate.raise]
+activation:
+  - on: release.requested
+concurrency: { max_per_project: 1 }

@@ -15,9 +15,10 @@ RUN pnpm --filter @aether/contracts build \
  && rm -rf /out/src /out/test /out/vitest.config.ts
 
 FROM node:24-bookworm-slim
-ENV NODE_ENV=production
+ENV NODE_ENV=production AGENTS_DIR=/app/agents
 WORKDIR /app
 COPY --from=build --chown=root:root /out ./
+COPY --chown=root:root agents ./agents
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=5 \
