@@ -52,6 +52,15 @@ Project memory is searched with local embeddings: the `embeddings` service runs 
 
 Organization memory is seeded from `agents/policies/*.md` at boot. Without `EMBEDDINGS_URL` (for example a runtime started outside compose), memory is not indexed and a run that searches memory fails as `MEMORY_UNAVAILABLE` (and is retried). Organization memory follows `agents/policies/`: deleting a file there archives its document at the next boot. At every boot, active documents not indexed with the configured model are queued again, so changing `EMBEDDING_MODEL` re-indexes memory by itself. `EMBEDDINGS_URL=... uv run pytest services/agent-runtime/tests/test_tei_live.py` checks a live server. Without it the test is skipped.
 
+### From requirements to tasks
+
+1. Create a project and a requirements draft (`POST /api/v1/projects/{id}/requirements`). Tag every requirement `REQ-<n>` (`REQ-1`, `REQ-2`, …): a document without ids is refused, because the plan must trace each one to a story. `packages/contracts/fixtures/requirements/sample-shop.md` is an example.
+2. Submit it: `POST /api/v1/projects/{id}/requirements/{revision}/submit`. The Project Manager drafts a plan. The platform checks it (every requirement traced, no dependency cycle, criteria on every story) and re-plans up to 3 times. A valid plan appears in `GET /api/v1/approvals?status=pending`. Submitting a newer revision supersedes the pending plan.
+3. Approve the plan (`POST /api/v1/approvals/{id}/approve`; reject with a `note` to have it re-planned). Epics and stories are created and the Tech Lead proposes an architecture. Each ADR draft becomes its own pending approval; rejecting one sends the Tech Lead back to revise.
+4. Once no ADR is pending, the Tech Lead breaks the stories into tasks one story at a time (criteria, `required_role`, the project's repository when it has exactly one enabled). Tasks whose dependencies are done become READY, and the scheduler assigns them to the matching developer agent (ASSIGNED). Development itself starts in M3.
+
+This needs the LLM key (above) and, for memory in the PM/TL context, the embeddings service.
+
 ## Test
 
 ```sh

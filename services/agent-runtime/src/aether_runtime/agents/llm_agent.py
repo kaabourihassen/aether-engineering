@@ -13,8 +13,10 @@ from aether_runtime.agents.files import AgentFile
 from aether_runtime.agents.template import TemplateError, render
 from aether_runtime.llm import LlmFatal, ModelClient, ModelRefused, ModelResponse, structured_complete
 from aether_runtime.llm.anthropic_adapter import MAX_TOKENS_NON_STREAMING
+from aether_runtime.memory.context import build_memory_block, memory_query
 
 DEFAULT_EFFORT = "medium"
+DEFAULT_CONTEXT_BUDGET_TOKENS = 100_000
 
 
 class _Guarded:
@@ -33,14 +35,36 @@ class _Guarded:
 
 
 class LlmAgent(BaseAgent):
-    def __init__(self, agent: AgentFile, constitution: str, model: ModelClient) -> None:
+    def __init__(
+        self,
+        agent: AgentFile,
+        constitution: str,
+        model: ModelClient,
+        *,
+        context_budget_tokens: int = DEFAULT_CONTEXT_BUDGET_TOKENS,
+    ) -> None:
         self.agent = agent
         self.constitution = constitution
         self._model = model
+        self.context_budget_tokens = context_budget_tokens
 
     async def run(self, ctx: RunContext) -> dict[str, Any]:
         task_input = {k: v for k, v in ctx.input.items() if k != "context"}
-        return await self.complete(ctx, json.dumps(task_input, ensure_ascii=False))
+        return await self.complete(
+            ctx, json.dumps(task_input, ensure_ascii=False), extra_system=await self.memory_block(ctx, task_input)
+        )
+
+    async def memory_block(self, ctx: RunContext, task_input: dict[str, Any]) -> list[str]:
+        """IN-37: a budgeted memory block after the prompt, for runs allowed memory.search with a purpose query."""
+        if ctx.memory is None:
+            return []
+        query = memory_query(ctx.spec.purpose, task_input)
+        if not query:
+            return []
+        block = await build_memory_block(
+            ctx.memory, query, budget_tokens=self.context_budget_tokens, has_task=ctx.spec.task_id is not None
+        )
+        return [block] if block else []
 
     def system(self, ctx: RunContext) -> list[str]:
         d = self.agent.definition
@@ -61,9 +85,9 @@ class LlmAgent(BaseAgent):
         except TemplateError as e:
             raise AgentError("failed", "FATAL", "PROMPT_RENDER_ERROR", str(e)) from e
 
-    async def complete(self, ctx: RunContext, user: str) -> dict[str, Any]:
+    async def complete(self, ctx: RunContext, user: str, *, extra_system: list[str] | None = None) -> dict[str, Any]:
         ctx.next_step()
-        system = self.system(ctx)
+        system = [*self.system(ctx), *(extra_system or [])]
         policy = ctx.spec.agent.model_policy
         if policy.models is None:
             raise AgentError("failed", "FATAL", "MODEL_NOT_RESOLVED", f"no model resolved for alias {policy.primary}")

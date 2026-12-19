@@ -3,7 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import type { Tx } from '../database/database.module.js';
-import { type AgentRunRow, agentRuns, type ProjectPlanRow, projectPlans, projects } from '../database/schema.js';
+import { type AgentRunRow, agentRuns, type ProjectPlanRow, projectPlans, projects, tasks } from '../database/schema.js';
 import { RunsService } from '../runs/runs.service.js';
 import { findCycle } from './plan-validator.js';
 
@@ -80,6 +80,7 @@ export class PlanRunsService {
     const story = epic.stories.find((s) => s.ref === storyRef)!;
     const storyId = plan.taskMap[storyRef]!;
     const n = await this.count(tx, `breakdown:${storyId}`);
+    const [storyRow] = await tx.select({ key: tasks.key, title: tasks.title }).from(tasks).where(eq(tasks.id, storyId));
     return this.runs.createForWorkflow(
       tx,
       {
@@ -89,7 +90,7 @@ export class PlanRunsService {
         taskId: storyId,
         idempotencyKey: `breakdown:${storyId}:${n + 1}`,
         input: {
-          context: await this.context(tx, plan.projectId),
+          context: { ...(await this.context(tx, plan.projectId)), task: { key: storyRow!.key, title: storyRow!.title } },
           planId: plan.id,
           epic: { ref: epic.ref, title: epic.title, description: epic.description },
           story: { id: storyId, ref: story.ref, title: story.title, userStory: story.userStory, acceptanceCriteria: story.acceptanceCriteria },

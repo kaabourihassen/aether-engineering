@@ -110,5 +110,8 @@ describe('plan approval → epics and stories → TL architecture', () => {
     const [s1] = await q<{ id: string }>(`SELECT id FROM tasks WHERE project_id = $1 AND spec->>'planRef' = 'S1'`, [projectId]);
     expect(breakdown).toMatchObject({ task_id: s1!.id, project_id: projectId });
     expect(breakdown!.input).toMatchObject({ story: { id: s1!.id, ref: 'S1', title: 'Manage products' } });
+    // The constitution's task section renders for a breakdown run (doc 05: the TL works on the story).
+    const [story] = await q<{ key: string }>('SELECT key FROM tasks WHERE id = $1', [s1!.id]);
+    expect(breakdown!.input.context).toMatchObject({ project: { name: expect.any(String) }, task: { key: story!.key, title: 'Manage products' } });
   });
 });

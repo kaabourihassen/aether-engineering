@@ -41,6 +41,7 @@ class Settings(BaseSettings):
         default="Represent this sentence for searching relevant passages: ", alias="EMBEDDING_QUERY_PREFIX"
     )
     memory_index_concurrency: int = Field(default=2, ge=1, le=16, alias="MEMORY_INDEX_CONCURRENCY")
+    context_budget_tokens: int = Field(default=100_000, ge=1_000, alias="CONTEXT_BUDGET_TOKENS")  # IN-37
 
     # Secrets (not from plain env in production; see read_secret).
     redis_password: str | None = None

@@ -9,7 +9,7 @@ from aether_contracts import RunSpec
 from aether_runtime.agents.base import AgentError, BaseAgent
 from aether_runtime.agents.echo import EchoAgent
 from aether_runtime.agents.files import AgentFile, AgentFiles, load_agent_files
-from aether_runtime.agents.llm_agent import LlmAgent
+from aether_runtime.agents.llm_agent import DEFAULT_CONTEXT_BUDGET_TOKENS, LlmAgent
 from aether_runtime.llm import ModelClient
 
 # Agents implemented in Python rather than as a generic LLM agent.
@@ -20,13 +20,26 @@ DEFAULT_AGENTS_DIR = Path(__file__).resolve().parents[5] / "agents"
 
 
 class AgentRegistry:
-    def __init__(self, files: AgentFiles, model: ModelClient | None) -> None:
+    def __init__(
+        self,
+        files: AgentFiles,
+        model: ModelClient | None,
+        *,
+        context_budget_tokens: int = DEFAULT_CONTEXT_BUDGET_TOKENS,
+    ) -> None:
         self._files = files
         self._model = model
+        self._context_budget_tokens = context_budget_tokens
 
     @classmethod
-    def load(cls, directory: Path | str, *, model: ModelClient | None) -> AgentRegistry:
-        return cls(load_agent_files(Path(directory)), model)
+    def load(
+        cls,
+        directory: Path | str,
+        *,
+        model: ModelClient | None,
+        context_budget_tokens: int = DEFAULT_CONTEXT_BUDGET_TOKENS,
+    ) -> AgentRegistry:
+        return cls(load_agent_files(Path(directory)), model, context_budget_tokens=context_budget_tokens)
 
     def keys(self) -> list[str]:
         return sorted(self._files.agents)
@@ -59,4 +72,4 @@ class AgentRegistry:
                 "LLM_NOT_CONFIGURED",
                 "no LLM API key is configured for the agent runtime (infra/compose/secrets/anthropic_api_key)",
             )
-        return LlmAgent(agent, self._files.constitution, self._model)
+        return LlmAgent(agent, self._files.constitution, self._model, context_budget_tokens=self._context_budget_tokens)
