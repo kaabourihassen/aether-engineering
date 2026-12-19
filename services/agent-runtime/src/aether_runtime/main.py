@@ -13,7 +13,9 @@ from aether_contracts import WorkerHeartbeat
 from bullmq import Job, Worker
 
 from aether_runtime import __version__
+from aether_runtime.agents.registry import DEFAULT_AGENTS_DIR, AgentRegistry
 from aether_runtime.clients.control_plane import ControlPlaneClient
+from aether_runtime.llm import AnthropicModelClient
 from aether_runtime.redaction import setup_logging
 from aether_runtime.settings import Settings
 from aether_runtime.telemetry import setup_tracing, shutdown_tracing
@@ -48,7 +50,11 @@ async def main() -> None:
     setup_logging(settings.log_level)
     setup_tracing("aether-agent-runtime", settings.otel_endpoint)
     client = ControlPlaneClient(settings.control_plane_url, settings.service_token)
-    executor = RunExecutor(client, settings.worker_id, settings.event_flush_seconds)
+    model = AnthropicModelClient(settings.anthropic_api_key) if settings.anthropic_api_key else None
+    if model is None:
+        log.warning("no LLM API key configured: LLM agents will end needs_human / LLM_NOT_CONFIGURED")
+    registry = AgentRegistry.load(settings.agents_dir or DEFAULT_AGENTS_DIR, model=model)
+    executor = RunExecutor(client, settings.worker_id, settings.event_flush_seconds, registry)
 
     async def processor(job: Job, _token: str) -> str:
         return await executor.process(job.data)

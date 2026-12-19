@@ -9,9 +9,12 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, ClassVar, Literal, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol
 
 from aether_contracts import RunSpec
+
+if TYPE_CHECKING:
+    from aether_runtime.llm.client import ModelResponse
 
 
 class RunInterrupted(Exception):
@@ -47,6 +50,7 @@ class UsageMeter:
     input_tokens: int = 0
     output_tokens: int = 0
     cached_input_tokens: int = 0
+    cache_write_tokens: int = 0
     cost_usd: float = 0.0
     llm_calls: int = 0
     tool_calls: int = 0
@@ -57,6 +61,7 @@ class UsageMeter:
             "inputTokens": self.input_tokens,
             "outputTokens": self.output_tokens,
             "cachedInputTokens": self.cached_input_tokens,
+            "cacheWriteTokens": self.cache_write_tokens,
             "costUsd": round(self.cost_usd, 6),
             "llmCalls": self.llm_calls,
             "toolCalls": self.tool_calls,
@@ -72,20 +77,27 @@ class RunContext:
     """What an agent sees of its run: input/spec, event emission, usage, and cooperative interruption."""
 
     def __init__(
-        self, spec: RunSpec, emit: Callable[[dict[str, Any]], Awaitable[None]], directives: DirectiveSource
+        self,
+        spec: RunSpec,
+        emit: Callable[[dict[str, Any]], Awaitable[None]],
+        directives: DirectiveSource,
+        *,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.spec = spec
         self.step = 0
         self.usage = UsageMeter()
         self._emit = emit
         self._directives = directives
+        self._clock = clock
+        self._started = clock()
 
     @property
     def input(self) -> dict[str, Any]:
         return self.spec.input
 
     def check(self) -> None:
-        """Raise if the control plane asked this run to stop. Agents call this at every safe point."""
+        """Raise if the control plane asked this run to stop or its wall clock ran out. Called at every safe point."""
         d = self._directives.current()
         if d == "cancel":
             raise RunCancelled()
@@ -93,6 +105,70 @@ class RunContext:
             raise RunPaused()
         if d == "lost":
             raise LeaseLost()
+        if self.wall_clock_remaining() <= 0:
+            raise self.limit_error("WALL_CLOCK")
+
+    def wall_clock_remaining(self) -> float:
+        return self.spec.limits.wall_clock_sec - (self._clock() - self._started)
+
+    def limit_error(self, code: Literal["MAX_STEPS", "MAX_COST", "MAX_OUTPUT_TOKENS", "WALL_CLOCK"]) -> AgentError:
+        limits = self.spec.limits
+        detail = {
+            "MAX_STEPS": f"exceeded {limits.max_steps} steps",
+            "MAX_COST": f"estimated cost ${self.usage.cost_usd:.4f} exceeded ${limits.max_cost_usd}",
+            "MAX_OUTPUT_TOKENS": f"{self.usage.output_tokens} output tokens exceeded {limits.max_output_tokens}",
+            "WALL_CLOCK": f"exceeded the {limits.wall_clock_sec} s wall clock",
+        }[code]
+        return AgentError("needs_human", "LIMIT_EXCEEDED", code, detail)
+
+    def _price(self, model: str) -> dict[str, float] | None:
+        pricing = self.spec.pricing or {}
+        price = pricing.get(model)
+        if price is None and pricing:
+            # A served fallback model the claim did not price: estimate with the dearest known price (IN-19).
+            price = max(pricing.values(), key=lambda p: p.input_per_mtok + p.output_per_mtok)
+        if price is None:
+            return None
+        return {
+            "inputPerMtok": price.input_per_mtok,
+            "outputPerMtok": price.output_per_mtok,
+            "cachedInputPerMtok": price.cached_input_per_mtok,
+        }
+
+    async def record_llm_call(self, resp: ModelResponse) -> None:
+        """Meter one model call, emit its llm_call event, then enforce the cost and output-token limits."""
+        from aether_runtime.llm.pricing import estimate_cost
+
+        price = self._price(resp.model)
+        cost = estimate_cost(resp, price) if price else 0.0
+        u = self.usage
+        u.input_tokens += resp.input_tokens
+        u.output_tokens += resp.output_tokens
+        u.cached_input_tokens += resp.cache_read_tokens
+        u.cache_write_tokens += resp.cache_write_tokens
+        u.cost_usd += cost
+        u.llm_calls += 1
+        await self.emit(
+            "llm_call",
+            model=resp.model,
+            usage={
+                "inputTokens": resp.input_tokens,
+                "outputTokens": resp.output_tokens,
+                "cachedInputTokens": resp.cache_read_tokens,
+                "cacheWriteTokens": resp.cache_write_tokens,
+                "costUsd": round(cost, 6),
+                "llmCalls": 1,
+                "toolCalls": 0,
+                "durationMs": resp.latency_ms,
+            },
+            latencyMs=resp.latency_ms,
+            stopReason=resp.stop_reason,
+        )
+        limits = self.spec.limits
+        if u.cost_usd > limits.max_cost_usd:
+            raise self.limit_error("MAX_COST")
+        if u.output_tokens > limits.max_output_tokens:
+            raise self.limit_error("MAX_OUTPUT_TOKENS")
 
     async def emit(self, event_type: str, **fields: Any) -> None:
         await self._emit(
@@ -117,9 +193,7 @@ class RunContext:
     def next_step(self) -> int:
         self.step += 1
         if self.step > self.spec.limits.max_steps:
-            raise AgentError(
-                "needs_human", "LIMIT_EXCEEDED", "MAX_STEPS", f"exceeded {self.spec.limits.max_steps} steps"
-            )
+            raise self.limit_error("MAX_STEPS")
         return self.step
 
     async def sleep(self, seconds: float) -> None:

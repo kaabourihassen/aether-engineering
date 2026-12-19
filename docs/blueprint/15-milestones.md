@@ -31,14 +31,14 @@ Complexity scale: **S** ≈ < 1 week, **M** ≈ 1–2 weeks, **L** ≈ 2–4 wee
 **Scope:** agent registry and versioned definitions + prompts loaded from `agents/`; the 10 agent specs and prompts; tasks (hierarchy, criteria, dependencies, DAG check); the full task state machine with guards (evidence guards stubbed where their sources arrive later); scheduler + assignment; LLM `ModelClient` (real provider per U-01) + structured output; memory (documents, chunking, embeddings per U-02, scoped hybrid search); PM and TL agents working on real LLMs; minimal UI (projects, requirements, task board, run live view, plan/architecture approvals).
 
 **Acceptance criteria:**
-- [ ] All 10 agents are registered with a definition, prompt (sha recorded) and output schema. Disabling an agent prevents its activation (test).
+- [x] All 10 agents are registered with a definition, prompt (sha recorded) and output schema. Disabling an agent prevents its activation (test). *(M2b: `agents.test.ts`, `agents-api.test.ts`)*
 - [x] State-machine property tests pass the invariants (§3 of doc 12) over ≥ 10,000 random transition sequences. *(M2a: `task-state-machine.property.test.ts`)*
 - [x] Every transition creates a `task_transitions` row and an `audit.events` row in the same transaction. A forced failure mid-transaction leaves neither (test). *(M2a: `workflow.test.ts`)*
 - [ ] Submitting a sample requirements document (fixture) produces a schema-valid `ProjectPlan` where every requirement is traced to ≥ 1 story and the dependency graph is acyclic. It appears as a pending approval.
 - [ ] After plan approval, the TL produces an `ArchitectureProposal` + `TaskBreakdown`. Tasks are created with criteria and `required_role`. ADR drafts require approval before dependent tasks become READY.
 - [ ] Memory isolation: a run for project A gets zero results from project B, even with a crafted request (test).
-- [ ] Each run records model, prompt version, tokens, cost estimate and duration, and these are visible in the UI and Langfuse.
-- [ ] Per-run limits (steps, cost, wall clock) stop a looping fake agent with `LIMIT_EXCEEDED` (test).
+- [ ] Each run records model, prompt version, tokens, cost estimate and duration, and these are visible in the UI and Langfuse. *(Recording done in M2b: `llm-accounting.test.ts`. UI and Langfuse in M2e.)*
+- [x] Per-run limits (steps, cost, wall clock) stop a looping fake agent with `LIMIT_EXCEEDED` (test). *(M2b: `test_limits.py`, which also covers output tokens)*
 
 ## M3 — Execution Engine · **L**
 **Scope:** executor complete: mirrors, worktrees, sandbox images (node, python, polyglot), container spec validation, exec with command policy, network phases + egress proxy, host-side git (status/diff/commit), evidence capture + signing, quotas, GC, reconciliation; developer agents (BE/FE/AI/DevOps) working against **local** branches (no push yet).

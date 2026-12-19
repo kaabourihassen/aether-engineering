@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     event_flush_seconds: float = Field(default=1.0, alias="EVENT_FLUSH_SECONDS")
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
     otel_endpoint: str | None = Field(default=None, alias="OTEL_EXPORTER_OTLP_ENDPOINT")
+    agents_dir: str | None = Field(default=None, alias="AGENTS_DIR")  # default: the source checkout's agents/
     health_file: str = Field(default="/tmp/aether-runtime-healthy", alias="HEALTH_FILE")  # noqa: S108
 
     # Secrets (not from plain env in production; see read_secret).

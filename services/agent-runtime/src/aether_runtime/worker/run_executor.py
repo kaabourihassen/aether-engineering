@@ -10,8 +10,9 @@ from opentelemetry import trace
 
 from aether_runtime import __version__
 from aether_runtime.agents.base import AgentError, LeaseLost, RunCancelled, RunContext, RunPaused
-from aether_runtime.agents.registry import create_agent
+from aether_runtime.agents.registry import DEFAULT_AGENTS_DIR, AgentRegistry
 from aether_runtime.clients.control_plane import ControlPlaneClient, ControlPlaneError, ControlPlaneUnavailable
+from aether_runtime.llm import LlmUnavailable
 from aether_runtime.telemetry import context_from_traceparent
 from aether_runtime.worker.events import EventSink
 from aether_runtime.worker.lease import LeaseKeeper
@@ -23,10 +24,17 @@ Outcome = Literal["completed", "skipped", "abandoned", "requeued"]
 
 
 class RunExecutor:
-    def __init__(self, client: ControlPlaneClient, worker_id: str, event_flush_seconds: float = 1.0) -> None:
+    def __init__(
+        self,
+        client: ControlPlaneClient,
+        worker_id: str,
+        event_flush_seconds: float = 1.0,
+        registry: AgentRegistry | None = None,
+    ) -> None:
         self._client = client
         self._worker_id = worker_id
         self._flush = event_flush_seconds
+        self._registry = registry or AgentRegistry.load(DEFAULT_AGENTS_DIR, model=None)
         self.in_flight = 0
 
     async def process(self, job_data: dict[str, Any]) -> Outcome:
@@ -81,7 +89,7 @@ class RunExecutor:
         output: dict[str, Any] | None = None
         error: RunError | None = None
         try:
-            agent = create_agent(spec.agent.key, spec.agent.version)
+            agent = self._registry.create(spec)  # refuses PROMPT_MISMATCH before any model call (IN-17)
             ctx.check()
             output = await agent.run(ctx)
             status = "succeeded"
@@ -98,7 +106,10 @@ class RunExecutor:
             error = RunError.model_validate({"class": exc.error_class, "code": exc.code, "message": str(exc)[:4000]})
         except ControlPlaneUnavailable as exc:
             await _stop(lease, sink)
-            return await self._report_infra_failure(run_id, lease.token, str(exc), extra)
+            return await self._report_infra_failure(run_id, lease.token, "CONTROL_PLANE_UNAVAILABLE", str(exc), extra)
+        except LlmUnavailable as exc:
+            await _stop(lease, sink)
+            return await self._report_infra_failure(run_id, lease.token, "LLM_UNAVAILABLE", str(exc), extra)
         except Exception as exc:
             log.exception("run %s crashed", run_id, extra=extra)
             status = "failed"
@@ -129,11 +140,13 @@ class RunExecutor:
         )
         return "completed"
 
-    async def _report_infra_failure(self, run_id: str, token: str, message: str, extra: dict[str, str]) -> Outcome:
+    async def _report_infra_failure(
+        self, run_id: str, token: str, code: str, message: str, extra: dict[str, str]
+    ) -> Outcome:
         report = RunFailureReport.model_validate(
             {
                 "workerId": self._worker_id,
-                "error": {"class": "TRANSIENT_INFRA", "code": "CONTROL_PLANE_UNAVAILABLE", "message": message[:4000]},
+                "error": {"class": "TRANSIENT_INFRA", "code": code, "message": message[:4000]},
             }
         )
         try:

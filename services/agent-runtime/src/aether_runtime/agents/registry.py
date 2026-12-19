@@ -1,13 +1,62 @@
+"""Runtime agent registry: the same agents/ files the control plane syncs (IN-17/18). key@version → agent instance."""
+
 from __future__ import annotations
 
-from aether_runtime.agents.base import BaseAgent
+from pathlib import Path
+
+from aether_contracts import RunSpec
+
+from aether_runtime.agents.base import AgentError, BaseAgent
 from aether_runtime.agents.echo import EchoAgent
+from aether_runtime.agents.files import AgentFile, AgentFiles, load_agent_files
+from aether_runtime.agents.llm_agent import LlmAgent
+from aether_runtime.llm import ModelClient
 
-_AGENTS: dict[str, type[BaseAgent]] = {EchoAgent.key: EchoAgent}
+# Agents implemented in Python rather than as a generic LLM agent.
+_PYTHON_AGENTS: dict[str, type[BaseAgent]] = {EchoAgent.key: EchoAgent}
+
+# In a source checkout: <repo>/agents. Images set AGENTS_DIR=/app/agents.
+DEFAULT_AGENTS_DIR = Path(__file__).resolve().parents[5] / "agents"
 
 
-def create_agent(key: str, version: str) -> BaseAgent:
-    cls = _AGENTS.get(key)
-    if cls is None or cls.version != version:
-        raise LookupError(f"agent {key}@{version} is not available in this runtime")
-    return cls()
+class AgentRegistry:
+    def __init__(self, files: AgentFiles, model: ModelClient | None) -> None:
+        self._files = files
+        self._model = model
+
+    @classmethod
+    def load(cls, directory: Path | str, *, model: ModelClient | None) -> AgentRegistry:
+        return cls(load_agent_files(Path(directory)), model)
+
+    def keys(self) -> list[str]:
+        return sorted(self._files.agents)
+
+    def get(self, key: str) -> AgentFile:
+        return self._files.agents[key]
+
+    def create(self, spec: RunSpec) -> BaseAgent:
+        claimed = spec.agent
+        agent = self._files.agents.get(claimed.key)
+        if agent is None or agent.definition.version != claimed.version:
+            raise AgentError(
+                "failed", "FATAL", "AGENT_UNAVAILABLE", f"agent {claimed.key}@{claimed.version} is not in this runtime"
+            )
+        if agent.prompt_sha256 != claimed.prompt_sha256:
+            raise AgentError(
+                "failed",
+                "FATAL",
+                "PROMPT_MISMATCH",
+                f"prompt of {claimed.key}@{claimed.version} differs between control plane and runtime "
+                f"({claimed.prompt_sha256[:12]} vs {agent.prompt_sha256[:12]}); deploy the same agents/",
+            )
+        python_agent = _PYTHON_AGENTS.get(claimed.key)
+        if python_agent is not None:
+            return python_agent()
+        if self._model is None:
+            raise AgentError(
+                "needs_human",
+                "AGENT_BLOCKED",
+                "LLM_NOT_CONFIGURED",
+                "no LLM API key is configured for the agent runtime (infra/compose/secrets/anthropic_api_key)",
+            )
+        return LlmAgent(agent, self._files.constitution, self._model)
