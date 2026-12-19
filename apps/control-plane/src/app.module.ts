@@ -1,6 +1,7 @@
 import { type DynamicModule, Module } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
 import { LoggerModule } from 'nestjs-pino';
+import { ApprovalsModule } from './approvals/approvals.module.js';
 import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { ProblemFilter } from './common/problem.js';
@@ -9,8 +10,11 @@ import { ConfigModule } from './config/config.module.js';
 import { DatabaseModule } from './database/database.module.js';
 import { HealthModule } from './health/health.module.js';
 import { OutboxModule } from './outbox/outbox.module.js';
+import { ProjectsModule } from './projects/projects.module.js';
 import { QueueModule } from './queue/queue.module.js';
 import { RunsModule } from './runs/runs.module.js';
+import { TasksModule } from './tasks/tasks.module.js';
+import { WorkflowModule } from './workflow/workflow.module.js';
 import { loggerParams } from './telemetry/logger.js';
 
 @Module({})
@@ -30,6 +34,10 @@ export class AppModule {
         AuthModule,
         HealthModule,
         RunsModule,
+        ProjectsModule,
+        TasksModule,
+        WorkflowModule,
+        ApprovalsModule,
       ],
       providers: [{ provide: APP_FILTER, useClass: ProblemFilter }],
     };

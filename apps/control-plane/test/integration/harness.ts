@@ -33,6 +33,7 @@ export async function startInfra(): Promise<Infra> {
   const ownerConn = { host: pg.getHost(), port: pg.getPort(), database: 'aether', user: 'aether_owner', password: secrets.dbOwner };
   await migrate(ownerConn, MIGRATIONS_DIR, { appRolePassword: secrets.dbApp });
   const ownerPool = new Pool(ownerConn);
+  ownerPool.on('error', () => {}); // idle clients are terminated when the container stops (57P01)
   return {
     pg,
     redis,

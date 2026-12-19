@@ -1,4 +1,4 @@
-import { Global, Inject, Injectable, Module, type OnApplicationShutdown } from '@nestjs/common';
+import { Global, Inject, Injectable, Logger, Module, type OnApplicationShutdown } from '@nestjs/common';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
@@ -13,8 +13,10 @@ export type DbOrTx = Db | Tx;
 export const PG_POOL = Symbol('PG_POOL');
 export const DB = Symbol('DB');
 
+const poolLogger = new Logger('DatabasePool');
+
 export function createPool(config: AppConfig): Pool {
-  return new Pool({
+  const pool = new Pool({
     host: config.DB_HOST,
     port: config.DB_PORT,
     database: config.DB_NAME,
@@ -23,6 +25,12 @@ export function createPool(config: AppConfig): Pool {
     max: config.DB_POOL_MAX,
     application_name: 'aether-control-plane',
   });
+  // An idle client can be terminated by the server (restart, failover: 57P01). pg reports it as a Pool 'error' event,
+  // which crashes the process if nobody listens. The pool drops the client and connects a new one on demand.
+  pool.on('error', (err: Error & { code?: string }) => {
+    poolLogger.warn(`idle database connection error (${err.code ?? 'no code'}): ${err.message}`);
+  });
+  return pool;
 }
 
 export function createDb(pool: Pool): Db {

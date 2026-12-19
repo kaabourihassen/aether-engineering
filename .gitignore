@@ -29,3 +29,6 @@ infra/compose/secrets/*
 !.vscode/extensions.json
 .DS_Store
 Thumbs.db
+
+# Plan execution workspaces (superpowers)
+.superpowers/

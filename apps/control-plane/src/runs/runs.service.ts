@@ -9,7 +9,6 @@ import {
   type RunFailureReport,
 } from '@aether/contracts';
 import { and, asc, desc, eq, sql } from 'drizzle-orm';
-import { DatabaseError } from 'pg';
 import type { Actor } from '../audit/audit-hash.js';
 import { AuditService } from '../audit/audit.service.js';
 import { CapabilityTokensService, type VerifiedCapability } from '../auth/capability-tokens.service.js';
@@ -18,6 +17,7 @@ import { newId, sha256Hex } from '../common/ids.js';
 import { ProblemException, problems } from '../common/problem.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
+import { isUniqueViolation } from '../database/pg-errors.js';
 import { type AgentRunRow, agentRuns, deadLetters, type RunStatus, runEvents } from '../database/schema.js';
 import { currentTraceparent, OutboxService } from '../outbox/outbox.service.js';
 import { findAgent } from './agent-catalog.js';
@@ -85,7 +85,7 @@ export class RunsService {
       return { run, created: true };
     } catch (err) {
       // Concurrent create with the same idempotency key: the unique index decides the winner.
-      if (err instanceof DatabaseError && err.code === '23505') {
+      if (isUniqueViolation(err)) {
         const winner = await this.findByIdempotencyKey(key);
         if (winner) return this.idempotentReplay(winner, requestHash);
       }

@@ -15,6 +15,7 @@ let appPool: Pool;
 beforeAll(async () => {
   infra = await startInfra();
   appPool = new Pool({ host: infra.pg.getHost(), port: infra.pg.getPort(), database: 'aether', user: 'aether_app', password: infra.secrets.dbApp, max: 30 });
+  appPool.on('error', () => {}); // container shutdown in afterAll terminates idle clients (57P01)
 });
 afterAll(async () => {
   await appPool?.end();
@@ -49,6 +50,13 @@ describe('migrations (M1 AC: every migration applies on an empty DB)', () => {
       const drizzleColumns = Object.values(getTableColumns(table)).map((c) => c.name).sort();
       expect({ table: name, columns: drizzleColumns }).toEqual({ table: name, columns: dbColumns });
     }
+  });
+});
+
+describe('task schema (M2a)', () => {
+  it('task_transitions is append-only for the app role', async () => {
+    await expect(appPool.query(`UPDATE task_transitions SET reason = 'x'`)).rejects.toThrow(/permission denied/);
+    await expect(appPool.query('DELETE FROM task_transitions')).rejects.toThrow(/permission denied/);
   });
 });
 

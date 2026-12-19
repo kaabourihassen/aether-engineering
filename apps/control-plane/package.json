@@ -53,6 +53,7 @@
     "@types/node": "^24.19.5",
     "@types/pg": "^8.23.1",
     "@types/supertest": "^7.2.1",
+    "fast-check": "^5.0.1",
     "supertest": "^7.3.2",
     "testcontainers": "^12.2.3",
     "typescript": "~6.0.3",

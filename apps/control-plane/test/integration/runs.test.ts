@@ -2,6 +2,7 @@ import type { Queue } from 'bullmq';
 import { OutboxRelay } from '../../src/outbox/outbox.relay.js';
 import { AGENT_RUNS_QUEUE } from '../../src/queue/queue.module.js';
 import { ReaperService } from '../../src/runs/reaper.service.js';
+import { RunsService } from '../../src/runs/runs.service.js';
 import { AuditService } from '../../src/audit/audit.service.js';
 import { bearer, createOwner, type Infra, login, startApp, startInfra, type TestApp, usage } from './harness.js';
 
@@ -96,6 +97,23 @@ describe('walking skeleton protocol (control plane side)', () => {
     expect((await send({ ...body, purpose: 'different' })).body.code).toBe('IDEMPOTENCY_KEY_REUSED');
     expect((await po.agent.post('/api/v1/runs').set('x-csrf-token', po.csrf).send(body)).body.code).toBe('IDEMPOTENCY_KEY_REQUIRED');
     expect((await send({ agentKey: 'nope', purpose: 'x' }, 'k-unknown')).status).toBe(400);
+  });
+
+  it('a create that loses the Idempotency-Key race replays the winner instead of failing', async () => {
+    const runs = t.app.get(RunsService);
+    const body = { agentKey: 'echo', purpose: 'race', input: { n: 1 } };
+    const { rows } = await infra.ownerPool.query('SELECT id FROM users LIMIT 1');
+    const userId = rows[0].id as string;
+    const winner = await runs.create(userId, body, 'race-key');
+    // Simulate losing the race: the pre-check ran before the winner committed, so it saw nothing.
+    const spy = vi.spyOn(runs as unknown as { findByIdempotencyKey: (k: string) => Promise<unknown> }, 'findByIdempotencyKey');
+    spy.mockResolvedValueOnce(undefined);
+    try {
+      const loser = await runs.create(userId, body, 'race-key'); // insert hits the unique index → must replay
+      expect(loser).toMatchObject({ created: false, run: { id: winner.run.id } });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('rejects contract violations and tokens for other runs', async () => {
