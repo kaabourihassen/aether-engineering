@@ -3,6 +3,7 @@ import { NavLink, useParams } from 'react-router';
 import { api, unwrap } from '../../api/client';
 import { ErrorAlert } from '../../components/ErrorAlert';
 import { PlansTab } from '../plans/PlansTab';
+import { BoardTab } from '../tasks/BoardTab';
 import { RequirementsTab } from '../requirements/RequirementsTab';
 
 const TABS = [
@@ -46,7 +47,7 @@ function ProjectTab({ tab, projectId }: { tab: Tab; projectId: string }) {
     case 'plans':
       return <PlansTab projectId={projectId} />;
     case 'board':
-      return <p className="muted">The task board arrives with Task 6.</p>;
+      return <BoardTab projectId={projectId} />;
     case 'runs':
       return <p className="muted">Runs arrive with Task 8.</p>;
   }

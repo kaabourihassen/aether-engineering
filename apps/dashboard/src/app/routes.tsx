@@ -4,6 +4,7 @@ import { Layout, NotFound, Placeholder } from './Layout';
 import { LoginPage } from './LoginPage';
 import { ProjectPage } from '../features/projects/ProjectPage';
 import { ProjectsPage } from '../features/projects/ProjectsPage';
+import { TaskPage } from '../features/tasks/TaskPage';
 
 export const routes: RouteObject[] = [
   { path: '/login', element: <LoginPage /> },
@@ -17,7 +18,7 @@ export const routes: RouteObject[] = [
       { index: true, element: <Navigate to="/projects" replace /> },
       { path: 'projects', element: <ProjectsPage /> },
       { path: 'projects/:projectId/:tab?', element: <ProjectPage /> },
-      { path: 'tasks/:taskId', element: <Placeholder title="Task" /> },
+      { path: 'tasks/:taskId', element: <TaskPage /> },
       { path: 'approvals', element: <Placeholder title="Approvals" /> },
       { path: 'approvals/:approvalId', element: <Placeholder title="Approval" /> },
       { path: 'runs/:runId', element: <Placeholder title="Run" /> },

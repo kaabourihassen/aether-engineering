@@ -66,3 +66,9 @@ dl.facts dd { margin: 0; }
 .plan { display: grid; gap: .6rem; margin-bottom: 1rem; }
 .preview { max-height: 32rem; overflow: auto; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.small { font-size: .85em; }
+.tree ul { list-style: none; padding-left: 1rem; margin: .25rem 0; }
+.tree > ul { padding-left: 0; }
+.tree li { margin: .35rem 0; }
+.other { margin-top: 1rem; }
+.criteria li { margin: .25rem 0; }
