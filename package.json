@@ -9,7 +9,7 @@
   "scripts": {
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
-    "lint": "eslint . --max-warnings 0",
+    "lint": "pnpm --filter @aether/contracts build && eslint . --max-warnings 0",
     "test": "turbo run test",
     "test:integration": "turbo run test:integration --concurrency=1",
     "codegen": "pnpm --filter @aether/contracts codegen",
