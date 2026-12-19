@@ -15,6 +15,7 @@ let appPool: Pool;
 beforeAll(async () => {
   infra = await startInfra();
   appPool = new Pool({ host: infra.pg.getHost(), port: infra.pg.getPort(), database: 'aether', user: 'aether_app', password: infra.secrets.dbApp, max: 30 });
+  appPool.on('error', () => {}); // container shutdown in afterAll terminates idle clients (57P01)
 });
 afterAll(async () => {
   await appPool?.end();
