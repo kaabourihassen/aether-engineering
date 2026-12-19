@@ -55,7 +55,9 @@ async def main() -> None:
     model = AnthropicModelClient(settings.anthropic_api_key) if settings.anthropic_api_key else None
     if model is None:
         log.warning("no LLM API key configured: LLM agents will end needs_human / LLM_NOT_CONFIGURED")
-    registry = AgentRegistry.load(settings.agents_dir or DEFAULT_AGENTS_DIR, model=model)
+    registry = AgentRegistry.load(
+        settings.agents_dir or DEFAULT_AGENTS_DIR, model=model, context_budget_tokens=settings.context_budget_tokens
+    )
     embedder = (
         TeiEmbedder(settings.embeddings_url, settings.embedding_model, settings.embedding_query_prefix)
         if settings.embeddings_url

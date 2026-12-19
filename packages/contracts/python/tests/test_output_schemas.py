@@ -22,7 +22,8 @@ def _has_ref(node: object) -> bool:
 
 @pytest.mark.parametrize("fixture", sorted(FIXTURES.glob("*.json")), ids=lambda p: p.stem)
 def test_each_output_schema_is_self_contained_and_accepts_its_fixture(fixture: Path) -> None:
-    schema = output_schema(f"outputs/{fixture.stem}@1")
+    # `<Type>.json`, or a scenario fixture `<Type>.<scenario>.json` (used by integration tests).
+    schema = output_schema(f"outputs/{fixture.stem.split('.')[0]}@1")
     assert not _has_ref(schema)
     assert "$defs" not in schema
     jsonschema.Draft202012Validator(schema).validate(json.loads(fixture.read_text(encoding="utf-8")))

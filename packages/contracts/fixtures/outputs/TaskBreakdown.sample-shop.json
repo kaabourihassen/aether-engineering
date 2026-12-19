@@ -1,0 +1,44 @@
+{
+  "storyId": "00000000-0000-4000-8000-000000000000",
+  "tasks": [
+    {
+      "ref": "T1",
+      "title": "Products table and migration",
+      "type": "infrastructure",
+      "requiredRole": "backend",
+      "objective": "Create the products table with name, description, price, stock and archived_at.",
+      "acceptanceCriteria": ["The migration creates the products table", "Price is stored in minor units"],
+      "likelyPaths": ["migrations/", "src/products/"],
+      "contractRefs": [],
+      "testExpectations": ["migration test"],
+      "dependsOn": [],
+      "estimatedSize": "S"
+    },
+    {
+      "ref": "T2",
+      "title": "Seller product endpoints",
+      "type": "feature",
+      "requiredRole": "backend",
+      "objective": "Create, edit and archive products.",
+      "acceptanceCriteria": ["POST, PATCH and archive endpoints work", "Archived products are hidden from listProducts"],
+      "likelyPaths": ["src/products/"],
+      "contractRefs": ["listProducts"],
+      "testExpectations": ["integration tests for each endpoint"],
+      "dependsOn": ["T1"],
+      "estimatedSize": "M"
+    },
+    {
+      "ref": "T3",
+      "title": "Seller product form",
+      "type": "feature",
+      "requiredRole": "frontend",
+      "objective": "A console page to create and edit products.",
+      "acceptanceCriteria": ["The form validates price and stock"],
+      "likelyPaths": ["web/src/seller/"],
+      "contractRefs": [],
+      "testExpectations": ["component test"],
+      "dependsOn": ["T2"],
+      "estimatedSize": "M"
+    }
+  ]
+}

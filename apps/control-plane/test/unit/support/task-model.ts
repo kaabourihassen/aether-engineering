@@ -68,6 +68,7 @@ export function arbFacts(opts: { evidence?: 'random' | 'none' } = {}): fc.Arbitr
     repository: fc.constantFrom({ enabled: true }, { enabled: true }, { enabled: true }, { enabled: false }, null),
     dependencyStatuses: fc.array(fc.constantFrom<TaskStatus>('DONE', 'MERGED', 'DONE', 'IN_PROGRESS'), { maxLength: 2 }),
     pendingScopeChange: mostly(0.1),
+    pendingArchitecture: mostly(0.1),
     projectPaused: mostly(0.1),
     assignedAuthor: fc.constantFrom('backend-developer', 'backend-developer', 'backend-developer', null),
     evidence: opts.evidence === 'none' ? fc.constant(null) : fc.option(arbEvidence(), { freq: 9 }),

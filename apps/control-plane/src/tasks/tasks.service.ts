@@ -18,6 +18,7 @@ import {
   tasks,
 } from '../database/schema.js';
 import { lockDependencies, wouldCreateCycle } from './dag.js';
+import { retryOnConflict } from '../database/tx-retry.js';
 
 export interface CreateTaskInput {
   kind: TaskKind;
@@ -105,7 +106,7 @@ export class TasksService {
       });
       return task!;
     };
-    return tx ? run(tx) : this.db.transaction(run);
+    return tx ? run(tx) : retryOnConflict(() => this.db.transaction(run));
   }
 
   async addDependency(taskId: string, dependsOnId: string, actor: Actor): Promise<void> {

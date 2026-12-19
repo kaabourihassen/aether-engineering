@@ -1,0 +1,102 @@
+{
+  "summary": "Single-seller shop: catalogue management, browsing, cart and checkout, order fulfilment with email notifications.",
+  "epics": [
+    {
+      "ref": "E1",
+      "title": "Catalogue",
+      "description": "Products the seller manages and customers browse.",
+      "priority": "P0",
+      "stories": [
+        {
+          "ref": "S1",
+          "title": "Manage products",
+          "userStory": "As the seller, I want to create, edit and archive products so that the catalogue stays current.",
+          "priority": "P0",
+          "acceptanceCriteria": [
+            { "ref": "AC1", "text": "A product with name, description, price and stock can be created and edited" },
+            { "ref": "AC2", "text": "An archived product no longer appears to customers" }
+          ],
+          "dependsOn": []
+        },
+        {
+          "ref": "S2",
+          "title": "Browse and search products",
+          "userStory": "As a customer, I want to search products by name and sort them so that I find what I need.",
+          "priority": "P0",
+          "acceptanceCriteria": [
+            { "ref": "AC1", "text": "Search by name returns only matching active products" },
+            { "ref": "AC2", "text": "Results can be sorted by price or newest first" }
+          ],
+          "dependsOn": ["S1"]
+        }
+      ]
+    },
+    {
+      "ref": "E2",
+      "title": "Ordering",
+      "description": "Cart, checkout and fulfilment.",
+      "priority": "P1",
+      "stories": [
+        {
+          "ref": "S3",
+          "title": "Shopping cart",
+          "userStory": "As a customer, I want a cart that survives a reload so that I can shop across visits.",
+          "priority": "P1",
+          "acceptanceCriteria": [
+            { "ref": "AC1", "text": "Items can be added, re-quantified and removed" },
+            { "ref": "AC2", "text": "The cart is restored after a page reload" }
+          ],
+          "dependsOn": ["S2"]
+        },
+        {
+          "ref": "S4",
+          "title": "Place an order",
+          "userStory": "As a customer, I want to place an order from my cart so that I can buy the products.",
+          "priority": "P1",
+          "acceptanceCriteria": [
+            { "ref": "AC1", "text": "Placing an order reserves stock for every item" },
+            { "ref": "AC2", "text": "An order with an out-of-stock item is refused and nothing is reserved" }
+          ],
+          "dependsOn": ["S3"]
+        },
+        {
+          "ref": "S5",
+          "title": "Fulfil orders",
+          "userStory": "As the seller, I want to see orders and mark them shipped so that customers get their goods.",
+          "priority": "P1",
+          "acceptanceCriteria": [
+            { "ref": "AC1", "text": "Orders are listed with their status" },
+            { "ref": "AC2", "text": "A placed order can be marked shipped" }
+          ],
+          "dependsOn": ["S4"]
+        },
+        {
+          "ref": "S6",
+          "title": "Order emails",
+          "userStory": "As a customer, I want email confirmations so that I know where my order stands.",
+          "priority": "P2",
+          "acceptanceCriteria": [
+            { "ref": "AC1", "text": "An email is sent when an order is placed" },
+            { "ref": "AC2", "text": "An email is sent when an order is shipped" }
+          ],
+          "dependsOn": ["S4", "S5"]
+        }
+      ]
+    }
+  ],
+  "milestones": [
+    { "name": "Browse", "storyRefs": ["S1", "S2"], "goal": "Customers can find products" },
+    { "name": "Buy", "storyRefs": ["S3", "S4", "S5", "S6"], "goal": "Orders flow end to end" }
+  ],
+  "traceability": [
+    { "requirementRef": "REQ-1", "storyRefs": ["S1"] },
+    { "requirementRef": "REQ-2", "storyRefs": ["S2"] },
+    { "requirementRef": "REQ-3", "storyRefs": ["S3"] },
+    { "requirementRef": "REQ-4", "storyRefs": ["S4"] },
+    { "requirementRef": "REQ-5", "storyRefs": ["S5"] },
+    { "requirementRef": "REQ-6", "storyRefs": ["S6"] }
+  ],
+  "openQuestions": ["Which email provider should send the confirmations?"],
+  "proposedScopeChanges": [],
+  "risks": ["Stock reservation under concurrent orders"]
+}

@@ -34,6 +34,8 @@ export interface TaskFacts {
   repository: { enabled: boolean } | null;
   dependencyStatuses: TaskStatus[];
   pendingScopeChange: boolean;
+  /** A pending `architecture` approval or an unfinished TL architecture run in the project (IN-35). */
+  pendingArchitecture: boolean;
   projectPaused: boolean;
   assignedAuthor: string | null;
   evidence: EvidenceFacts | null;
@@ -102,7 +104,10 @@ const repoEnabled: Guard = (f) => need(f.repository?.enabled === true, 'reposito
 const depsDone: Guard = (f) =>
   need(f.dependencyStatuses.every((s) => s === 'MERGED' || s === 'DONE'), 'dependencies are not all MERGED/DONE');
 const noScopeChange: Guard = (f) => need(!f.pendingScopeChange, 'a scope-change approval is pending');
-const READY_GUARDS: readonly Guard[] = [hasCriteria, hasRole, repoEnabled, depsDone, noScopeChange];
+/** IN-35 (M2 AC 5): no task becomes READY while the project's architecture is undecided. */
+const noPendingArchitecture: Guard = (f) =>
+  need(!f.pendingArchitecture, 'an architecture approval (ADR) is pending or the architecture is being revised');
+const READY_GUARDS: readonly Guard[] = [hasCriteria, hasRole, repoEnabled, depsDone, noScopeChange, noPendingArchitecture];
 
 const projectActive: Guard = (f) => need(!f.projectPaused, 'project is paused');
 const hasAuthor: Guard = (f) => need(f.assignedAuthor !== null, 'no author assignment');
@@ -195,7 +200,7 @@ const ANY_AGENT_SYS_PO: readonly ActorClass[] = ['PO', 'PM', 'TL', 'DEV', 'REV',
 
 const TABLE: readonly TransitionDef[] = [
   { id: 'T1', from: 'CREATED', to: 'PLANNING', actors: ['SYS', 'PM', 'TL'], guards: [parentPlanOrPO], effects: [] },
-  { id: 'T2', from: 'PLANNING', to: 'READY', actors: ['TL', 'PO'], guards: READY_GUARDS, effects: [{ type: 'scheduler.notify' }] },
+  { id: 'T2', from: 'PLANNING', to: 'READY', actors: ['TL', 'PO', 'SYS'], guards: READY_GUARDS, effects: [{ type: 'scheduler.notify' }] },
   { id: 'T3', from: 'READY', to: 'ASSIGNED', actors: ['SYS'], guards: [projectActive, hasAuthor], effects: [{ type: 'workspace.provision' }] },
   { id: 'T4', from: 'ASSIGNED', to: 'IN_PROGRESS', actors: ['SYS'], guards: [hasAuthor, hasEvidence], effects: [] },
   { id: 'T5', from: 'IN_PROGRESS', to: 'IMPLEMENTATION_COMPLETE', actors: ['DEV'], guards: [hasEvidence, testsGreen], effects: [{ type: 'github.pr.ensure' }] },

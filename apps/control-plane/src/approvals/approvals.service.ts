@@ -6,7 +6,9 @@ import { AuthService } from '../auth/auth.service.js';
 import { newId } from '../common/ids.js';
 import { problems } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
+import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { type ApprovalKind, type ApprovalRow, type ApprovalStatus, approvals } from '../database/schema.js';
+import { retryOnConflict } from '../database/tx-retry.js';
 
 /** Decisions that need a fresh TOTP code when the user has TOTP enabled (doc 10 §3, doc 12 T22). */
 export const STEP_UP_KINDS: ReadonlySet<ApprovalKind> = new Set(['merge', 'release', 'deployment', 'sensitive_operation', 'resume_escalated']);
@@ -32,6 +34,7 @@ export class ApprovalsService {
     @Inject(DB) private readonly db: Db,
     private readonly audit: AuditService,
     private readonly auth: AuthService,
+    private readonly hooks: WorkflowHooks,
   ) {}
 
   async request(tx: Tx, input: ApprovalRequest): Promise<ApprovalRow> {
@@ -61,7 +64,7 @@ export class ApprovalsService {
     if (current.status !== 'pending') throw problems.conflict('INVALID_TRANSITION', `Approval is already ${current.status}`);
     const mfaVerified = STEP_UP_KINDS.has(current.kind) ? await this.auth.verifyStepUp(userId, totpCode) : false;
     const status: ApprovalStatus = decision === 'approve' ? 'approved' : 'rejected';
-    return this.db.transaction(async (tx) => {
+    return retryOnConflict(() => this.db.transaction(async (tx) => {
       // The status predicate makes concurrent decisions race-safe: exactly one update matches.
       const [row] = await tx
         .update(approvals)
@@ -73,8 +76,16 @@ export class ApprovalsService {
         actor: { type: 'human', userId }, action: `approval.${status}`, projectId: row.projectId, subject: { type: 'approval', id },
         data: { kind: row.kind, subjectType: row.subjectType, subjectId: row.subjectId, mfaVerified, note: note ?? null },
       });
+      await this.hooks.approvalDecided(tx, row);
       return row;
-    });
+    }));
+  }
+
+  /** A pending approval whose subject was replaced (IN-34); deciding it afterwards is a 409. Returns whether it was pending. */
+  async supersede(tx: Tx, id: string, actor: Actor, reason: string): Promise<boolean> {
+    const [row] = await tx.update(approvals).set({ status: 'superseded' }).where(and(eq(approvals.id, id), eq(approvals.status, 'pending'))).returning();
+    if (row) await this.audit.append(tx, { actor, action: 'approval.superseded', projectId: row.projectId, subject: { type: 'approval', id }, data: { kind: row.kind, reason } });
+    return !!row;
   }
 
   async get(id: string): Promise<ApprovalRow> {

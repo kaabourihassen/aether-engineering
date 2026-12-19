@@ -11,6 +11,7 @@ import type { Queue } from 'bullmq';
 import { sql } from 'drizzle-orm';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db } from '../database/database.module.js';
+import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { AGENT_RUNS_QUEUE, MEMORY_INDEX_QUEUE } from '../queue/queue.module.js';
 
 interface PendingRow extends Record<string, unknown> {
@@ -39,6 +40,7 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(AGENT_RUNS_QUEUE) private readonly agentRuns: Queue,
     @Inject(MEMORY_INDEX_QUEUE) private readonly memoryIndex: Queue,
+    private readonly hooks: WorkflowHooks,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -89,8 +91,11 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
     await tracer.startActiveSpan(`outbox.dispatch ${row.destination}`, { kind: SpanKind.PRODUCER }, parent, async (span) => {
       try {
         if (row.destination.startsWith('workflow:')) {
-          // No consumers yet (M2b+): accept the effect so it is recorded as dispatched rather than retried forever.
-          this.logger.log(`outbox ${row.id}: ${row.destination} has no consumer yet; marked dispatched`);
+          // Effects with a consumer (M2d: scheduler.notify) run here; the others are accepted and recorded as dispatched
+          // rather than retried forever until their milestone adds a consumer.
+          if (!(await this.hooks.effect(row.destination.slice('workflow:'.length), row.payload))) {
+            this.logger.log(`outbox ${row.id}: ${row.destination} has no consumer yet; marked dispatched`);
+          }
           return;
         }
         const carrier: Record<string, string> = {};

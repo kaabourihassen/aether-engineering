@@ -25,6 +25,9 @@ export interface ContractTypes {
   AgentDefinition: T.AgentDefinition;
   MemorySearchRequest: T.MemorySearchRequest;
   MemorySearchResponse: T.MemorySearchResponse;
+  ProjectPlan: T.ProjectPlan;
+  ArchitectureProposal: T.ArchitectureProposal;
+  TaskBreakdown: T.TaskBreakdown;
   MemoryChunksUpsert: T.MemoryChunksUpsert;
   MemoryIndexJob: T.MemoryIndexJob;
   MemoryDocumentBody: T.MemoryDocumentBody;

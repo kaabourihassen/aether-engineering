@@ -235,10 +235,26 @@ export const requirementDocuments = pgTable('requirement_documents', {
   bodyMd: text('body_md').notNull(),
   status: text('status').$type<'draft' | 'submitted' | 'approved' | 'superseded'>().notNull(),
   approvalId: uuid('approval_id'),
+  requirementRefs: text('requirement_refs').array().notNull().default(sql`'{}'`),
   createdBy: uuid('created_by').notNull(),
   createdAt: tz('created_at').notNull().defaultNow(),
 });
 export type RequirementDocumentRow = typeof requirementDocuments.$inferSelect;
+
+export type ProjectPlanStatus = 'pending' | 'approved' | 'rejected' | 'superseded';
+export const projectPlans = pgTable('project_plans', {
+  id: uuid('id').primaryKey(),
+  projectId: uuid('project_id').notNull(),
+  requirementDocumentId: uuid('requirement_document_id').notNull(),
+  runId: uuid('run_id').notNull(),
+  attempt: integer('attempt').notNull(),
+  plan: jsonb('plan').notNull(),
+  status: text('status').$type<ProjectPlanStatus>().notNull().default('pending'),
+  approvalId: uuid('approval_id'),
+  taskMap: jsonb('task_map').$type<Record<string, string>>().notNull().default({}),
+  createdAt: tz('created_at').notNull().defaultNow(),
+});
+export type ProjectPlanRow = typeof projectPlans.$inferSelect;
 
 export const repositories = pgTable('repositories', {
   id: uuid('id').primaryKey(),

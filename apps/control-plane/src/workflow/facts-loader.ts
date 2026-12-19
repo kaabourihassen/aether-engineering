@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Tx } from '../database/database.module.js';
-import { acceptanceCriteria, agents, approvals, assignments, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, users } from '../database/schema.js';
+import { acceptanceCriteria, agentRuns, agents, approvals, assignments, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, users } from '../database/schema.js';
 import type { TaskFacts } from './task-state-machine.js';
 
 /**
@@ -60,6 +60,23 @@ export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Pro
     }
   }
 
+  // IN-35: the project's architecture is undecided while an ADR awaits the PO or a TL architecture run is unfinished.
+  const [architecture] = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(approvals)
+    .where(and(eq(approvals.projectId, task.projectId), eq(approvals.kind, 'architecture'), eq(approvals.status, 'pending')));
+  const [revising] = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(agentRuns)
+    .where(
+      and(
+        eq(agentRuns.projectId, task.projectId),
+        eq(agentRuns.agentKey, 'tech-lead'),
+        eq(agentRuns.purpose, 'architecture'),
+        inArray(agentRuns.status, ['QUEUED', 'CLAIMED', 'RUNNING', 'PAUSED']),
+      ),
+    );
+
   let parentPlanApproved = false;
   if (parent?.planApprovalId) {
     const [plan] = await tx.select({ status: approvals.status }).from(approvals).where(eq(approvals.id, parent.planApprovalId));
@@ -82,6 +99,7 @@ export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Pro
     repository,
     dependencyStatuses: deps.map((d) => d.status),
     pendingScopeChange: pendingScope.length > 0,
+    pendingArchitecture: (architecture?.n ?? 0) + (revising?.n ?? 0) > 0,
     projectPaused: project?.status !== 'active',
     assignedAuthor: author,
     evidence: null,

@@ -21,8 +21,10 @@ import { ProblemException, problems } from '../common/problem.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import { isUniqueViolation } from '../database/pg-errors.js';
+import { retryOnConflict } from '../database/tx-retry.js';
 import { type AgentRunRow, agentRuns, agents, deadLetters, llmCalls, type RunStatus, runEvents } from '../database/schema.js';
 import { currentTraceparent, OutboxService } from '../outbox/outbox.service.js';
+import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
 import { canTransition, infraRetryDelayMs, isActive, statusFromResult, TERMINAL_STATUSES } from './run-state.js';
 
 const TOKEN_RENEW_BEFORE_MS = 5 * 60_000;
@@ -31,6 +33,13 @@ export interface CreateRunInput {
   agentKey: string;
   purpose: string;
   input: Record<string, unknown>;
+}
+
+/** A run a workflow policy starts (doc 05 §4 activation rules): scoped to a project (and task), idempotent by key. */
+export interface WorkflowRunInput extends CreateRunInput {
+  projectId: string;
+  taskId?: string;
+  idempotencyKey: string;
 }
 
 @Injectable()
@@ -43,6 +52,7 @@ export class RunsService {
     private readonly tokens: CapabilityTokensService,
     private readonly registry: AgentRegistryService,
     private readonly pricing: PricingService,
+    private readonly hooks: WorkflowHooks,
   ) {}
 
   // ───────────────────────── Public (Product Owner) ─────────────────────────
@@ -53,7 +63,7 @@ export class RunsService {
 
     const existing = await this.findByIdempotencyKey(key);
     if (existing) return this.idempotentReplay(existing, requestHash);
-    const agent = await this.resolveAgentForRun(body.agentKey);
+    const agent = await this.resolveAgentForRun(body.agentKey, body.purpose);
 
     const id = newId();
     const actor: Actor = { type: 'human', userId };
@@ -97,6 +107,57 @@ export class RunsService {
     }
   }
 
+  /**
+   * Creates a run for a workflow policy inside the caller's transaction. A disabled agent is never run:
+   * the skip is audited and null returned (the policy decides what that means). The same key returns the same run.
+   */
+  async createForWorkflow(tx: Tx, input: WorkflowRunInput, actor: Actor): Promise<AgentRunRow | null> {
+    const key = `workflow:${input.idempotencyKey}`;
+    const [existing] = await tx.select().from(agentRuns).where(eq(agentRuns.idempotencyKey, key));
+    if (existing) return existing;
+    const resolved = await this.registry.resolve(input.agentKey);
+    if (!resolved.enabled) {
+      await this.audit.append(tx, {
+        actor, action: 'workflow.activation_skipped', projectId: input.projectId, subject: { type: 'project', id: input.projectId },
+        data: { agentKey: input.agentKey, purpose: input.purpose, reason: 'agent disabled', idempotencyKey: input.idempotencyKey },
+      });
+      return null;
+    }
+    const agent = await this.resolveAgentForRun(input.agentKey, input.purpose);
+    const id = newId();
+    const [row] = await tx
+      .insert(agentRuns)
+      .values({
+        id,
+        rootRunId: id,
+        agentKey: agent.key,
+        agentVersion: agent.version,
+        agentVersionId: agent.versionId,
+        promptSha256: agent.promptSha256,
+        outputSchema: agent.outputSchema,
+        modelPolicy: agent.modelPolicy,
+        purpose: input.purpose,
+        projectId: input.projectId,
+        taskId: input.taskId ?? null,
+        maxAttempts: this.config.RUN_MAX_ATTEMPTS,
+        status: 'QUEUED',
+        input: input.input,
+        limits: agent.limits,
+        allowedTools: agent.tools,
+        idempotencyKey: key,
+        requestHash: sha256Hex(canonicalJson({ agentKey: input.agentKey, purpose: input.purpose, input: input.input })),
+        createdBy: actor,
+        traceparent: currentTraceparent() ?? null,
+      })
+      .returning();
+    await this.enqueueRun(tx, id, `${id}:attempt:1`);
+    await this.audit.append(tx, {
+      actor, action: 'run.created', projectId: input.projectId, subject: { type: 'agent_run', id },
+      data: { agent: `${agent.key}@${agent.version}`, purpose: input.purpose, ...(input.taskId ? { taskId: input.taskId } : {}) },
+    });
+    return row!;
+  }
+
   async get(id: string): Promise<AgentRunRow> {
     const [run] = await this.db.select().from(agentRuns).where(eq(agentRuns.id, id)).limit(1);
     if (!run) throw problems.notFound('Run');
@@ -124,6 +185,7 @@ export class RunsService {
       if (run.status === 'QUEUED' || run.status === 'PAUSED') {
         const updated = await this.setStatus(tx, run, 'CANCELLED', { finishedAt: new Date(), directive: 'cancel' });
         await this.audit.append(tx, { actor, action: 'run.cancelled', subject: { type: 'agent_run', id: runId } });
+        await this.notifyCompleted(tx, updated);
         return updated;
       }
       if (!isActive(run.status)) throw problems.conflict('RUN_NOT_ACTIVE', `Run is ${run.status}`);
@@ -131,6 +193,21 @@ export class RunsService {
       await this.audit.append(tx, { actor, action: 'run.cancel_requested', subject: { type: 'agent_run', id: runId } });
       return updated!;
     });
+  }
+
+  /**
+   * A workflow policy stops a run it no longer wants (IN-34): a queued or paused run is cancelled now,
+   * an active one gets the `cancel` directive at its next heartbeat. Finished runs are left alone.
+   */
+  async cancelForWorkflow(tx: Tx, runId: string, actor: Actor, reason: string): Promise<void> {
+    const run = await this.lock(tx, runId);
+    if (run.status === 'QUEUED' || run.status === 'PAUSED') {
+      await this.setStatus(tx, run, 'CANCELLED', { finishedAt: new Date(), directive: 'cancel' });
+      await this.audit.append(tx, { actor, action: 'run.cancelled', projectId: run.projectId, subject: { type: 'agent_run', id: runId }, data: { reason } });
+    } else if (isActive(run.status)) {
+      await tx.update(agentRuns).set({ directive: 'cancel', updatedAt: new Date(), version: sql`${agentRuns.version} + 1` }).where(eq(agentRuns.id, runId));
+      await this.audit.append(tx, { actor, action: 'run.cancel_requested', projectId: run.projectId, subject: { type: 'agent_run', id: runId }, data: { reason } });
+    }
   }
 
   async pause(runId: string, userId: string): Promise<AgentRunRow> {
@@ -221,7 +298,7 @@ export class RunsService {
   }
 
   /** Resolves the active version of an agent into what a run stores (IN-18, IN-21, IN-22). */
-  private async resolveAgentForRun(key: string) {
+  private async resolveAgentForRun(key: string, purpose: string) {
     let resolved;
     try {
       resolved = await this.registry.resolve(key);
@@ -250,7 +327,7 @@ export class RunsService {
       version: def.version,
       versionId: resolved.version.id,
       promptSha256: resolved.promptSha256,
-      outputSchema: def.output_schema,
+      outputSchema: def.purposes?.[purpose] ?? def.output_schema, // IN-32
       modelPolicy: model.policy,
       limits: { maxSteps: def.limits.max_steps, maxCostUsd: def.limits.max_cost_usd, wallClockSec: def.limits.wall_clock_s, maxOutputTokens: def.limits.max_output_tokens },
       tools: def.tools,
@@ -370,15 +447,24 @@ export class RunsService {
   }
 
   async complete(cap: VerifiedCapability, runId: string, result: AgentRunResult): Promise<AgentRunRow> {
-    return this.db.transaction(async (tx) => {
+    return retryOnConflict(() => this.db.transaction(async (tx) => {
       const run = await this.lock(tx, runId);
       this.assertCapabilityFor(cap, run);
-      const target = statusFromResult(result.status);
+      let target = statusFromResult(result.status);
       if (!isActive(run.status)) {
         if (run.status === target) return run; // idempotent retry of the same completion
         throw problems.conflict('RUN_NOT_ACTIVE', `Run is ${run.status}`);
       }
       if (!canTransition(run.status, target)) throw problems.conflict('INVALID_TRANSITION', `${run.status} → ${target}`);
+      // Workflow policies validate a successful output before it is accepted (IN-33); a rejection fails the run.
+      let error = (result.error as Record<string, unknown> | undefined) ?? null;
+      if (target === 'SUCCEEDED') {
+        const rejected = await this.policyVerdict(tx, run, result);
+        if (rejected) {
+          target = 'FAILED';
+          error = { ...rejected };
+        }
+      }
       const now = new Date();
       // IN-19: when the run made LLM calls, its totals are the sums of the control plane's own llm_calls rows.
       const [sums] = await tx
@@ -397,7 +483,7 @@ export class RunsService {
           : result.usage;
       const updated = await this.setStatus(tx, run, target, {
         output: result.output ?? null,
-        error: (result.error as Record<string, unknown> | undefined) ?? null,
+        error,
         handoffs: result.handoffs,
         escalations: result.escalations,
         inputTokens: u.inputTokens,
@@ -414,14 +500,47 @@ export class RunsService {
         actor: { type: 'agent', agent: `${run.agentKey}@${run.agentVersion}`, runId },
         action: target === 'PAUSED' ? 'run.paused' : 'run.completed',
         subject: { type: 'agent_run', id: runId },
-        data: { status: target, costUsd: u.costUsd, durationMs: u.durationMs, error: result.error?.code },
+        data: { status: target, costUsd: u.costUsd, durationMs: u.durationMs, error: (error as { code?: string } | null)?.code },
       });
+      await this.notifyCompleted(tx, updated);
       return updated;
-    });
+    }));
+  }
+
+  /**
+   * The workflow policies' verdict on a successful output (IN-33), in a savepoint: a policy that refuses the output
+   * with a 4xx (e.g. task creation rejecting an agent-written field) fails the run with that reason and keeps none of
+   * its changes, instead of failing the completion call and leaving the run to the reaper (review I1).
+   */
+  private async policyVerdict(tx: Tx, run: AgentRunRow, result: AgentRunResult): Promise<RunError | undefined> {
+    try {
+      return await tx.transaction((sp) => this.hooks.runCompleting(sp, run, result));
+    } catch (e) {
+      const refusal = clientRefusal(e);
+      if (!refusal) throw e;
+      return { class: refusal.code === 'POLICY_DENIED' ? 'POLICY_DENIED' : 'OUTPUT_SCHEMA_VIOLATION', code: refusal.code, message: refusal.message };
+    }
+  }
+
+  /**
+   * Run-completed hooks for a run that reached a final status, wherever that happened (complete, fail, cancel, reaper
+   * escalation; review C1). The status is already decided: a hook's 4xx is audited, never turned into a failed call.
+   */
+  async notifyCompleted(tx: Tx, run: AgentRunRow): Promise<void> {
+    try {
+      await tx.transaction((sp) => this.hooks.runCompleted(sp, run));
+    } catch (e) {
+      const refusal = clientRefusal(e);
+      if (!refusal) throw e;
+      await this.audit.append(tx, {
+        actor: { type: 'system', component: 'workflow' }, action: 'workflow.hook_failed', projectId: run.projectId ?? undefined,
+        subject: { type: 'agent_run', id: run.id }, data: { status: run.status, code: refusal.code, message: refusal.message },
+      });
+    }
   }
 
   async fail(cap: VerifiedCapability, runId: string, report: RunFailureReport): Promise<AgentRunRow> {
-    return this.db.transaction(async (tx) => {
+    return retryOnConflict(() => this.db.transaction(async (tx) => {
       const run = await this.lockActive(tx, cap, runId);
       const failures = run.infraFailures + 1;
       const retryable = report.error.class === 'TRANSIENT_INFRA' && failures < this.config.RUN_MAX_INFRA_FAILURES;
@@ -435,8 +554,9 @@ export class RunsService {
       const updated = await this.setStatus(tx, run, 'FAILED', { infraFailures: failures, error: { ...report.error }, leaseExpiresAt: null, finishedAt: new Date() });
       await tx.insert(deadLetters).values({ id: newId(), queue: 'agent-runs', jobId: runId, payload: { runId }, error: `${report.error.code}: ${report.error.message}`, attempts: failures });
       await this.audit.append(tx, { actor, action: 'run.failed', subject: { type: 'agent_run', id: runId }, data: { failures, error: report.error } });
+      await this.notifyCompleted(tx, updated);
       return updated;
-    });
+    }));
   }
 
   // ───────────────────────── Shared helpers ─────────────────────────
@@ -507,3 +627,10 @@ export class RunsService {
 }
 
 export { TERMINAL_STATUSES };
+
+/** A 4xx problem raised by a workflow policy, as a run error's code and message (RunError.message maxLength 4000). */
+function clientRefusal(e: unknown): { code: string; message: string } | undefined {
+  if (!(e instanceof ProblemException) || e.getStatus() >= 500) return undefined;
+  const errors = (e.extra.errors as Array<{ path: string; message: string }> | undefined)?.map((x) => `${x.path}: ${x.message}`) ?? [];
+  return { code: e.code, message: [e.detail ?? e.message, ...errors].join('\n').slice(0, 4000) };
+}
