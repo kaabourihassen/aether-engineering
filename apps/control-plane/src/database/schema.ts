@@ -428,6 +428,7 @@ export const memoryDocuments = pgTable('memory_documents', {
   approvalId: uuid('approval_id'),
   indexedSha256: text('indexed_sha256'),
   indexedAt: tz('indexed_at'),
+  indexedModel: text('indexed_model'),
   createdAt: tz('created_at').notNull().defaultNow(),
   updatedAt: tz('updated_at').notNull().defaultNow(),
 });

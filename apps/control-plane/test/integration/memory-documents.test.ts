@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Actor } from '../../src/audit/audit-hash.js';
@@ -106,6 +106,38 @@ describe('memory documents and index jobs', () => {
   });
 });
 
+describe('index completeness (final review)', () => {
+  /** A realistic vector: 1024 normalised floats, as long on the wire as TEI's output. */
+  const dense = (seed: number) => {
+    const v = Array.from({ length: 1024 }, (_, i) => Math.sin(seed * 1000 + i) * 0.031234567890123);
+    const n = Math.hypot(...v);
+    return v.map((x) => x / n);
+  };
+
+  it('a large document (100 full chunks, well over 1 MB of JSON) can be indexed', async () => {
+    const doc = await projectDoc('Large '.repeat(30_000));
+    const chunks = Array.from({ length: 100 }, (_, i) => ({ ordinal: i, content: `${'x'.repeat(1390)} ${i}`, tokenCount: 350, embedding: dense(i) }));
+    const res = await postChunks({ documentId: doc.id, contentSha256: doc.contentSha256, embeddingModel: MODEL, chunks });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ chunks: 100 });
+  });
+
+  it('boot reconcile re-queues active documents not indexed with the configured model, and only those', async () => {
+    const current = await projectDoc('Indexed with the current model');
+    await postChunks({ documentId: current.id, contentSha256: current.contentSha256, embeddingModel: MODEL, chunks: [{ ordinal: 0, content: 'x', tokenCount: 1, embedding: vec() }] });
+    const old = await projectDoc('Indexed with an older model');
+    await postChunks({ documentId: old.id, contentSha256: old.contentSha256, embeddingModel: MODEL, chunks: [{ ordinal: 0, content: 'x', tokenCount: 1, embedding: vec() }] });
+    await infra.ownerPool.query(`UPDATE memory_documents SET indexed_model = 'old-model' WHERE id = $1`, [old.id]);
+    await infra.ownerPool.query(`UPDATE memory_chunks SET embedding_model = 'old-model' WHERE document_id = $1`, [old.id]);
+
+    const queued = await memory.reconcileIndex();
+    expect(queued).toContain(old.id);
+    expect(queued).not.toContain(current.id);
+    expect(await outboxFor(old.id)).toHaveLength(2); // creation + reconcile
+    expect(await outboxFor(current.id)).toHaveLength(1);
+  });
+});
+
 describe('organization policy seed (IN-28)', () => {
   const policyDocs = async () =>
     (await infra.ownerPool.query(
@@ -122,13 +154,26 @@ describe('organization policy seed (IN-28)', () => {
 
   it('a second sync is a no-op; an edited file supersedes the document', async () => {
     const sync = t.app.get(PoliciesSync);
-    expect(await sync.sync(REPO_AGENTS_DIR)).toEqual({ created: [], superseded: [] });
+    expect(await sync.sync(REPO_AGENTS_DIR)).toEqual({ created: [], superseded: [], archived: [] });
     const dir = mkdtempSync(join(tmpdir(), 'aether-policies-'));
     cpSync(REPO_AGENTS_DIR, dir, { recursive: true });
     const f = join(dir, 'policies', 'pr-template.md');
     writeFileSync(f, readFileSync(f, 'utf8') + '\nOne more rule.\n');
-    expect(await sync.sync(dir)).toEqual({ created: ['policies/pr-template.md'], superseded: ['policies/pr-template.md'] });
+    expect(await sync.sync(dir)).toEqual({ created: ['policies/pr-template.md'], superseded: ['policies/pr-template.md'], archived: [] });
     const docs = await policyDocs();
     expect(docs.map((d) => d.status)).toEqual(['superseded', 'active']);
+  });
+
+  it('a policy file deleted from agents/policies is archived (no longer served)', async () => {
+    const sync = t.app.get(PoliciesSync);
+    const dir = mkdtempSync(join(tmpdir(), 'aether-policies-'));
+    cpSync(REPO_AGENTS_DIR, dir, { recursive: true });
+    const extra = join(dir, 'policies', 'extra-rule.md');
+    writeFileSync(extra, '---\nkind: policy\ntitle: Extra rule\npinned: true\n---\nNo force pushes.\n');
+    expect((await sync.sync(dir)).created).toContain('policies/extra-rule.md');
+    rmSync(extra);
+    expect(await sync.sync(dir)).toEqual({ created: [], superseded: [], archived: ['policies/extra-rule.md'] });
+    const { rows } = await infra.ownerPool.query(`SELECT status FROM memory_documents WHERE source->>'path' = 'policies/extra-rule.md'`);
+    expect(rows.map((r) => r.status)).toEqual(['archived']);
   });
 });

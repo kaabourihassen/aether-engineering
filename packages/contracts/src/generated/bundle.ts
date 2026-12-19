@@ -485,7 +485,7 @@ export const contractsBundle = {
         "chunks": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 2000,
+          "maxItems": 500,
           "items": {
             "$ref": "#/$defs/MemoryChunk"
           }

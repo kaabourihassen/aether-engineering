@@ -1557,7 +1557,7 @@ export interface MemoryChunksUpsert {
   embeddingModel: string;
   /**
    * @minItems 1
-   * @maxItems 2000
+   * @maxItems 500
    */
   chunks: [MemoryChunk, ...MemoryChunk[]];
 }

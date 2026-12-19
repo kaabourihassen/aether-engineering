@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type { MemoryChunksUpsert, MemoryDocumentBody } from '@aether/contracts';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, or, sql } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { AuditService } from '../audit/audit.service.js';
 import { newId, sha256Hex } from '../common/ids.js';
@@ -97,7 +97,7 @@ export class MemoryService {
       if (doc.status === status) return doc;
       const [row] = await tx.update(memoryDocuments).set({ status, updatedAt: new Date() }).where(eq(memoryDocuments.id, id)).returning();
       await this.audit.append(tx, { actor, action: 'memory.document_status_changed', projectId: doc.projectId, subject: { type: 'memory_document', id }, data: { from: doc.status, to: status } });
-      if (status === 'active' && doc.indexedSha256 !== doc.contentSha256) await this.enqueueIndex(tx, row!);
+      if (status === 'active' && !this.isIndexed(doc)) await this.enqueueIndex(tx, row!);
       return row!;
     });
   }
@@ -136,10 +136,37 @@ export class MemoryService {
       );
       await tx
         .update(memoryDocuments)
-        .set({ indexedSha256: body.contentSha256, indexedAt: new Date() })
-        .where(and(eq(memoryDocuments.id, doc.id)));
+        .set({ indexedSha256: body.contentSha256, indexedModel: body.embeddingModel, indexedAt: new Date() })
+        .where(eq(memoryDocuments.id, doc.id));
       return { chunks: body.chunks.length };
     });
+  }
+
+  /**
+   * Re-queues every active document whose chunks are missing, stale, or of another embedding model (a model change
+   * per U-02, or jobs that failed for good). Runs at boot; returns the queued document ids.
+   */
+  reconcileIndex(): Promise<string[]> {
+    return this.db.transaction(async (tx) => {
+      const docs = await tx
+        .select()
+        .from(memoryDocuments)
+        .where(
+          and(
+            eq(memoryDocuments.status, 'active'),
+            or(
+              sql`${memoryDocuments.indexedSha256} IS DISTINCT FROM ${memoryDocuments.contentSha256}`,
+              sql`${memoryDocuments.indexedModel} IS DISTINCT FROM ${this.config.EMBEDDING_MODEL}`,
+            ),
+          ),
+        );
+      for (const doc of docs) await this.enqueueIndex(tx, doc);
+      return docs.map((d) => d.id);
+    });
+  }
+
+  private isIndexed(doc: MemoryDocumentRow): boolean {
+    return doc.indexedSha256 === doc.contentSha256 && doc.indexedModel === this.config.EMBEDDING_MODEL;
   }
 
   private async enqueueIndex(tx: Tx, doc: MemoryDocumentRow): Promise<void> {

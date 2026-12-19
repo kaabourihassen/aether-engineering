@@ -20,6 +20,16 @@ class Embedder(Protocol):
     async def embed(self, texts: list[str], *, query: bool) -> list[list[float]]: ...
 
 
+class UnconfiguredEmbedder:
+    """Stands in when EMBEDDINGS_URL is unset: a run allowed memory.search fails as MEMORY_UNAVAILABLE, never silently
+    proceeds without memory (IN-29)."""
+
+    model = "unconfigured"
+
+    async def embed(self, texts: list[str], *, query: bool) -> list[list[float]]:
+        raise MemoryUnavailable("no embedding server configured (EMBEDDINGS_URL is unset)")
+
+
 class TeiEmbedder:
     """POST {url}/embed. Queries get the model's retrieval prefix; documents are embedded as they are."""
 

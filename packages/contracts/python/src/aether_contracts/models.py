@@ -225,7 +225,7 @@ class MemoryChunksUpsert(BaseModel):
     embedding_model: Annotated[
         str, Field(alias="embeddingModel", max_length=200, min_length=1)
     ]
-    chunks: Annotated[list[MemoryChunk], Field(max_length=2000, min_length=1)]
+    chunks: Annotated[list[MemoryChunk], Field(max_length=500, min_length=1)]
 
 
 class MemoryIndexJob(BaseModel):

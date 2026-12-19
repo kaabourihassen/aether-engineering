@@ -39,15 +39,22 @@ export class PoliciesSync implements OnApplicationBootstrap {
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
+    // Reconcile first: documents the sync creates below are queued once, by their creation.
+    const requeued = await this.memory.reconcileIndex();
+    if (requeued.length) this.logger.log(`memory: ${requeued.length} document(s) queued for (re-)indexing`);
     const r = await this.sync(this.config.AGENTS_DIR);
-    if (r.created.length) this.logger.log(`organization memory: ${r.created.length} policy document(s) created`);
+    if (r.created.length || r.archived.length) {
+      this.logger.log(`organization memory: ${r.created.length} policy document(s) created, ${r.archived.length} archived`);
+    }
   }
 
-  async sync(agentsDir: string): Promise<{ created: string[]; superseded: string[] }> {
+  async sync(agentsDir: string): Promise<{ created: string[]; superseded: string[]; archived: string[] }> {
     const dir = join(agentsDir, 'policies');
     const created: string[] = [];
     const superseded: string[] = [];
-    if (!existsSync(dir)) return { created, superseded };
+    const archived: string[] = [];
+    // A missing directory is treated as misconfiguration, not as "every policy deleted": nothing is archived.
+    if (!existsSync(dir)) return { created, superseded, archived };
     const files = readdirSync(dir).filter((f) => f.endsWith('.md')).sort();
     const parsed = files.map((f) => ({ path: `policies/${f}`, ...parsePolicyFile(readFileSync(join(dir, f), 'utf8'), `policies/${f}`) }));
     await this.db.transaction(async (tx) => {
@@ -66,7 +73,19 @@ export class PoliciesSync implements OnApplicationBootstrap {
         created.push(p.path);
         if (current) superseded.push(p.path);
       }
+      // A policy file removed from git is retired: it stops being served to runs.
+      const onDisk = new Set(parsed.map((p) => p.path));
+      const active = await tx
+        .select({ id: memoryDocuments.id, source: memoryDocuments.source })
+        .from(memoryDocuments)
+        .where(and(sql`${memoryDocuments.source}->>'type' = 'policy_file'`, eq(memoryDocuments.status, 'active')));
+      for (const doc of active) {
+        const path = String(doc.source.path);
+        if (onDisk.has(path)) continue;
+        await this.memory.setStatus(doc.id, 'archived', ACTOR, tx);
+        archived.push(path);
+      }
     });
-    return { created, superseded };
+    return { created, superseded, archived: archived.sort() };
   }
 }

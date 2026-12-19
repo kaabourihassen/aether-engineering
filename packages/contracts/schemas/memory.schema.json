@@ -79,7 +79,7 @@
         "documentId": { "$ref": "common.schema.json#/$defs/Uuid" },
         "contentSha256": { "$ref": "#/$defs/ContentSha256" },
         "embeddingModel": { "type": "string", "minLength": 1, "maxLength": 200 },
-        "chunks": { "type": "array", "minItems": 1, "maxItems": 2000, "items": { "$ref": "#/$defs/MemoryChunk" } }
+        "chunks": { "type": "array", "minItems": 1, "maxItems": 500, "items": { "$ref": "#/$defs/MemoryChunk" } }
       }
     },
     "MemoryIndexJob": {

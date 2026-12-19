@@ -62,7 +62,7 @@ async def main() -> None:
         else None
     )
     if embedder is None:
-        log.warning("EMBEDDINGS_URL not set: memory is not indexed and runs get no memory client")
+        log.warning("EMBEDDINGS_URL not set: memory is not indexed; runs that search memory fail as MEMORY_UNAVAILABLE")
     executor = RunExecutor(client, settings.worker_id, settings.event_flush_seconds, registry, embedder=embedder)
 
     async def processor(job: Job, _token: str) -> str:

@@ -48,9 +48,9 @@ Project memory is searched with local embeddings: the `embeddings` service runs 
 
 - **First start:** the model (~1.3 GB) is downloaded into the `embeddings-cache` volume, so the first `make up` needs internet access and can take several minutes. Later starts are offline.
 - **Resources:** expect about 2 GB of RAM for the service, and CPU load while documents are indexed. On a small Docker Desktop VM (8 GB), running the integration tests while the whole stack is up can starve their Postgres containers. Stop the service first (`docker compose -f infra/compose/docker-compose.yml stop embeddings`) or give Docker more memory.
-- **Changing the model:** set `EMBEDDING_MODEL` in `infra/compose/.env` (one variable for the control plane and the runtime). Existing chunks of the old model are then ignored until memory is re-indexed.
+- **Changing the model:** set `EMBEDDING_MODEL` in `infra/compose/.env` (one variable for the control plane and the runtime). Chunks of the old model are ignored, and every document is re-indexed with the new model at the next control-plane boot.
 
-Organization memory is seeded from `agents/policies/*.md` at boot. Without `EMBEDDINGS_URL` (for example a runtime started outside compose), memory is not indexed and runs get no memory client. `EMBEDDINGS_URL=... uv run pytest services/agent-runtime/tests/test_tei_live.py` checks a live server. Without it the test is skipped.
+Organization memory is seeded from `agents/policies/*.md` at boot. Without `EMBEDDINGS_URL` (for example a runtime started outside compose), memory is not indexed and a run that searches memory fails as `MEMORY_UNAVAILABLE` (and is retried). Organization memory follows `agents/policies/`: deleting a file there archives its document at the next boot. At every boot, active documents not indexed with the configured model are queued again, so changing `EMBEDDING_MODEL` re-indexes memory by itself. `EMBEDDINGS_URL=... uv run pytest services/agent-runtime/tests/test_tei_live.py` checks a live server. Without it the test is skipped.
 
 ## Test
 

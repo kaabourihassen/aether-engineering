@@ -51,7 +51,12 @@ class MemoryIndexer:
         try:
             await self._client.post_memory_chunks(upsert)
         except ControlPlaneError as exc:
-            if exc.status == 409:  # content or model changed since this job was queued: a newer job covers it
+            if exc.status == 409 and exc.reason == "EMBEDDING_MODEL_MISMATCH":
+                # Configuration error (runtime and control plane disagree on EMBEDDING_MODEL), not a race: fail the
+                # job visibly. The control plane's boot reconcile re-queues the document once the models agree.
+                log.error("memory document %s: %s", document_id, exc)
+                raise
+            if exc.status == 409:  # content changed or document retired since this job was queued
                 log.info("memory document %s changed while indexing (%s); dropping stale chunks", document_id, exc.code)
                 return "stale"
             if exc.status == 404:

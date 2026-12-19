@@ -32,11 +32,12 @@ RETRY_STATUSES = {502, 503, 504}
 class ControlPlaneError(Exception):
     """Non-retryable error answered by the control plane (problem+json)."""
 
-    def __init__(self, status: int, code: str, detail: str = "") -> None:
-        super().__init__(f"{status} {code}: {detail}")
+    def __init__(self, status: int, code: str, detail: str = "", reason: str | None = None) -> None:
+        super().__init__(f"{status} {code}{f' ({reason})' if reason else ''}: {detail}")
         self.status = status
         self.code = code
         self.detail = detail
+        self.reason = reason
 
 
 class ControlPlaneUnavailable(Exception):
@@ -81,8 +82,12 @@ class ControlPlaneClient:
                         problem = resp.json()
                     except ValueError:
                         pass
+                    reason = problem.get("reason")
                     raise ControlPlaneError(
-                        resp.status_code, str(problem.get("code", "UNKNOWN")), str(problem.get("detail", ""))
+                        resp.status_code,
+                        str(problem.get("code", "UNKNOWN")),
+                        str(problem.get("detail", "")),
+                        str(reason) if reason is not None else None,
                     )
                 last = ControlPlaneError(resp.status_code, "UPSTREAM", resp.text[:200])
             if attempt < self._retries:

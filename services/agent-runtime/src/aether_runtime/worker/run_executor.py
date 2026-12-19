@@ -13,7 +13,7 @@ from aether_runtime.agents.base import AgentError, LeaseLost, RunCancelled, RunC
 from aether_runtime.agents.registry import DEFAULT_AGENTS_DIR, AgentRegistry
 from aether_runtime.clients.control_plane import ControlPlaneClient, ControlPlaneError, ControlPlaneUnavailable
 from aether_runtime.llm import LlmUnavailable
-from aether_runtime.memory import Embedder, MemoryClient, MemoryUnavailable
+from aether_runtime.memory import Embedder, MemoryClient, MemoryUnavailable, UnconfiguredEmbedder
 from aether_runtime.telemetry import context_from_traceparent
 from aether_runtime.worker.events import EventSink
 from aether_runtime.worker.lease import LeaseKeeper
@@ -37,7 +37,7 @@ class RunExecutor:
         self._worker_id = worker_id
         self._flush = event_flush_seconds
         self._registry = registry or AgentRegistry.load(DEFAULT_AGENTS_DIR, model=None)
-        self._embedder = embedder
+        self._embedder: Embedder = embedder or UnconfiguredEmbedder()
         self.in_flight = 0
 
     async def process(self, job_data: dict[str, Any]) -> Outcome:
@@ -73,7 +73,7 @@ class RunExecutor:
         lease = LeaseKeeper(
             self._client, run_id, claim.capability_token, float(claim.lease.heartbeat_interval_sec), progress
         )
-        memory = MemoryClient(self._client, lambda: lease.token, self._embedder) if self._embedder else None
+        memory = MemoryClient(self._client, lambda: lease.token, self._embedder)
         ctx = RunContext(spec, sink.emit, lease, memory=memory)
         ctx_holder["ctx"] = ctx
 

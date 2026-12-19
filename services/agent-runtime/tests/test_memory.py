@@ -11,7 +11,7 @@ import httpx
 import pytest
 import respx
 from aether_runtime.agents.registry import AgentRegistry
-from aether_runtime.clients.control_plane import ControlPlaneClient
+from aether_runtime.clients.control_plane import ControlPlaneClient, ControlPlaneError
 from aether_runtime.memory import (
     EMBEDDING_DIMENSIONS,
     MemoryClient,
@@ -156,6 +156,19 @@ async def test_a_409_from_the_chunks_route_means_stale_and_the_job_ends_quietly(
 
 
 @respx.mock
+async def test_a_model_mismatch_is_a_configuration_error_and_fails_the_job_loudly() -> None:
+    """Final review #2/#4: never dropped as 'stale' — the boot reconcile re-queues it once the models agree."""
+    mock_document()
+    respx.post(f"{TEI}/embed").mock(side_effect=tei_ok)
+    respx.post(f"{CP}/internal/v1/memory/chunks").mock(
+        return_value=httpx.Response(409, json={"code": "VERSION_CONFLICT", "reason": "EMBEDDING_MODEL_MISMATCH"})
+    )
+    with pytest.raises(ControlPlaneError) as err:
+        await MemoryIndexer(cp_client(), embedder()).process(index_job())
+    assert err.value.reason == "EMBEDDING_MODEL_MISMATCH"
+
+
+@respx.mock
 async def test_a_deleted_document_is_missing() -> None:
     respx.get(f"{CP}/internal/v1/memory/documents/{DOC_ID}").mock(
         return_value=httpx.Response(404, json={"code": "NOT_FOUND"})
@@ -248,6 +261,38 @@ async def test_a_run_whose_search_hits_an_embedding_outage_is_failed_as_transien
 
     assert await executor.process(job) == "requeued"
     assert complete.call_count == 0 and search.call_count == 0
+    error = json.loads(fail.calls[0].request.content)["error"]
+    assert (error["class"], error["code"]) == ("TRANSIENT_INFRA", "MEMORY_UNAVAILABLE")
+
+
+@respx.mock
+async def test_a_run_allowed_memory_on_a_runtime_without_embeddings_fails_as_memory_unavailable() -> None:
+    """Final review #6: a missing EMBEDDINGS_URL is never a silent 'no memory'."""
+    run = {**spec_dict("backend-developer"), "allowedTools": ["memory.search"]}
+    respx.post(f"{CP}/internal/v1/runs/{RUN_ID}/claim").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "run": run,
+                "capabilityToken": TOKEN,
+                "lease": {"expiresAt": "2099-01-01T00:00:00Z", "heartbeatIntervalSec": 1},
+            },
+        )
+    )
+    respx.post(f"{CP}/internal/v1/runs/{RUN_ID}/heartbeat").mock(
+        return_value=httpx.Response(
+            200,
+            json={"directive": "continue", "lease": {"expiresAt": "2099-01-01T00:00:00Z", "heartbeatIntervalSec": 1}},
+        )
+    )
+    respx.post(f"{CP}/internal/v1/runs/{RUN_ID}/events").mock(return_value=httpx.Response(202, json={}))
+    fail = respx.post(f"{CP}/internal/v1/runs/{RUN_ID}/fail").mock(return_value=httpx.Response(200, json={}))
+    registry = AgentRegistry.load(AGENTS_DIR, model=None)
+    registry.create = lambda spec: SearchingAgent()  # type: ignore[method-assign,assignment,return-value]
+    executor = RunExecutor(cp_client(), "test-worker", event_flush_seconds=0.1, registry=registry)
+    job = {"schemaVersion": "1", "runId": RUN_ID, "idempotencyKey": f"{RUN_ID}:attempt:1"}
+
+    assert await executor.process(job) == "requeued"
     error = json.loads(fail.calls[0].request.content)["error"]
     assert (error["class"], error["code"]) == ("TRANSIENT_INFRA", "MEMORY_UNAVAILABLE")
 
