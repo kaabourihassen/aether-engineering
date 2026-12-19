@@ -193,6 +193,21 @@ export class RunsService {
     });
   }
 
+  /**
+   * A workflow policy stops a run it no longer wants (IN-34): a queued or paused run is cancelled now,
+   * an active one gets the `cancel` directive at its next heartbeat. Finished runs are left alone.
+   */
+  async cancelForWorkflow(tx: Tx, runId: string, actor: Actor, reason: string): Promise<void> {
+    const run = await this.lock(tx, runId);
+    if (run.status === 'QUEUED' || run.status === 'PAUSED') {
+      await this.setStatus(tx, run, 'CANCELLED', { finishedAt: new Date(), directive: 'cancel' });
+      await this.audit.append(tx, { actor, action: 'run.cancelled', projectId: run.projectId, subject: { type: 'agent_run', id: runId }, data: { reason } });
+    } else if (isActive(run.status)) {
+      await tx.update(agentRuns).set({ directive: 'cancel', updatedAt: new Date(), version: sql`${agentRuns.version} + 1` }).where(eq(agentRuns.id, runId));
+      await this.audit.append(tx, { actor, action: 'run.cancel_requested', projectId: run.projectId, subject: { type: 'agent_run', id: runId }, data: { reason } });
+    }
+  }
+
   async pause(runId: string, userId: string): Promise<AgentRunRow> {
     return this.db.transaction(async (tx) => {
       const run = await this.lock(tx, runId);

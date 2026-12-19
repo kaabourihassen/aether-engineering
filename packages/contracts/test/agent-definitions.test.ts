@@ -85,4 +85,12 @@ describe('output schemas', () => {
     expect(validate(fixture), JSON.stringify(validate.errors)).toBe(true);
     expect(validate({ ...fixture, unexpected: 1 })).toBe(false);
   });
+
+  // Scenario fixtures (`<Type>.<scenario>.json`) feed integration tests; they must stay schema-valid too.
+  const scenarios = readdirSync(outputFixturesDir).filter((f) => f.split('.').length === 3);
+  it.each(scenarios)('%s is valid for its type', (file) => {
+    const fixture = JSON.parse(readFileSync(join(outputFixturesDir, file), 'utf8')) as unknown;
+    const validate = validatorFor(file.split('.')[0] as ContractName);
+    expect(validate(fixture), JSON.stringify(validate.errors)).toBe(true);
+  });
 });

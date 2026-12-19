@@ -50,6 +50,7 @@ const EnvSchema = z.object({
   RUN_HEARTBEAT_INTERVAL_SECONDS: z.coerce.number().int().min(1).default(20),
   RUN_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(3),
   RUN_MAX_INFRA_FAILURES: z.coerce.number().int().min(1).default(3),
+  PLAN_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(3), // IN-33: PM (and TL breakdown) attempts per document (story)
   CAPABILITY_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(900).default(900),
   REAPER_INTERVAL_MS: z.coerce.number().int().min(100).default(30_000),
   OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(50).default(500),

@@ -80,6 +80,13 @@ export class ApprovalsService {
     });
   }
 
+  /** A pending approval whose subject was replaced (IN-34); deciding it afterwards is a 409. Returns whether it was pending. */
+  async supersede(tx: Tx, id: string, actor: Actor, reason: string): Promise<boolean> {
+    const [row] = await tx.update(approvals).set({ status: 'superseded' }).where(and(eq(approvals.id, id), eq(approvals.status, 'pending'))).returning();
+    if (row) await this.audit.append(tx, { actor, action: 'approval.superseded', projectId: row.projectId, subject: { type: 'approval', id }, data: { kind: row.kind, reason } });
+    return !!row;
+  }
+
   async get(id: string): Promise<ApprovalRow> {
     const [row] = await this.db.select().from(approvals).where(eq(approvals.id, id));
     if (!row) throw problems.notFound('Approval');
