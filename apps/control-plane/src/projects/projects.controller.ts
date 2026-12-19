@@ -1,0 +1,52 @@
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Req } from '@nestjs/common';
+import type { Request } from 'express';
+import { z } from 'zod';
+import { Auth } from '../auth/auth.types.js';
+import { parseBody } from '../common/problem.js';
+import { sessionActor } from '../common/session.js';
+import { ProjectsService, RequirementsService } from './projects.service.js';
+
+const CreateProjectBody = z.object({ key: z.string(), name: z.string().min(1).max(200), description: z.string().max(10_000).optional() });
+const RegisterRepositoryBody = z.object({ fullName: z.string().max(200), defaultBranch: z.string().min(1).max(200), enabled: z.boolean().default(true) });
+const CreateRequirementsBody = z.object({ title: z.string().min(1).max(300), bodyMd: z.string().min(1).max(500_000) });
+const uuid = new ParseUUIDPipe();
+
+@Auth('session')
+@Controller('api/v1/projects')
+export class ProjectsController {
+  constructor(
+    private readonly projects: ProjectsService,
+    private readonly requirements: RequirementsService,
+  ) {}
+
+  @Get()
+  async list() {
+    return { items: await this.projects.list() };
+  }
+
+  @Post()
+  create(@Req() req: Request, @Body() body: unknown) {
+    return this.projects.create(parseBody(CreateProjectBody, body), sessionActor(req));
+  }
+
+  @Get(':id')
+  get(@Param('id', uuid) id: string) {
+    return this.projects.get(id);
+  }
+
+  /** IN-12: manual registration until the GitHub App (M4). */
+  @Post(':id/repositories')
+  registerRepository(@Req() req: Request, @Param('id', uuid) id: string, @Body() body: unknown) {
+    return this.projects.registerRepository(id, parseBody(RegisterRepositoryBody, body), sessionActor(req));
+  }
+
+  @Get(':id/requirements')
+  async listRequirements(@Param('id', uuid) id: string) {
+    return { items: await this.requirements.list(id) };
+  }
+
+  @Post(':id/requirements')
+  createRequirements(@Req() req: Request, @Param('id', uuid) id: string, @Body() body: unknown) {
+    return this.requirements.createDraft(id, parseBody(CreateRequirementsBody, body), sessionActor(req));
+  }
+}

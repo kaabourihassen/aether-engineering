@@ -1,0 +1,92 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { and, desc, eq, type SQL } from 'drizzle-orm';
+import type { Actor } from '../audit/audit-hash.js';
+import { AuditService } from '../audit/audit.service.js';
+import { AuthService } from '../auth/auth.service.js';
+import { newId } from '../common/ids.js';
+import { problems } from '../common/problem.js';
+import { DB, type Db, type Tx } from '../database/database.module.js';
+import { type ApprovalKind, type ApprovalRow, type ApprovalStatus, approvals } from '../database/schema.js';
+
+/** Decisions that need a fresh TOTP code when the user has TOTP enabled (doc 10 §3, doc 12 T22). */
+export const STEP_UP_KINDS: ReadonlySet<ApprovalKind> = new Set(['merge', 'release', 'deployment', 'sensitive_operation', 'resume_escalated']);
+
+export interface ApprovalRequest {
+  projectId: string;
+  kind: ApprovalKind;
+  subjectType: string;
+  subjectId: string;
+  summary: string;
+  details: Record<string, unknown>;
+  requestedBy: Actor;
+  boundSha?: string;
+}
+
+/**
+ * Minimal approvals (M2a). A decision only records the human's answer: it never transitions a task itself. Callers
+ * pass the approval id to a transition and the workflow guard reads it back from the database.
+ */
+@Injectable()
+export class ApprovalsService {
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly audit: AuditService,
+    private readonly auth: AuthService,
+  ) {}
+
+  async request(tx: Tx, input: ApprovalRequest): Promise<ApprovalRow> {
+    const [row] = await tx
+      .insert(approvals)
+      .values({
+        id: newId(),
+        projectId: input.projectId,
+        kind: input.kind,
+        subjectType: input.subjectType,
+        subjectId: input.subjectId,
+        boundSha: input.boundSha ?? null,
+        summary: input.summary,
+        details: input.details,
+        requestedBy: input.requestedBy,
+      })
+      .returning();
+    await this.audit.append(tx, {
+      actor: input.requestedBy, action: 'approval.requested', projectId: input.projectId, subject: { type: 'approval', id: row!.id },
+      data: { kind: input.kind, subjectType: input.subjectType, subjectId: input.subjectId, boundSha: input.boundSha ?? null },
+    });
+    return row!;
+  }
+
+  async decide(id: string, decision: 'approve' | 'reject', userId: string, note?: string, totpCode?: string): Promise<ApprovalRow> {
+    const current = await this.get(id);
+    if (current.status !== 'pending') throw problems.conflict('INVALID_TRANSITION', `Approval is already ${current.status}`);
+    const mfaVerified = STEP_UP_KINDS.has(current.kind) ? await this.auth.verifyStepUp(userId, totpCode) : false;
+    const status: ApprovalStatus = decision === 'approve' ? 'approved' : 'rejected';
+    return this.db.transaction(async (tx) => {
+      // The status predicate makes concurrent decisions race-safe: exactly one update matches.
+      const [row] = await tx
+        .update(approvals)
+        .set({ status, decidedBy: userId, decidedAt: new Date(), decisionNote: note ?? null, mfaVerified })
+        .where(and(eq(approvals.id, id), eq(approvals.status, 'pending')))
+        .returning();
+      if (!row) throw problems.conflict('INVALID_TRANSITION', 'Approval was decided concurrently');
+      await this.audit.append(tx, {
+        actor: { type: 'human', userId }, action: `approval.${status}`, projectId: row.projectId, subject: { type: 'approval', id },
+        data: { kind: row.kind, subjectType: row.subjectType, subjectId: row.subjectId, mfaVerified, note: note ?? null },
+      });
+      return row;
+    });
+  }
+
+  async get(id: string): Promise<ApprovalRow> {
+    const [row] = await this.db.select().from(approvals).where(eq(approvals.id, id));
+    if (!row) throw problems.notFound('Approval');
+    return row;
+  }
+
+  async list(filter: { status?: ApprovalStatus; projectId?: string }): Promise<ApprovalRow[]> {
+    const conds: SQL[] = [];
+    if (filter.status) conds.push(eq(approvals.status, filter.status));
+    if (filter.projectId) conds.push(eq(approvals.projectId, filter.projectId));
+    return this.db.select().from(approvals).where(and(...conds)).orderBy(desc(approvals.createdAt)).limit(200);
+  }
+}

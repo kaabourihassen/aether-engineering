@@ -75,6 +75,22 @@ export class AuthService {
     });
   }
 
+  /**
+   * Step-up check for sensitive decisions (doc 10 §3): a user with TOTP enabled must present a fresh valid code.
+   * Returns whether MFA was verified; users without TOTP pass unverified (recorded as such on the decision).
+   */
+  async verifyStepUp(userId: string, code?: string): Promise<boolean> {
+    const [user] = await this.db.select().from(users).where(eq(users.id, userId));
+    if (!user || user.disabledAt) throw problems.unauthenticated();
+    if (user.totpEnabledAt === null || user.totpSecretEnc === null) return false;
+    if (!code) throw new ProblemException(401, 'MFA_REQUIRED', 'TOTP code required for this decision');
+    if (!verifyTotp(open(this.config.kek, user.totpSecretEnc, TOTP_AAD(user.id)), code)) {
+      await this.audit.record({ actor: { type: 'human', userId }, action: 'auth.mfa_failed', data: { context: 'step_up' } });
+      throw problems.unauthenticated('Invalid TOTP code');
+    }
+    return true;
+  }
+
   /** Starts TOTP enrolment: stores a new (not yet enabled) secret and returns it for the authenticator app. */
   async enrollTotp(user: SessionUser): Promise<{ secret: string; otpauthUri: string }> {
     if (user.mfaEnabled) throw problems.conflict('POLICY_DENIED', 'TOTP is already enabled');

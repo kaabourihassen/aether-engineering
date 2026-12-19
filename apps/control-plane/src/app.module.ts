@@ -1,6 +1,7 @@
 import { type DynamicModule, Module } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
 import { LoggerModule } from 'nestjs-pino';
+import { ApprovalsModule } from './approvals/approvals.module.js';
 import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { ProblemFilter } from './common/problem.js';
@@ -36,6 +37,7 @@ export class AppModule {
         ProjectsModule,
         TasksModule,
         WorkflowModule,
+        ApprovalsModule,
       ],
       providers: [{ provide: APP_FILTER, useClass: ProblemFilter }],
     };
