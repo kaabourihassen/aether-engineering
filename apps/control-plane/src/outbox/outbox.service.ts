@@ -5,7 +5,7 @@ import type { DbOrTx } from '../database/database.module.js';
 import { outboxEvents } from '../database/schema.js';
 
 /** `workflow:<effect>` carries task-workflow effects; their consumers arrive in M2b+. */
-export type OutboxDestination = 'queue:agent-runs' | `workflow:${string}`;
+export type OutboxDestination = 'queue:agent-runs' | 'queue:memory-index' | `workflow:${string}`;
 
 export interface OutboxMessage {
   type: string;

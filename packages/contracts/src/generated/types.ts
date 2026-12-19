@@ -1569,6 +1569,7 @@ export interface MemoryIndexJob {
   schemaVersion: '1';
   documentId: Uuid;
   contentSha256: ContentSha256;
+  traceparent?: string;
 }
 /**
  * This interface was referenced by `AetherContracts`'s JSON-Schema

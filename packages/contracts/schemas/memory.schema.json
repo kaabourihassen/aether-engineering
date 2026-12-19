@@ -89,7 +89,8 @@
       "properties": {
         "schemaVersion": { "const": "1" },
         "documentId": { "$ref": "common.schema.json#/$defs/Uuid" },
-        "contentSha256": { "$ref": "#/$defs/ContentSha256" }
+        "contentSha256": { "$ref": "#/$defs/ContentSha256" },
+        "traceparent": { "type": "string" }
       }
     },
     "MemoryDocumentBody": {

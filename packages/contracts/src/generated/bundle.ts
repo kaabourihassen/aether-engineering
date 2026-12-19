@@ -509,6 +509,9 @@ export const contractsBundle = {
         },
         "contentSha256": {
           "$ref": "#/$defs/ContentSha256"
+        },
+        "traceparent": {
+          "type": "string"
         }
       }
     },

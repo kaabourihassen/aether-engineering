@@ -6,9 +6,11 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 /** Queue names (blueprint 03 §4). */
 export const QUEUES = {
   agentRuns: 'agent-runs',
+  memoryIndex: 'memory-index',
 } as const;
 
 export const AGENT_RUNS_QUEUE = Symbol('AGENT_RUNS_QUEUE');
+export const MEMORY_INDEX_QUEUE = Symbol('MEMORY_INDEX_QUEUE');
 export const QUEUE_REDIS = Symbol('QUEUE_REDIS');
 
 /**
@@ -29,10 +31,12 @@ export function createRedis(config: AppConfig): Redis {
 class QueueCloser implements OnApplicationShutdown {
   constructor(
     @Inject(AGENT_RUNS_QUEUE) private readonly agentRuns: Queue,
+    @Inject(MEMORY_INDEX_QUEUE) private readonly memoryIndex: Queue,
     @Inject(QUEUE_REDIS) private readonly redis: Redis,
   ) {}
   async onApplicationShutdown(): Promise<void> {
     await this.agentRuns.close();
+    await this.memoryIndex.close();
     this.redis.disconnect(); // BullMQ does not close a client it was given
   }
 }
@@ -46,8 +50,13 @@ class QueueCloser implements OnApplicationShutdown {
       inject: [QUEUE_REDIS],
       useFactory: (redis: Redis) => new Queue(QUEUES.agentRuns, { connection: redis }),
     },
+    {
+      provide: MEMORY_INDEX_QUEUE,
+      inject: [QUEUE_REDIS],
+      useFactory: (redis: Redis) => new Queue(QUEUES.memoryIndex, { connection: redis }),
+    },
     QueueCloser,
   ],
-  exports: [AGENT_RUNS_QUEUE],
+  exports: [AGENT_RUNS_QUEUE, MEMORY_INDEX_QUEUE],
 })
 export class QueueModule {}

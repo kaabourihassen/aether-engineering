@@ -238,6 +238,7 @@ class MemoryIndexJob(BaseModel):
     content_sha256: Annotated[
         str, Field(alias="contentSha256", pattern="^[0-9a-f]{64}$")
     ]
+    traceparent: str | None = None
 
 
 class MemoryDocumentBody(BaseModel):
