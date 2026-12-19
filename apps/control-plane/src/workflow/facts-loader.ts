@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Tx } from '../database/database.module.js';
-import { acceptanceCriteria, approvals, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, users } from '../database/schema.js';
+import { acceptanceCriteria, agents, approvals, assignments, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, users } from '../database/schema.js';
 import type { TaskFacts } from './task-state-machine.js';
 
 /**
@@ -8,12 +8,12 @@ import type { TaskFacts } from './task-state-machine.js';
  *
  * - `evidence` is always null until M3/M4 bring runs, PRs, reviews and QA reports, so every evidence-gated transition
  *   fails closed (IN-13).
- * - `assignedAuthor` is null until M2b assigns developers (IN-14), so no agent is classed DEV yet.
+ * - `assignedAuthor` is the key of the task's active `author` assignment (IN-14, M2b), or null.
  * - An approval counts only when it is about this task (subject_type 'task', subject_id = task id), was decided by an
  *   owner, has not expired and has not already authorised a transition (single use, doc 13 §5).
  */
 export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Promise<TaskFacts> {
-  const [project, criteria, repository, deps, pendingScope, parent, approval] = await Promise.all([
+  const [project, criteria, repository, deps, pendingScope, parent, approval, author] = await Promise.all([
     tx.select({ status: projects.status }).from(projects).where(eq(projects.id, task.projectId)).then((r) => r[0]),
     tx.select({ n: sql<number>`count(*)::int` }).from(acceptanceCriteria).where(eq(acceptanceCriteria.taskId, task.id)).then((r) => r[0]?.n ?? 0),
     task.repositoryId
@@ -39,6 +39,12 @@ export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Pro
           .where(and(eq(approvals.id, approvalId), eq(approvals.subjectType, 'task'), eq(approvals.subjectId, task.id)))
           .then((r) => r[0] ?? null)
       : Promise.resolve(null),
+    tx
+      .select({ key: agents.key })
+      .from(assignments)
+      .innerJoin(agents, eq(agents.id, assignments.agentId))
+      .where(and(eq(assignments.taskId, task.id), eq(assignments.role, 'author'), eq(assignments.active, true)))
+      .then((r) => r[0]?.key ?? null),
   ]);
 
   let unusable: string | undefined;
@@ -77,7 +83,7 @@ export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Pro
     dependencyStatuses: deps.map((d) => d.status),
     pendingScopeChange: pendingScope.length > 0,
     projectPaused: project?.status !== 'active',
-    assignedAuthor: null,
+    assignedAuthor: author,
     evidence: null,
     approval: approval
       ? {
