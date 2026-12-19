@@ -23,6 +23,8 @@ export interface LoginResult {
 @Injectable()
 export class AuthService {
   private readonly loginLimiter = new RateLimiter(10, 15 * 60_000);
+  /** Step-up codes guard sensitive decisions: 5 attempts per user per 15 min, reset on success (TH9). */
+  private readonly stepUpLimiter = new RateLimiter(5, 15 * 60_000);
 
   constructor(
     @Inject(DB) private readonly db: Db,
@@ -76,18 +78,26 @@ export class AuthService {
   }
 
   /**
-   * Step-up check for sensitive decisions (doc 10 §3): a user with TOTP enabled must present a fresh valid code.
-   * Returns whether MFA was verified; users without TOTP pass unverified (recorded as such on the decision).
+   * Step-up check for sensitive decisions (doc 13: "step-up TOTP for approvals"): the user must have TOTP enrolled
+   * and present a valid code. Attempts are rate limited per user.
    */
-  async verifyStepUp(userId: string, code?: string): Promise<boolean> {
+  async verifyStepUp(userId: string, code?: string): Promise<true> {
     const [user] = await this.db.select().from(users).where(eq(users.id, userId));
     if (!user || user.disabledAt) throw problems.unauthenticated();
-    if (user.totpEnabledAt === null || user.totpSecretEnc === null) return false;
+    if (user.totpEnabledAt === null || user.totpSecretEnc === null) {
+      throw new ProblemException(401, 'MFA_REQUIRED', 'TOTP required', 'enrol TOTP before deciding this kind of approval');
+    }
     if (!code) throw new ProblemException(401, 'MFA_REQUIRED', 'TOTP code required for this decision');
+    const key = `stepup:${userId}`;
+    if (!this.stepUpLimiter.take(key)) {
+      await this.audit.record({ actor: { type: 'human', userId }, action: 'auth.step_up_locked' });
+      throw new ProblemException(429, 'RATE_LIMITED', 'Too many TOTP attempts', 'Try again later');
+    }
     if (!verifyTotp(open(this.config.kek, user.totpSecretEnc, TOTP_AAD(user.id)), code)) {
       await this.audit.record({ actor: { type: 'human', userId }, action: 'auth.mfa_failed', data: { context: 'step_up' } });
       throw problems.unauthenticated('Invalid TOTP code');
     }
+    this.stepUpLimiter.reset(key);
     return true;
   }
 

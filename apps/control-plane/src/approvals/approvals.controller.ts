@@ -1,7 +1,7 @@
 import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod';
-import { Auth } from '../auth/auth.types.js';
+import { Auth, Roles } from '../auth/auth.types.js';
 import { parseBody } from '../common/problem.js';
 import { sessionUserId } from '../common/session.js';
 import { ApprovalsService } from './approvals.service.js';
@@ -28,6 +28,7 @@ export class ApprovalsController {
     return this.approvals.get(id);
   }
 
+  @Roles('owner') // only the PO decides approvals (doc 13)
   @Post(':id/approve')
   @HttpCode(200)
   approve(@Req() req: Request, @Param('id', uuid) id: string, @Body() body: unknown) {
@@ -35,6 +36,7 @@ export class ApprovalsController {
     return this.approvals.decide(id, 'approve', sessionUserId(req), note, totpCode);
   }
 
+  @Roles('owner') // only the PO decides approvals (doc 13)
   @Post(':id/reject')
   @HttpCode(200)
   reject(@Req() req: Request, @Param('id', uuid) id: string, @Body() body: unknown) {

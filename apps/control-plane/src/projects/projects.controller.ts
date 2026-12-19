@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod';
-import { Auth } from '../auth/auth.types.js';
+import { Auth, Roles } from '../auth/auth.types.js';
 import { parseBody } from '../common/problem.js';
 import { sessionActor } from '../common/session.js';
 import { ProjectsService, RequirementsService } from './projects.service.js';
@@ -24,6 +24,7 @@ export class ProjectsController {
     return { items: await this.projects.list() };
   }
 
+  @Roles('owner', 'maintainer')
   @Post()
   create(@Req() req: Request, @Body() body: unknown) {
     return this.projects.create(parseBody(CreateProjectBody, body), sessionActor(req));
@@ -35,6 +36,7 @@ export class ProjectsController {
   }
 
   /** IN-12: manual registration until the GitHub App (M4). */
+  @Roles('owner', 'maintainer')
   @Post(':id/repositories')
   registerRepository(@Req() req: Request, @Param('id', uuid) id: string, @Body() body: unknown) {
     return this.projects.registerRepository(id, parseBody(RegisterRepositoryBody, body), sessionActor(req));
@@ -45,6 +47,7 @@ export class ProjectsController {
     return { items: await this.requirements.list(id) };
   }
 
+  @Roles('owner', 'maintainer')
   @Post(':id/requirements')
   createRequirements(@Req() req: Request, @Param('id', uuid) id: string, @Body() body: unknown) {
     return this.requirements.createDraft(id, parseBody(CreateRequirementsBody, body), sessionActor(req));

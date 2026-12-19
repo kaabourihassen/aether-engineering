@@ -1,6 +1,9 @@
+import request from 'supertest';
 import type TestAgent from 'supertest/lib/agent.js';
 import { ApprovalsService } from '../../src/approvals/approvals.service.js';
+import { hashPassword } from '../../src/auth/password.js';
 import { totp } from '../../src/auth/totp.js';
+import { newId } from '../../src/common/ids.js';
 import { DB, type Db } from '../../src/database/database.module.js';
 import { createOwner, type Infra, login, startApp, startInfra, type TestApp } from './harness.js';
 
@@ -11,6 +14,9 @@ let csrf: string;
 let userId: string;
 let projectId: string;
 let repoId: string;
+let secret: string;
+/** A code from 10 minutes ahead: never valid now (outside the ±1 step window). */
+const wrongCode = () => totp(secret, Date.now() + 10 * 60_000);
 
 beforeAll(async () => {
   infra = await startInfra();
@@ -96,6 +102,59 @@ describe('projects and tasks API', () => {
   });
 });
 
+describe('step-up before TOTP enrolment (final review, Important 4)', () => {
+  it('a step-up kind is refused until the owner enrols TOTP; other kinds need no code', async () => {
+    const task = await newTask();
+    const resume = await requestApproval('resume_escalated', task.id);
+    const refused = await post(`/api/v1/approvals/${resume.id}/approve`);
+    expect([refused.status, refused.body.code]).toEqual([401, 'MFA_REQUIRED']);
+    const scope = await requestApproval('scope_change', task.id);
+    expect((await post(`/api/v1/approvals/${scope.id}/approve`)).body).toMatchObject({ status: 'approved', mfaVerified: false });
+  });
+});
+
+describe('roles (final review, Important 2)', () => {
+  async function loginAs(role: 'viewer' | 'maintainer') {
+    const email = `${role}@aether.test`;
+    await infra.ownerPool.query(
+      `INSERT INTO users (id, email, display_name, role, password_hash) VALUES ($1, $2, $3, $4, $5)`,
+      [newId(), email, role, role, await hashPassword('another long passphrase')],
+    );
+    const a = request.agent(t.app.getHttpServer());
+    const res = await a.post('/api/v1/auth/login').send({ email, password: 'another long passphrase' });
+    expect(res.status).toBe(200);
+    return { a, token: res.body.csrfToken as string };
+  }
+
+  it('a viewer reads but cannot change anything; only an owner decides approvals', async () => {
+    const task = await newTask();
+    const approval = await requestApproval('scope_change', task.id);
+    const v = await loginAs('viewer');
+    expect((await v.a.get(`/api/v1/projects/${projectId}/tasks`)).status).toBe(200);
+    expect((await v.a.get(`/api/v1/approvals/${approval.id}`)).status).toBe(200);
+    const vPost = (path: string, body: object = {}) => v.a.post(path).set('x-csrf-token', v.token).send(body);
+    expect([
+      (await vPost('/api/v1/projects', { key: 'VIEW', name: 'x' })).status,
+      (await vPost(`/api/v1/projects/${projectId}/tasks`, { kind: 'task', title: 'x' })).status,
+      (await v.a.post(`/api/v1/tasks/${task.id}/transitions`).set('x-csrf-token', v.token).set('If-Match', '"0"').send({ to: 'CANCELLED' })).status,
+      (await vPost(`/api/v1/approvals/${approval.id}/approve`)).status,
+    ]).toEqual([403, 403, 403, 403]);
+
+    const m = await loginAs('maintainer');
+    expect((await m.a.post(`/api/v1/projects/${projectId}/tasks`).set('x-csrf-token', m.token).send({ kind: 'task', title: 'by maintainer' })).status).toBe(201);
+    expect((await m.a.post(`/api/v1/approvals/${approval.id}/approve`).set('x-csrf-token', m.token).send({})).status).toBe(403);
+    // Humans act as the PO in the state machine, so only the owner moves tasks by hand.
+    expect((await m.a.post(`/api/v1/tasks/${task.id}/transitions`).set('x-csrf-token', m.token).set('If-Match', '"0"').send({ to: 'CANCELLED' })).status).toBe(403);
+    expect((await agent.get(`/api/v1/approvals/${approval.id}`)).body.status).toBe('pending');
+  });
+});
+
+describe('with TOTP enrolled', () => {
+  beforeAll(async () => {
+    secret = (await post('/api/v1/auth/totp/enroll')).body.secret as string;
+    expect((await post('/api/v1/auth/totp/verify', { code: totp(secret) })).status).toBe(204);
+  });
+
 describe('transitions API', () => {
   it('If-Match missing → 428; stale → 412', async () => {
     const task = await newTask();
@@ -134,7 +193,7 @@ describe('transitions API', () => {
     const pending = await transition(task.id, { to: 'PLANNING', approvalId: approval.id }, 0);
     expect(pending.status).toBe(409); // requested but not yet decided
 
-    expect((await post(`/api/v1/approvals/${approval.id}/approve`, { note: 'go on' })).body).toMatchObject({ status: 'approved', decidedBy: userId });
+    expect((await post(`/api/v1/approvals/${approval.id}/approve`, { note: 'go on', totpCode: totp(secret) })).body).toMatchObject({ status: 'approved', decidedBy: userId });
     const ok = await transition(task.id, { to: 'PLANNING', approvalId: approval.id }, 0);
     expect([ok.status, ok.body.status, ok.body.blockedReason]).toEqual([200, 'PLANNING', null]);
   });
@@ -166,20 +225,25 @@ describe('approvals API', () => {
     expect(noCsrf.map((r) => r.status)).toEqual([403, 403, 403, 403]);
     expect((await t.http.get(`/api/v1/projects/${projectId}`)).status).toBe(401); // and a session
   });
+});
 
-  // Last: enabling TOTP changes how this owner logs in.
-  it('step-up kinds need a TOTP code once TOTP is enabled', async () => {
-    const secret = (await post('/api/v1/auth/totp/enroll')).body.secret as string;
-    expect((await post('/api/v1/auth/totp/verify', { code: totp(secret) })).status).toBe(204);
+  it('step-up checks the code and records MFA', async () => {
     const task = await newTask();
     const approval = await requestApproval('resume_escalated', task.id);
     const noCode = await post(`/api/v1/approvals/${approval.id}/approve`);
     expect([noCode.status, noCode.body.code]).toEqual([401, 'MFA_REQUIRED']);
-    expect((await post(`/api/v1/approvals/${approval.id}/approve`, { totpCode: '000000' })).status).toBe(401);
+    expect((await post(`/api/v1/approvals/${approval.id}/approve`, { totpCode: wrongCode() })).status).toBe(401);
     const ok = await post(`/api/v1/approvals/${approval.id}/approve`, { totpCode: totp(secret) });
     expect(ok.body).toMatchObject({ status: 'approved', mfaVerified: true });
-    // Kinds without step-up do not ask for a code.
-    const scope = await requestApproval('scope_change', task.id);
-    expect((await post(`/api/v1/approvals/${scope.id}/approve`)).body).toMatchObject({ status: 'approved', mfaVerified: false });
+  });
+
+  // Last: it locks step-up for this owner.
+  it('step-up attempts are rate limited (final review, Important 3)', async () => {
+    const task = await newTask();
+    const approval = await requestApproval('resume_escalated', task.id);
+    for (let i = 0; i < 5; i++) expect((await post(`/api/v1/approvals/${approval.id}/approve`, { totpCode: wrongCode() })).status).toBe(401);
+    const locked = await post(`/api/v1/approvals/${approval.id}/approve`, { totpCode: totp(secret) });
+    expect([locked.status, locked.body.code]).toEqual([429, 'RATE_LIMITED']);
+    expect((await agent.get(`/api/v1/approvals/${approval.id}`)).body.status).toBe('pending');
   });
 });

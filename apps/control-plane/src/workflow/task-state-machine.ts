@@ -38,7 +38,14 @@ export interface TaskFacts {
   assignedAuthor: string | null;
   evidence: EvidenceFacts | null;
   /** The approval named by the caller (loaded from the DB, never trusted from the payload). */
-  approval: { kind: string; status: 'pending' | 'approved' | 'rejected'; decidedByHuman: boolean } | null;
+  approval: {
+    kind: string;
+    status: 'pending' | 'approved' | 'rejected';
+    /** Decided by a human owner (the PO); other roles never count. */
+    decidedByHuman: boolean;
+    /** Why this approval cannot authorise anything (expired, already used); unset when usable. */
+    unusable?: string;
+  } | null;
 }
 
 export type TransitionId = `T${number}` | 'REOPEN';
@@ -56,6 +63,8 @@ export type Decision =
       increments?: { reviewCycles?: number; qaCycles?: number };
       /** Set when the transition lands in BLOCKED (T21, or the T11/T15 escalation redirect). */
       blockedReason?: string;
+      /** Counters reset to 0: the PO resuming an ESCALATED block restarts the cycle that escalated it (T22). */
+      resetCounters?: Array<'reviewCycles' | 'qaCycles'>;
     }
   | { ok: false; code: 'INVALID_TRANSITION' | 'ACTOR_NOT_PERMITTED' | 'GUARD_FAILED'; detail: string };
 
@@ -118,7 +127,20 @@ const changesRequested: Guard = (f) => {
   return need(e.review?.outcome === 'CHANGES_REQUESTED' || e.secVerdict === 'BLOCK', 'no change request or security block');
 };
 const reviewRejected: Guard = (f) => need(ev(f)?.review?.outcome === 'REJECTED', 'review did not reject');
-const humanApproved: Guard = (f) => need(f.approval?.status === 'approved' && f.approval.decidedByHuman, 'no approval by the PO');
+/** The approval the caller named, decided by a human (the PO) with the given outcome and for this purpose. */
+const humanDecided =
+  (kind: string, status: 'approved' | 'rejected'): Guard =>
+  (f) => {
+    const a = f.approval;
+    if (a?.unusable) return a.unusable;
+    if (!a || !a.decidedByHuman) return `needs a ${kind} approval decided by the PO`;
+    if (a.kind !== kind) return `needs a ${kind} approval, got ${a.kind}`;
+    return need(a.status === status, `the ${kind} approval is ${a.status}, not ${status}`);
+  };
+const scopeChangeApproved = humanDecided('scope_change', 'approved');
+const resumeApproved = humanDecided('resume_escalated', 'approved');
+/** T24: the PO chose "fail" on the escalation, i.e. declined to resume it. */
+const resumeDeclined = humanDecided('resume_escalated', 'rejected');
 const qaPassed: Guard = (f) => {
   const e = ev(f);
   if (!e?.qa) return noEvidence;
@@ -154,7 +176,7 @@ const reasonGiven: Guard = (_f, reason) => need(!!reason?.trim(), 'a reason is r
 const pmNeedsApproval =
   (actor: ActorClass | null): Guard =>
   (f) =>
-    actor === 'PM' ? humanApproved(f) : null;
+    actor === 'PM' ? scopeChangeApproved(f) : null;
 
 /** Guards a state requires on entry, re-checked when T22 restores it from BLOCKED. */
 const ENTRY_GUARDS: Partial<Record<TaskStatus, readonly Guard[]>> = {
@@ -184,7 +206,7 @@ const TABLE: readonly TransitionDef[] = [
     id: 'T9', from: 'IN_REVIEW', to: 'CHANGES_REQUESTED', actors: ['SYS'], guards: [changesRequested],
     effects: [{ type: 'workflow.changes_requested' }], increments: { reviewCycles: 1 },
   },
-  { id: 'T10', from: 'IN_REVIEW', to: 'REJECTED', actors: ['SYS'], guards: [reviewRejected, humanApproved], effects: [{ type: 'github.pr.close' }, { type: 'notify.tl' }] },
+  { id: 'T10', from: 'IN_REVIEW', to: 'REJECTED', actors: ['SYS'], guards: [reviewRejected, scopeChangeApproved], effects: [{ type: 'github.pr.close' }, { type: 'notify.tl' }] },
   { id: 'T11', from: 'CHANGES_REQUESTED', to: 'IN_PROGRESS', actors: ['SYS'], guards: [], effects: [{ type: 'runs.dev' }], escalateOn: 'reviewCycles' },
   { id: 'T12', from: 'REVIEW_APPROVED', to: 'QA_IN_PROGRESS', actors: ['SYS'], guards: [hasEvidence], effects: [] },
   { id: 'T13', from: 'QA_IN_PROGRESS', to: 'QA_PASSED', actors: ['SYS'], guards: [qaPassed], effects: [{ type: 'approvals.request_merge' }] },
@@ -204,8 +226,8 @@ const TABLE: readonly TransitionDef[] = [
   },
   { id: 'T22', from: 'BLOCKED', to: 'statusBeforeBlock', actors: ['PO', 'PM'], guards: [], effects: [], allKinds: true },
   { id: 'T23', from: '*nonTerminal', to: 'CANCELLED', actors: ['PO', 'PM'], guards: [], effects: [{ type: 'runs.cancel' }, { type: 'workspace.teardown' }], allKinds: true },
-  { id: 'T24', from: ACTIVE, to: 'FAILED', actors: ['SYS'], guards: [humanApproved], effects: [{ type: 'notify.po' }] },
-  { id: 'REOPEN', from: 'FAILED', to: 'READY', actors: ['PO'], guards: [humanApproved, ...READY_GUARDS], effects: [{ type: 'scheduler.notify' }] },
+  { id: 'T24', from: ACTIVE, to: 'FAILED', actors: ['SYS'], guards: [resumeDeclined], effects: [{ type: 'notify.po' }] },
+  { id: 'REOPEN', from: 'FAILED', to: 'READY', actors: ['PO'], guards: [resumeApproved, ...READY_GUARDS], effects: [{ type: 'scheduler.notify' }] },
 ];
 
 function fromMatches(from: From, status: TaskStatus): boolean {
@@ -222,13 +244,11 @@ function targetOf(def: TransitionDef, f: TaskFacts): TaskStatus | null {
 function dynamicGuards(def: TransitionDef, f: TaskFacts, actor: ActorClass | null): Guard[] {
   if (def.id === 'T22') {
     const escalated = f.task.blockedReason === ESCALATED;
-    const approvalForResume: Guard = (x) =>
-      need(x.approval?.kind === 'resume_escalated' && x.approval.status === 'approved' && x.approval.decidedByHuman, 'resuming an escalation needs an approved resume_escalated approval');
     // Unblocking re-checks the restored state's entry guards instead of restoring it blindly (Review Focus 4,
     // invariants 1–4: an evidence-gated state is never re-entered without its evidence).
     const before = f.task.statusBeforeBlock;
     const entry = f.task.kind === 'task' && before ? (ENTRY_GUARDS[before] ?? []) : [];
-    return [...(escalated ? [approvalForResume] : []), ...entry];
+    return [...(escalated ? [resumeApproved] : []), ...entry];
   }
   if (def.id === 'T23') return [pmNeedsApproval(actor)];
   return [];
@@ -239,6 +259,12 @@ function actorAllowed(def: TransitionDef, f: TaskFacts, actor: ActorClass | null
   // An ESCALATED block can only be lifted by the PO (doc 12 T22).
   if (def.id === 'T22' && f.task.blockedReason === ESCALATED && actor !== 'PO') return false;
   return true;
+}
+
+const ESCALATING_COUNTER: Partial<Record<TaskStatus, 'reviewCycles' | 'qaCycles'>> = { CHANGES_REQUESTED: 'reviewCycles', QA_FAILED: 'qaCycles' };
+function escalationReset(f: TaskFacts): { resetCounters?: Array<'reviewCycles' | 'qaCycles'> } {
+  const counter = f.task.statusBeforeBlock ? ESCALATING_COUNTER[f.task.statusBeforeBlock] : undefined;
+  return counter ? { resetCounters: [counter] } : {};
 }
 
 export function decide(facts: TaskFacts, to: TaskStatus, actor: ActorClass | null, reason?: string): Decision {
@@ -274,6 +300,7 @@ export function decide(facts: TaskFacts, to: TaskStatus, actor: ActorClass | nul
       effects: def.effects.map((e) => ({ ...e })),
       ...(def.increments ? { increments: { ...def.increments } } : {}),
       ...(to === 'BLOCKED' ? { blockedReason: reason!.trim() } : {}),
+      ...(def.id === 'T22' && facts.task.blockedReason === ESCALATED ? escalationReset(facts) : {}),
     };
   }
   return { ok: false, code: 'GUARD_FAILED', detail: lastDenial };

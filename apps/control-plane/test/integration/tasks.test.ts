@@ -121,6 +121,14 @@ describe('tasks', () => {
     await tasks.addDependency(c!.id, a!.id, po); // no longer a cycle
   });
 
+  it('dependencies are between tasks only (a story or epic never reaches DONE)', async () => {
+    const p = await projects.create({ key: 'DEPK', name: 'Dep kinds' }, po);
+    const story = await tasks.create(p.id, { kind: 'story', title: 'S' }, po);
+    const task = await tasks.create(p.id, { kind: 'task', title: 'T' }, po);
+    await rejectsWith(tasks.addDependency(task.id, story.id, po), 400);
+    await rejectsWith(tasks.addDependency(story.id, task.id, po), 400);
+  });
+
   it('never creates a cycle from concurrent edges (A→B, C→D with B→C, D→A existing)', async () => {
     const p = await projects.create({ key: 'RACE', name: 'Race' }, po);
     const [a, b, c, d] = await Promise.all(['A', 'B', 'C', 'D'].map((title) => tasks.create(p.id, { kind: 'task', title }, po)));

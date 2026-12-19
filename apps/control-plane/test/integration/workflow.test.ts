@@ -171,6 +171,63 @@ describe('WorkflowService.transition', () => {
     expect(ok.task.status).toBe('CANCELLED');
   });
 
+  describe('approvals as facts (final review)', () => {
+    const ownerId = () => (po as { userId: string }).userId;
+    async function approval(subjectId: string, opts: { kind?: string; status?: string; decidedBy?: string; expiresAt?: string } = {}) {
+      const id = newId();
+      await infra.ownerPool.query(
+        `INSERT INTO approvals (id, project_id, kind, subject_type, subject_id, summary, details, requested_by, status, decided_by, decided_at, expires_at)
+         VALUES ($1, $2, $3, 'task', $4, 's', '{}', '{"type":"system","component":"test"}', $5, $6, now(), $7)`,
+        [id, projectId, opts.kind ?? 'resume_escalated', subjectId, opts.status ?? 'approved', opts.decidedBy ?? ownerId(), opts.expiresAt ?? null],
+      );
+      return id;
+    }
+    const escalate = (id: string, before = 'PLANNING') =>
+      infra.ownerPool.query(`UPDATE tasks SET status = 'BLOCKED', status_before_block = $2, blocked_reason = 'ESCALATED' WHERE id = $1`, [id, before]);
+
+    it('an approval authorises one transition only, and is recorded on it (Important 1, 5)', async () => {
+      const task = await readyableTask();
+      await escalate(task.id);
+      const a = await approval(task.id);
+      const r1 = await workflow.transition({ taskId: task.id, to: 'PLANNING', actor: po, expectedVersion: 0, approvalId: a });
+      const [h] = await workflow.history(task.id);
+      expect(h!.evidence).toContainEqual({ type: 'approval', id: a });
+      const { rows } = await infra.ownerPool.query(`SELECT data FROM audit.events WHERE action = 'task.transitioned' AND subject_id = $1`, [task.id]);
+      expect(rows[0].data).toMatchObject({ approvalId: a });
+
+      await escalate(task.id);
+      const reuse = await rejection(workflow.transition({ taskId: task.id, to: 'PLANNING', actor: po, expectedVersion: r1.task.version, approvalId: a }));
+      expect([reuse.code, reuse.detail]).toEqual(['GUARD_FAILED', expect.stringContaining('already used')]);
+    });
+
+    it('an expired approval does not count', async () => {
+      const task = await readyableTask();
+      await escalate(task.id);
+      const a = await approval(task.id, { expiresAt: new Date(Date.now() - 60_000).toISOString() });
+      const err = await rejection(workflow.transition({ taskId: task.id, to: 'PLANNING', actor: po, expectedVersion: 0, approvalId: a }));
+      expect([err.code, err.detail]).toEqual(['GUARD_FAILED', expect.stringContaining('expired')]);
+    });
+
+    it('only an owner decision counts as the PO (Important 2)', async () => {
+      const task = await readyableTask();
+      await escalate(task.id);
+      const viewerId = newId();
+      await infra.ownerPool.query(`INSERT INTO users (id, email, display_name, role, password_hash) VALUES ($1, $2, 'Viewer', 'viewer', 'x')`, [viewerId, `viewer-${viewerId}@aether.test`]);
+      const a = await approval(task.id, { decidedBy: viewerId });
+      expect((await rejection(workflow.transition({ taskId: task.id, to: 'PLANNING', actor: po, expectedVersion: 0, approvalId: a }))).code).toBe('GUARD_FAILED');
+    });
+
+    it('resuming an escalation resets the counter that escalated it (Important 6)', async () => {
+      const task = await readyableTask();
+      await infra.ownerPool.query(`UPDATE tasks SET status = 'CHANGES_REQUESTED', review_cycles = 3 WHERE id = $1`, [task.id]);
+      const blocked = await workflow.transition({ taskId: task.id, to: 'IN_PROGRESS', actor: sys, expectedVersion: 0 });
+      expect(blocked.task).toMatchObject({ status: 'BLOCKED', blockedReason: 'ESCALATED', reviewCycles: 3 });
+      const a = await approval(task.id);
+      const resumed = await workflow.transition({ taskId: task.id, to: 'CHANGES_REQUESTED', actor: po, expectedVersion: 1, approvalId: a });
+      expect(resumed.task).toMatchObject({ status: 'CHANGES_REQUESTED', reviewCycles: 0 });
+    });
+  });
+
   it('invariant 6: every task_transitions row has a matching audit row', async () => {
     const transitions = await count('SELECT count(*)::int AS n FROM task_transitions', []);
     const audits = await count(`SELECT count(*)::int AS n FROM audit.events WHERE action = 'task.transitioned'`, []);

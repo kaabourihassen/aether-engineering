@@ -114,6 +114,10 @@ export class TasksService {
       if (task.projectId !== dep.projectId) {
         throw problems.validation([{ path: 'dependsOnId', message: 'dependency must be in the same project' }]);
       }
+      if (task.kind !== 'task' || dep.kind !== 'task') {
+        // Epics and stories never reach DONE themselves, so a dependency on one could never be satisfied.
+        throw problems.validation([{ path: 'dependsOnId', message: 'dependencies link tasks, not epics or stories' }]);
+      }
       await lockDependencies(tx, task.projectId);
       if (await wouldCreateCycle(tx, taskId, dependsOnId)) {
         throw problems.conflict('DEPENDENCY_CYCLE', `${task.key} → ${dep.key} would create a dependency cycle`);

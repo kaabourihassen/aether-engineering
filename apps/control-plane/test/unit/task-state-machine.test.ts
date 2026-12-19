@@ -257,9 +257,10 @@ describe('decide — transition table (doc 12 §2)', () => {
   });
 
   it('T24 active → FAILED only after a human chose "fail"', () => {
-    expect(decide(f({ status: 'IN_REVIEW', approval: approved('resume_escalated') }), 'FAILED', 'SYS')).toMatchObject({ ...ok('FAILED'), transition: 'T24' });
+    // T24 = the PO declined to resume the escalation (a rejected resume_escalated approval).
+    expect(decide(f({ status: 'IN_REVIEW', approval: { ...approved('resume_escalated'), status: 'rejected' } }), 'FAILED', 'SYS')).toMatchObject({ ...ok('FAILED'), transition: 'T24' });
     expect(decide(f({ status: 'IN_REVIEW' }), 'FAILED', 'SYS').ok).toBe(false);
-    expect(decide(f({ status: 'READY', approval: approved('resume_escalated') }), 'FAILED', 'SYS')).toMatchObject(denied('INVALID_TRANSITION'));
+    expect(decide(f({ status: 'READY', approval: { ...approved('resume_escalated'), status: 'rejected' } }), 'FAILED', 'SYS')).toMatchObject(denied('INVALID_TRANSITION'));
   });
 
   it('REOPEN FAILED → READY: PO with approval, READY guards re-checked', () => {
@@ -287,5 +288,38 @@ describe('decide — global rules', () => {
     expect(decide(f({ kind: 'story' }), 'PLANNING', 'PM')).toMatchObject(denied('INVALID_TRANSITION'));
     expect(decide(f({ kind: 'epic', status: 'CREATED' }), 'CANCELLED', 'PO').ok).toBe(true);
     expect(decide(f({ kind: 'story' }), 'BLOCKED', 'PM', 'x').ok).toBe(true);
+  });
+
+  describe('approvals are bound to their purpose (final review, Important 1)', () => {
+    const rej = ev({ review: { outcome: 'REJECTED', headSha: 'a'.repeat(40), reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0 } });
+    it('T10 needs an approved scope_change', () => {
+      expect(decide(f({ status: 'IN_REVIEW', evidence: rej, approval: approved('merge') }), 'REJECTED', 'SYS')).toMatchObject(denied('GUARD_FAILED'));
+    });
+    it('T23 by the PM needs an approved scope_change', () => {
+      expect(decide(f({ status: 'READY', approval: approved('resume_escalated') }), 'CANCELLED', 'PM')).toMatchObject(denied('GUARD_FAILED'));
+    });
+    it('T24 needs the PO to have declined resuming, not an approval to resume', () => {
+      expect(decide(f({ status: 'IN_REVIEW', approval: approved('resume_escalated') }), 'FAILED', 'SYS')).toMatchObject(denied('GUARD_FAILED'));
+      expect(decide(f({ status: 'IN_REVIEW', approval: { ...approved('scope_change'), status: 'rejected' } }), 'FAILED', 'SYS')).toMatchObject(denied('GUARD_FAILED'));
+    });
+    it('REOPEN needs an approved resume_escalated', () => {
+      expect(decide(f({ status: 'FAILED', approval: approved('scope_change') }), 'READY', 'PO')).toMatchObject(denied('GUARD_FAILED'));
+    });
+  });
+
+  it('resuming an ESCALATED block resets the counter that escalated it (final review, Important 6)', () => {
+    const review = decide(
+      f({ status: 'BLOCKED', statusBeforeBlock: 'CHANGES_REQUESTED', blockedReason: 'ESCALATED', reviewCycles: 3, approval: approved('resume_escalated') }),
+      'CHANGES_REQUESTED', 'PO',
+    );
+    expect(review).toMatchObject({ ok: true, transition: 'T22', resetCounters: ['reviewCycles'] });
+    const qa = decide(
+      f({ status: 'BLOCKED', statusBeforeBlock: 'QA_FAILED', blockedReason: 'ESCALATED', qaCycles: 3, approval: approved('resume_escalated') }),
+      'QA_FAILED', 'PO',
+    );
+    expect(qa).toMatchObject({ ok: true, resetCounters: ['qaCycles'] });
+    // An ordinary unblock keeps the counters.
+    const plain = decide(f({ status: 'BLOCKED', statusBeforeBlock: 'PLANNING', blockedReason: 'waiting', reviewCycles: 2 }), 'PLANNING', 'PM');
+    expect(plain.ok && plain.resetCounters).toBeFalsy();
   });
 });

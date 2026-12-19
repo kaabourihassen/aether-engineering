@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Tx } from '../database/database.module.js';
-import { acceptanceCriteria, approvals, projects, repositories, taskDependencies, type TaskRow, tasks } from '../database/schema.js';
+import { acceptanceCriteria, approvals, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, users } from '../database/schema.js';
 import type { TaskFacts } from './task-state-machine.js';
 
 /**
@@ -9,7 +9,8 @@ import type { TaskFacts } from './task-state-machine.js';
  * - `evidence` is always null until M3/M4 bring runs, PRs, reviews and QA reports, so every evidence-gated transition
  *   fails closed (IN-13).
  * - `assignedAuthor` is null until M2b assigns developers (IN-14), so no agent is classed DEV yet.
- * - An approval counts only when it is about this task (subject_type 'task', subject_id = task id).
+ * - An approval counts only when it is about this task (subject_type 'task', subject_id = task id), was decided by an
+ *   owner, has not expired and has not already authorised a transition (single use, doc 13 §5).
  */
 export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Promise<TaskFacts> {
   const [project, criteria, repository, deps, pendingScope, parent, approval] = await Promise.all([
@@ -32,12 +33,26 @@ export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Pro
       : Promise.resolve(null),
     approvalId
       ? tx
-          .select()
+          .select({ a: approvals, deciderRole: users.role })
           .from(approvals)
+          .leftJoin(users, eq(users.id, approvals.decidedBy))
           .where(and(eq(approvals.id, approvalId), eq(approvals.subjectType, 'task'), eq(approvals.subjectId, task.id)))
           .then((r) => r[0] ?? null)
       : Promise.resolve(null),
   ]);
+
+  let unusable: string | undefined;
+  if (approval) {
+    if (approval.a.expiresAt && approval.a.expiresAt.getTime() <= Date.now()) unusable = 'the approval has expired';
+    else {
+      const used = await tx
+        .select({ id: taskTransitions.id })
+        .from(taskTransitions)
+        .where(sql`${taskTransitions.evidence} @> ${JSON.stringify([{ type: 'approval', id: approval.a.id }])}::jsonb`)
+        .limit(1);
+      if (used.length) unusable = 'the approval was already used for an earlier transition';
+    }
+  }
 
   let parentPlanApproved = false;
   if (parent?.planApprovalId) {
@@ -65,7 +80,12 @@ export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Pro
     assignedAuthor: null,
     evidence: null,
     approval: approval
-      ? { kind: approval.kind, status: approval.status as 'pending' | 'approved' | 'rejected', decidedByHuman: approval.decidedBy !== null }
+      ? {
+          kind: approval.a.kind,
+          status: approval.a.status as 'pending' | 'approved' | 'rejected',
+          decidedByHuman: approval.a.decidedBy !== null && approval.deciderRole === 'owner',
+          ...(unusable ? { unusable } : {}),
+        }
       : null,
   };
 }

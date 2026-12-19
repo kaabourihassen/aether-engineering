@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Headers, HttpCode, Param, ParseUUIDPipe, Post, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { Auth } from '../auth/auth.types.js';
+import { Auth, Roles } from '../auth/auth.types.js';
 import { parseBody, ProblemException, problems } from '../common/problem.js';
 import { sessionActor } from '../common/session.js';
 import { TASK_STATUSES } from '../database/schema.js';
@@ -58,6 +58,7 @@ export class TasksController {
     return { items: await this.tasks.list(projectId, { ...filter, parentId: parent }) };
   }
 
+  @Roles('owner', 'maintainer')
   @Post('projects/:id/tasks')
   create(@Req() req: Request, @Param('id', uuid) projectId: string, @Body() body: unknown) {
     return this.tasks.create(projectId, parseBody(CreateTaskBody, body), sessionActor(req));
@@ -76,6 +77,8 @@ export class TasksController {
     return { items: await this.workflow.history(id) };
   }
 
+  // A human transition acts as the PO in the state machine (doc 12 §2), so only the owner may make one.
+  @Roles('owner')
   @Post('tasks/:id/transitions')
   @HttpCode(200)
   async transition(
@@ -92,12 +95,14 @@ export class TasksController {
     return task;
   }
 
+  @Roles('owner', 'maintainer')
   @Post('tasks/:id/dependencies')
   @HttpCode(204)
   async addDependency(@Req() req: Request, @Param('id', uuid) id: string, @Body() body: unknown) {
     await this.tasks.addDependency(id, parseBody(DependencyBody, body).dependsOnId, sessionActor(req));
   }
 
+  @Roles('owner', 'maintainer')
   @Delete('tasks/:id/dependencies/:dependsOnId')
   @HttpCode(204)
   async removeDependency(@Req() req: Request, @Param('id', uuid) id: string, @Param('dependsOnId', uuid) dependsOnId: string) {

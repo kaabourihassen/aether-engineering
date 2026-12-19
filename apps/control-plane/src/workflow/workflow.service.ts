@@ -47,6 +47,10 @@ export class WorkflowService {
       const decision = decide(facts, input.to, actorClass(input.actor, facts.assignedAuthor), input.reason);
       if (!decision.ok) throw new ProblemException(409, decision.code, 'Transition refused', decision.detail);
 
+      // The approval that authorised this transition is recorded (doc 12 "evidence recorded") and thereby consumed.
+      // Caller evidence can never claim an approval: only the one read back from the database is written.
+      const approvalUsed = facts.approval && !facts.approval.unusable ? input.approvalId : undefined;
+      const evidence = [...(input.evidence ?? []).filter((e) => e.type !== 'approval'), ...(approvalUsed ? [{ type: 'approval', id: approvalUsed }] : [])];
       const version = task.version + 1;
       const transitionId = newId();
       await tx.insert(taskTransitions).values({
@@ -56,7 +60,7 @@ export class WorkflowService {
         toStatus: decision.to,
         actor: input.actor,
         reason: input.reason ?? null,
-        evidence: input.evidence ?? [],
+        evidence,
         runId: input.runId ?? null,
         taskVersion: version,
       });
@@ -68,8 +72,8 @@ export class WorkflowService {
           status: decision.to,
           statusBeforeBlock: entersBlock ? task.status : null,
           blockedReason: entersBlock ? (decision.blockedReason ?? input.reason ?? null) : null,
-          reviewCycles: task.reviewCycles + (decision.increments?.reviewCycles ?? 0),
-          qaCycles: task.qaCycles + (decision.increments?.qaCycles ?? 0),
+          reviewCycles: decision.resetCounters?.includes('reviewCycles') ? 0 : task.reviewCycles + (decision.increments?.reviewCycles ?? 0),
+          qaCycles: decision.resetCounters?.includes('qaCycles') ? 0 : task.qaCycles + (decision.increments?.qaCycles ?? 0),
           updatedAt: sql`now()`,
           version,
         })
@@ -81,7 +85,10 @@ export class WorkflowService {
         action: 'task.transitioned',
         projectId: task.projectId,
         subject: { type: 'task', id: task.id },
-        data: { transitionId, transition: decision.transition, from: task.status, to: decision.to, reason: input.reason ?? null },
+        data: {
+          transitionId, transition: decision.transition, from: task.status, to: decision.to, reason: input.reason ?? null,
+          approvalId: approvalUsed ?? null, resetCounters: decision.resetCounters ?? [],
+        },
       });
 
       for (const effect of decision.effects) {
