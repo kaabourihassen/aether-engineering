@@ -70,9 +70,10 @@ describe('WorkflowService.transition', () => {
 
     const { rows } = await infra.ownerPool.query(`SELECT destination, payload FROM outbox_events WHERE payload->>'taskId' = $1`, [task.id]);
     expect(rows).toEqual([{ destination: 'workflow:scheduler.notify', payload: expect.objectContaining({ taskId: task.id, transitionId: r2.transitionId }) }]);
-    // The relay accepts workflow effects (no consumers yet) instead of retrying them forever.
+    // The relay dispatches the effect (M2d: the scheduler consumes scheduler.notify) instead of retrying it forever.
     await t.app.get(OutboxRelay).tick();
-    const { rows: after } = await infra.ownerPool.query(`SELECT dispatched_at FROM outbox_events WHERE payload->>'taskId' = $1`, [task.id]);
+    const { rows: after } = await infra.ownerPool.query(
+      `SELECT dispatched_at FROM outbox_events WHERE payload->>'taskId' = $1 AND destination = 'workflow:scheduler.notify'`, [task.id]);
     expect(after[0].dispatched_at).not.toBeNull();
   });
 

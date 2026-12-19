@@ -54,6 +54,7 @@ const EnvSchema = z.object({
   CAPABILITY_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(900).default(900),
   REAPER_INTERVAL_MS: z.coerce.number().int().min(100).default(30_000),
   OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(50).default(500),
+  SCHEDULER_INTERVAL_MS: z.coerce.number().int().min(100).default(5_000), // IN-36
   BACKGROUND_JOBS: bool.default(true),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().url().optional(),
   /** Agent definitions + prompts (IN-18). Default: the repository's agents/ (src/config → repo root). */

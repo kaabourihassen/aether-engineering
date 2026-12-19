@@ -17,6 +17,8 @@ export type ApprovalDecidedHook = (tx: Tx, approval: ApprovalRow) => Promise<voi
 export type RunCompletedHook = (tx: Tx, run: AgentRunRow) => Promise<void>;
 /** Inside the transition's transaction, after the task row is updated. */
 export type TaskTransitionedHook = (tx: Tx, task: TaskRow, from: TaskStatus) => Promise<void>;
+/** A dispatched `workflow:<type>` outbox effect (after commit, outside any transaction). A throw makes the relay retry. */
+export type EffectHandler = (payload: Record<string, unknown>) => Promise<void>;
 
 /**
  * Where workflow policies attach to run completion and approval decisions (doc 03 §3: policies decide).
@@ -28,6 +30,7 @@ export class WorkflowHooks {
   private readonly decided: ApprovalDecidedHook[] = [];
   private readonly completed: RunCompletedHook[] = [];
   private readonly transitioned: TaskTransitionedHook[] = [];
+  private readonly effects = new Map<string, EffectHandler>();
 
   onRunCompleting(hook: RunCompletingHook): () => void {
     this.completing.push(hook);
@@ -47,6 +50,20 @@ export class WorkflowHooks {
   onTaskTransitioned(hook: TaskTransitionedHook): () => void {
     this.transitioned.push(hook);
     return () => this.transitioned.splice(this.transitioned.indexOf(hook), 1);
+  }
+
+  /** One consumer per effect type (doc 12 effects such as scheduler.notify). */
+  onEffect(type: string, handler: EffectHandler): () => void {
+    this.effects.set(type, handler);
+    return () => this.effects.delete(type);
+  }
+
+  /** Returns false when no consumer handles `type` yet. */
+  async effect(type: string, payload: Record<string, unknown>): Promise<boolean> {
+    const handler = this.effects.get(type);
+    if (!handler) return false;
+    await handler(payload);
+    return true;
   }
 
   async runCompleted(tx: Tx, run: AgentRunRow): Promise<void> {
