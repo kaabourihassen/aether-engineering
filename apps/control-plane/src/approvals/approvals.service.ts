@@ -6,6 +6,7 @@ import { AuthService } from '../auth/auth.service.js';
 import { newId } from '../common/ids.js';
 import { problems } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
+import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { type ApprovalKind, type ApprovalRow, type ApprovalStatus, approvals } from '../database/schema.js';
 
 /** Decisions that need a fresh TOTP code when the user has TOTP enabled (doc 10 §3, doc 12 T22). */
@@ -32,6 +33,7 @@ export class ApprovalsService {
     @Inject(DB) private readonly db: Db,
     private readonly audit: AuditService,
     private readonly auth: AuthService,
+    private readonly hooks: WorkflowHooks,
   ) {}
 
   async request(tx: Tx, input: ApprovalRequest): Promise<ApprovalRow> {
@@ -73,6 +75,7 @@ export class ApprovalsService {
         actor: { type: 'human', userId }, action: `approval.${status}`, projectId: row.projectId, subject: { type: 'approval', id },
         data: { kind: row.kind, subjectType: row.subjectType, subjectId: row.subjectId, mfaVerified, note: note ?? null },
       });
+      await this.hooks.approvalDecided(tx, row);
       return row;
     });
   }

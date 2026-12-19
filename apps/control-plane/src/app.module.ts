@@ -13,6 +13,7 @@ import { ConfigModule } from './config/config.module.js';
 import { DatabaseModule } from './database/database.module.js';
 import { HealthModule } from './health/health.module.js';
 import { OutboxModule } from './outbox/outbox.module.js';
+import { WorkflowHooksModule } from './workflow/policy-hooks.js';
 import { ProjectsModule } from './projects/projects.module.js';
 import { QueueModule } from './queue/queue.module.js';
 import { RunsModule } from './runs/runs.module.js';
@@ -33,6 +34,7 @@ export class AppModule {
         DatabaseModule,
         QueueModule,
         OutboxModule,
+        WorkflowHooksModule,
         AuditModule,
         AuthModule,
         HealthModule,
