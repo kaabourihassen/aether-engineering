@@ -16,6 +16,7 @@ from aether_runtime import __version__
 from aether_runtime.agents.registry import DEFAULT_AGENTS_DIR, AgentRegistry
 from aether_runtime.clients.control_plane import ControlPlaneClient
 from aether_runtime.llm import AnthropicModelClient
+from aether_runtime.memory import MemoryIndexer, TeiEmbedder
 from aether_runtime.redaction import setup_logging
 from aether_runtime.settings import Settings
 from aether_runtime.telemetry import setup_tracing, shutdown_tracing
@@ -23,6 +24,7 @@ from aether_runtime.worker.run_executor import RunExecutor
 
 log = logging.getLogger("aether_runtime")
 QUEUE = "agent-runs"
+MEMORY_INDEX_QUEUE = "memory-index"
 
 
 async def _worker_heartbeats(client: ControlPlaneClient, settings: Settings, executor: RunExecutor) -> None:
@@ -54,7 +56,14 @@ async def main() -> None:
     if model is None:
         log.warning("no LLM API key configured: LLM agents will end needs_human / LLM_NOT_CONFIGURED")
     registry = AgentRegistry.load(settings.agents_dir or DEFAULT_AGENTS_DIR, model=model)
-    executor = RunExecutor(client, settings.worker_id, settings.event_flush_seconds, registry)
+    embedder = (
+        TeiEmbedder(settings.embeddings_url, settings.embedding_model, settings.embedding_query_prefix)
+        if settings.embeddings_url
+        else None
+    )
+    if embedder is None:
+        log.warning("EMBEDDINGS_URL not set: memory is not indexed; runs that search memory fail as MEMORY_UNAVAILABLE")
+    executor = RunExecutor(client, settings.worker_id, settings.event_flush_seconds, registry, embedder=embedder)
 
     async def processor(job: Job, _token: str) -> str:
         return await executor.process(job.data)
@@ -77,6 +86,25 @@ async def main() -> None:
         },
     )
 
+    memory_worker: Worker | None = None
+    if embedder is not None:
+        indexer = MemoryIndexer(client, embedder)
+
+        async def index(job: Job, _token: str) -> str:
+            return await indexer.process(job.data)  # raises while the embedding server is down: BullMQ retries
+
+        memory_worker = Worker(
+            MEMORY_INDEX_QUEUE,
+            index,
+            {
+                "connection": connection,
+                "concurrency": settings.memory_index_concurrency,
+                "autorun": False,
+                "name": f"{settings.worker_id}-memory",
+                "lockDuration": 120_000,  # a large document embeds on CPU for a while
+            },
+        )
+
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -85,12 +113,19 @@ async def main() -> None:
 
     heartbeat_task = asyncio.create_task(_worker_heartbeats(client, settings, executor))
     run_task = asyncio.create_task(worker.run())
+    memory_task = asyncio.create_task(memory_worker.run()) if memory_worker else None
     log.info("agent runtime %s started as %s (concurrency %d)", __version__, settings.worker_id, settings.concurrency)
     await stop.wait()
     log.info("shutting down: finishing in-flight runs")
     await worker.close()
+    if memory_worker is not None:
+        await memory_worker.close()
     heartbeat_task.cancel()
     run_task.cancel()
+    if memory_task is not None:
+        memory_task.cancel()
+    if embedder is not None:
+        await embedder.aclose()
     await client.aclose()
     shutdown_tracing()
 

@@ -13,6 +13,7 @@ from aether_runtime.agents.base import AgentError, LeaseLost, RunCancelled, RunC
 from aether_runtime.agents.registry import DEFAULT_AGENTS_DIR, AgentRegistry
 from aether_runtime.clients.control_plane import ControlPlaneClient, ControlPlaneError, ControlPlaneUnavailable
 from aether_runtime.llm import LlmUnavailable
+from aether_runtime.memory import Embedder, MemoryClient, MemoryUnavailable, UnconfiguredEmbedder
 from aether_runtime.telemetry import context_from_traceparent
 from aether_runtime.worker.events import EventSink
 from aether_runtime.worker.lease import LeaseKeeper
@@ -30,11 +31,13 @@ class RunExecutor:
         worker_id: str,
         event_flush_seconds: float = 1.0,
         registry: AgentRegistry | None = None,
+        embedder: Embedder | None = None,
     ) -> None:
         self._client = client
         self._worker_id = worker_id
         self._flush = event_flush_seconds
         self._registry = registry or AgentRegistry.load(DEFAULT_AGENTS_DIR, model=None)
+        self._embedder: Embedder = embedder or UnconfiguredEmbedder()
         self.in_flight = 0
 
     async def process(self, job_data: dict[str, Any]) -> Outcome:
@@ -70,7 +73,8 @@ class RunExecutor:
         lease = LeaseKeeper(
             self._client, run_id, claim.capability_token, float(claim.lease.heartbeat_interval_sec), progress
         )
-        ctx = RunContext(spec, sink.emit, lease)
+        memory = MemoryClient(self._client, lambda: lease.token, self._embedder)
+        ctx = RunContext(spec, sink.emit, lease, memory=memory)
         ctx_holder["ctx"] = ctx
 
         await lease.beat()  # first heartbeat immediately: CLAIMED → RUNNING
@@ -110,6 +114,9 @@ class RunExecutor:
         except LlmUnavailable as exc:
             await _stop(lease, sink)
             return await self._report_infra_failure(run_id, lease.token, "LLM_UNAVAILABLE", str(exc), extra)
+        except MemoryUnavailable as exc:
+            await _stop(lease, sink)
+            return await self._report_infra_failure(run_id, lease.token, "MEMORY_UNAVAILABLE", str(exc), extra)
         except Exception as exc:
             log.exception("run %s crashed", run_id, extra=extra)
             status = "failed"

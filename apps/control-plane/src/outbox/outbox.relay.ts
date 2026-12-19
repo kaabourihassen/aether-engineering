@@ -11,7 +11,7 @@ import type { Queue } from 'bullmq';
 import { sql } from 'drizzle-orm';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db } from '../database/database.module.js';
-import { AGENT_RUNS_QUEUE } from '../queue/queue.module.js';
+import { AGENT_RUNS_QUEUE, MEMORY_INDEX_QUEUE } from '../queue/queue.module.js';
 
 interface PendingRow extends Record<string, unknown> {
   id: string;
@@ -38,6 +38,7 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
     @Inject(DB) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(AGENT_RUNS_QUEUE) private readonly agentRuns: Queue,
+    @Inject(MEMORY_INDEX_QUEUE) private readonly memoryIndex: Queue,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -92,9 +93,21 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
           this.logger.log(`outbox ${row.id}: ${row.destination} has no consumer yet; marked dispatched`);
           return;
         }
-        if (row.destination !== 'queue:agent-runs') throw new Error(`Unknown outbox destination ${row.destination}`);
         const carrier: Record<string, string> = {};
         propagation.inject(context.active(), carrier);
+        if (row.destination === 'queue:memory-index') {
+          const job = assertContract('MemoryIndexJob', { ...row.payload, ...(carrier.traceparent ? { traceparent: carrier.traceparent } : {}) });
+          // doc 03 §4: memory-index retries 5 times, exponential.
+          await this.memoryIndex.add('index', job, {
+            jobId: row.id,
+            attempts: 5,
+            backoff: { type: 'exponential', delay: 10_000 },
+            removeOnComplete: { count: 1000 },
+            removeOnFail: { count: 5000 },
+          });
+          return;
+        }
+        if (row.destination !== 'queue:agent-runs') throw new Error(`Unknown outbox destination ${row.destination}`);
         const job = assertContract('AgentRunJob', { ...row.payload, ...(carrier.traceparent ? { traceparent: carrier.traceparent } : {}) });
         await this.agentRuns.add('run', job, {
           jobId: row.id,

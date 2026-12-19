@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
 from typing_extensions import TypeAliasType
 
 
@@ -132,6 +132,127 @@ class Problem(BaseModel):
     code: str
     detail: str | None = None
     errors: list[dict[str, Any]] | None = None
+
+
+class Kind(RootModel[str]):
+    root: Annotated[str, Field(max_length=50, min_length=1)]
+
+
+class MemorySearchRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    query: Annotated[str, Field(max_length=2000, min_length=1)]
+    query_embedding: Annotated[
+        list[float],
+        Field(
+            alias="queryEmbedding",
+            description="One vector of the deployment's embedding model; the dimension is fixed per deployment (U-02, IN-24)",
+            max_length=1024,
+            min_length=1024,
+        ),
+    ]
+    embedding_model: Annotated[
+        str, Field(alias="embeddingModel", max_length=200, min_length=1)
+    ]
+    kinds: Annotated[list[Kind] | None, Field(max_length=20)] = None
+    k: Annotated[int | None, Field(ge=1, le=50)] = None
+
+
+class MemoryHit(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    chunk_id: Annotated[UUID, Field(alias="chunkId")]
+    document_id: Annotated[UUID, Field(alias="documentId")]
+    scope: Literal["organization", "project", "task"]
+    kind: str
+    title: str
+    content: str
+    score: float
+
+
+class MemoryPinned(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    document_id: Annotated[UUID, Field(alias="documentId")]
+    scope: Literal["organization", "project", "task"]
+    kind: str
+    title: str
+    body_md: Annotated[str, Field(alias="bodyMd")]
+
+
+class MemorySearchResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    hits: Annotated[list[MemoryHit], Field(max_length=50)]
+    pinned: Annotated[list[MemoryPinned], Field(max_length=20)]
+
+
+class MemoryChunk(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    ordinal: Annotated[int, Field(ge=0)]
+    content: Annotated[str, Field(max_length=20000, min_length=1)]
+    token_count: Annotated[int, Field(alias="tokenCount", ge=1)]
+    embedding: Annotated[
+        list[float],
+        Field(
+            description="One vector of the deployment's embedding model; the dimension is fixed per deployment (U-02, IN-24)",
+            max_length=1024,
+            min_length=1024,
+        ),
+    ]
+
+
+class MemoryChunksUpsert(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    document_id: Annotated[UUID, Field(alias="documentId")]
+    content_sha256: Annotated[
+        str, Field(alias="contentSha256", pattern="^[0-9a-f]{64}$")
+    ]
+    embedding_model: Annotated[
+        str, Field(alias="embeddingModel", max_length=200, min_length=1)
+    ]
+    chunks: Annotated[list[MemoryChunk], Field(max_length=500, min_length=1)]
+
+
+class MemoryIndexJob(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    schema_version: Annotated[Literal["1"], Field(alias="schemaVersion")] = "1"
+    document_id: Annotated[UUID, Field(alias="documentId")]
+    content_sha256: Annotated[
+        str, Field(alias="contentSha256", pattern="^[0-9a-f]{64}$")
+    ]
+    traceparent: str | None = None
+
+
+class MemoryDocumentBody(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    id: UUID
+    kind: str
+    title: str
+    body_md: Annotated[str, Field(alias="bodyMd")]
+    content_sha256: Annotated[
+        str, Field(alias="contentSha256", pattern="^[0-9a-f]{64}$")
+    ]
 
 
 class AcceptanceCriterion(BaseModel):

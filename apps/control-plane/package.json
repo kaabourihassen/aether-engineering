@@ -32,6 +32,7 @@
     "bullmq": "^6.9.0",
     "cookie-parser": "^1.4.7",
     "drizzle-orm": "^0.45.4",
+    "express": "^5.3.0",
     "ioredis": "^5.11.1",
     "jose": "^6.3.1",
     "nestjs-pino": "^5.3.2",

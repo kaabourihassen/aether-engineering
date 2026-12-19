@@ -46,7 +46,8 @@ describe('walking skeleton protocol (control plane side)', () => {
     expect(run.status).toBe('QUEUED');
 
     // Outbox → queue (relay is triggered manually in tests).
-    expect(await t.app.get(OutboxRelay).tick()).toBe(1);
+    // ≥ 1: boot also queues memory-index jobs for the organization policy seed (M2c); the run's job is checked below.
+    expect(await t.app.get(OutboxRelay).tick()).toBeGreaterThanOrEqual(1);
     const queue = t.app.get<Queue>(AGENT_RUNS_QUEUE);
     const jobs = await queue.getJobs(['waiting']);
     const job = jobs.find((j) => j.data.runId === run.id);

@@ -14,6 +14,10 @@ from aether_contracts import (
     ClaimResponse,
     HeartbeatRequest,
     HeartbeatResponse,
+    MemoryChunksUpsert,
+    MemoryDocumentBody,
+    MemorySearchRequest,
+    MemorySearchResponse,
     RunEventBatch,
     RunFailureReport,
     WorkerHeartbeat,
@@ -28,11 +32,12 @@ RETRY_STATUSES = {502, 503, 504}
 class ControlPlaneError(Exception):
     """Non-retryable error answered by the control plane (problem+json)."""
 
-    def __init__(self, status: int, code: str, detail: str = "") -> None:
-        super().__init__(f"{status} {code}: {detail}")
+    def __init__(self, status: int, code: str, detail: str = "", reason: str | None = None) -> None:
+        super().__init__(f"{status} {code}{f' ({reason})' if reason else ''}: {detail}")
         self.status = status
         self.code = code
         self.detail = detail
+        self.reason = reason
 
 
 class ControlPlaneUnavailable(Exception):
@@ -58,11 +63,14 @@ class ControlPlaneClient:
         await self._http.aclose()
 
     async def _post(self, path: str, body: dict[str, Any], token: str) -> dict[str, Any] | None:
-        """POST with retries on network errors / 5xx. Every internal endpoint is idempotent by design."""
+        return await self._request("POST", path, body, token)
+
+    async def _request(self, method: str, path: str, body: dict[str, Any] | None, token: str) -> dict[str, Any] | None:
+        """Request with retries on network errors / 5xx. Every internal endpoint is idempotent by design."""
         last: Exception | None = None
         for attempt in range(self._retries + 1):
             try:
-                resp = await self._http.post(path, json=body, headers={"Authorization": f"Bearer {token}"})
+                resp = await self._http.request(method, path, json=body, headers={"Authorization": f"Bearer {token}"})
             except httpx.TransportError as exc:
                 last = exc
             else:
@@ -74,8 +82,12 @@ class ControlPlaneClient:
                         problem = resp.json()
                     except ValueError:
                         pass
+                    reason = problem.get("reason")
                     raise ControlPlaneError(
-                        resp.status_code, str(problem.get("code", "UNKNOWN")), str(problem.get("detail", ""))
+                        resp.status_code,
+                        str(problem.get("code", "UNKNOWN")),
+                        str(problem.get("detail", "")),
+                        str(reason) if reason is not None else None,
                     )
                 last = ControlPlaneError(resp.status_code, "UPSTREAM", resp.text[:200])
             if attempt < self._retries:
@@ -103,3 +115,14 @@ class ControlPlaneClient:
 
     async def worker_heartbeat(self, hb: WorkerHeartbeat) -> None:
         await self._post("/internal/v1/workers/heartbeat", to_wire(hb), self._service_token)
+
+    async def get_memory_document(self, document_id: str) -> MemoryDocumentBody:
+        data = await self._request("GET", f"/internal/v1/memory/documents/{document_id}", None, self._service_token)
+        return MemoryDocumentBody.model_validate(data)
+
+    async def post_memory_chunks(self, upsert: MemoryChunksUpsert) -> None:
+        await self._post("/internal/v1/memory/chunks", to_wire(upsert), self._service_token)
+
+    async def memory_search(self, token: str, req: MemorySearchRequest) -> MemorySearchResponse:
+        data = await self._post("/internal/v1/memory/search", to_wire(req), token)
+        return MemorySearchResponse.model_validate(data)

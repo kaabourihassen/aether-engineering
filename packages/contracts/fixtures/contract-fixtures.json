@@ -2,6 +2,14 @@
   "_comment": "Shared fixtures: both the TypeScript (Ajv) and Python (Pydantic) sides must agree on every case.",
   "valid": [
     {
+      "contract": "MemoryIndexJob",
+      "payload": { "schemaVersion": "1", "documentId": "0193f2c1-7b2a-7cc0-8f00-0000000000d1", "contentSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    },
+    {
+      "contract": "MemoryDocumentBody",
+      "payload": { "id": "0193f2c1-7b2a-7cc0-8f00-0000000000d1", "kind": "pr_template", "title": "Pull request template", "bodyMd": "## Objective", "contentSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    },
+    {
       "contract": "AgentRunJob",
       "payload": { "schemaVersion": "1", "runId": "0193f2c1-7b2a-7cc0-8f00-000000000001", "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "idempotencyKey": "run:0193f2c1-7b2a-7cc0-8f00-000000000001" }
     },
@@ -43,6 +51,11 @@
     }
   ],
   "invalid": [
+    {
+      "contract": "MemoryIndexJob",
+      "reason": "job payloads carry ids, never bodies (IN-26)",
+      "payload": { "schemaVersion": "1", "documentId": "0193f2c1-7b2a-7cc0-8f00-0000000000d1", "contentSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bodyMd": "x" }
+    },
     { "contract": "AgentRunJob", "reason": "extra field (secrets must never ride in jobs)", "payload": { "schemaVersion": "1", "runId": "0193f2c1-7b2a-7cc0-8f00-000000000001", "idempotencyKey": "k", "prompt": "do it" } },
     { "contract": "AgentRunJob", "reason": "wrong schema version", "payload": { "schemaVersion": "2", "runId": "0193f2c1-7b2a-7cc0-8f00-000000000001", "idempotencyKey": "k" } },
     { "contract": "RunEventBatch", "reason": "unknown event type", "payload": { "events": [ { "eventId": "0193f2c1-7b2a-7cc0-8f00-000000000010", "at": "2026-12-19T12:00:00.000Z", "step": 0, "type": "teleport" } ] } },

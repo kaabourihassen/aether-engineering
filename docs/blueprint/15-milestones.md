@@ -36,7 +36,7 @@ Complexity scale: **S** ≈ < 1 week, **M** ≈ 1–2 weeks, **L** ≈ 2–4 wee
 - [x] Every transition creates a `task_transitions` row and an `audit.events` row in the same transaction. A forced failure mid-transaction leaves neither (test). *(M2a: `workflow.test.ts`)*
 - [ ] Submitting a sample requirements document (fixture) produces a schema-valid `ProjectPlan` where every requirement is traced to ≥ 1 story and the dependency graph is acyclic. It appears as a pending approval.
 - [ ] After plan approval, the TL produces an `ArchitectureProposal` + `TaskBreakdown`. Tasks are created with criteria and `required_role`. ADR drafts require approval before dependent tasks become READY.
-- [ ] Memory isolation: a run for project A gets zero results from project B, even with a crafted request (test).
+- [x] Memory isolation: a run for project A gets zero results from project B, even with a crafted request (test). *(M2c: `memory-search.test.ts`, which also covers sibling tasks; indexing end to end in `python-runtime.test.ts`)*
 - [ ] Each run records model, prompt version, tokens, cost estimate and duration, and these are visible in the UI and Langfuse. *(Recording done in M2b: `llm-accounting.test.ts`. UI and Langfuse in M2e.)*
 - [x] Per-run limits (steps, cost, wall clock) stop a looping fake agent with `LIMIT_EXCEEDED` (test). *(M2b: `test_limits.py`, which also covers output tokens)*
 

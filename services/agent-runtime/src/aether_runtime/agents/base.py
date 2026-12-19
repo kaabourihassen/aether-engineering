@@ -15,6 +15,7 @@ from aether_contracts import RunSpec
 
 if TYPE_CHECKING:
     from aether_runtime.llm.client import ModelResponse
+    from aether_runtime.memory import MemoryClient
 
 
 class RunInterrupted(Exception):
@@ -83,8 +84,11 @@ class RunContext:
         directives: DirectiveSource,
         *,
         clock: Callable[[], float] = time.monotonic,
+        memory: MemoryClient | None = None,
     ) -> None:
         self.spec = spec
+        # Scoped memory search (IN-27): only for runs allowed memory.search, and only when embeddings are configured.
+        self.memory = memory if "memory.search" in spec.allowed_tools else None
         self.step = 0
         self.usage = UsageMeter()
         self._emit = emit

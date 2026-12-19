@@ -2,6 +2,7 @@
  * Drizzle table definitions. MUST mirror migrations/*.sql (SQL is authoritative; this is the typed view).
  * test/integration/schema-sync.test.ts checks the columns against the live migrated database.
  */
+import { sql } from 'drizzle-orm';
 import type { RunModelPolicy } from '../agents/model-policy.js';
 import {
   bigint,
@@ -23,6 +24,14 @@ import {
 } from 'drizzle-orm/pg-core';
 
 const bytea = customType<{ data: Buffer<ArrayBufferLike> }>({ dataType: () => 'bytea' });
+/** pgvector `vector(n)`; values cross the driver as the text form `[1,0,…]`. */
+const vector = (name: string, dimensions: number) =>
+  customType<{ data: number[]; driverData: string }>({
+    dataType: () => `vector(${dimensions})`,
+    toDriver: (v) => `[${v.join(',')}]`,
+    fromDriver: (v) => JSON.parse(v) as number[],
+  })(name);
+
 const tz = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
 
 export const users = pgTable('users', {
@@ -403,8 +412,45 @@ export const auditEvents = auditSchema.table('events', {
   hash: bytea('hash').notNull(),
 });
 
+export const memoryDocuments = pgTable('memory_documents', {
+  id: uuid('id').primaryKey(),
+  scope: text('scope').$type<'organization' | 'project' | 'task'>().notNull(),
+  projectId: uuid('project_id'),
+  taskId: uuid('task_id'),
+  kind: text('kind').notNull(),
+  title: text('title').notNull(),
+  bodyMd: text('body_md').notNull(),
+  source: jsonb('source').$type<Record<string, unknown>>().notNull(),
+  status: text('status').$type<'proposed' | 'active' | 'superseded' | 'archived'>().notNull().default('active'),
+  pinned: boolean('pinned').notNull().default(false),
+  supersedesId: uuid('supersedes_id'),
+  contentSha256: text('content_sha256').notNull(),
+  approvalId: uuid('approval_id'),
+  indexedSha256: text('indexed_sha256'),
+  indexedAt: tz('indexed_at'),
+  indexedModel: text('indexed_model'),
+  createdAt: tz('created_at').notNull().defaultNow(),
+  updatedAt: tz('updated_at').notNull().defaultNow(),
+});
+export type MemoryDocumentRow = typeof memoryDocuments.$inferSelect;
+
+export const memoryChunks = pgTable('memory_chunks', {
+  id: uuid('id').primaryKey(),
+  documentId: uuid('document_id').notNull(),
+  scope: text('scope').$type<'organization' | 'project' | 'task'>().notNull(),
+  projectId: uuid('project_id'),
+  taskId: uuid('task_id'),
+  ordinal: integer('ordinal').notNull(),
+  content: text('content').notNull(),
+  tokenCount: integer('token_count').notNull(),
+  embedding: vector('embedding', 1024).notNull(),
+  embeddingModel: text('embedding_model').notNull(),
+  // Generated column (to_tsvector('english', content)): read-only, never written by the app.
+  tsv: text('tsv').generatedAlwaysAs(sql`to_tsvector('english', content)`),
+});
+
 export const schema = {
   users, userSessions, agentRuns, runEvents, outboxEvents, deadLetters, workerHeartbeats, auditEvents,
   projects, approvals, requirementDocuments, repositories, tasks, acceptanceCriteria, taskDependencies, taskTransitions,
-  agents, promptVersions, agentVersions, assignments, llmCalls, modelPrices,
+  agents, promptVersions, agentVersions, assignments, llmCalls, modelPrices, memoryDocuments, memoryChunks,
 };

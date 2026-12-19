@@ -2,6 +2,7 @@ import { type DynamicModule, Module } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
 import { LoggerModule } from 'nestjs-pino';
 import { AgentsApiModule } from './agents/agents-api.module.js';
+import { MemoryModule } from './memory/memory.module.js';
 import { AgentsModule } from './agents/agents.module.js';
 import { ApprovalsModule } from './approvals/approvals.module.js';
 import { AuditModule } from './audit/audit.module.js';
@@ -42,6 +43,7 @@ export class AppModule {
         ApprovalsModule,
         AgentsModule,
         AgentsApiModule,
+        MemoryModule,
       ],
       providers: [{ provide: APP_FILTER, useClass: ProblemFilter }],
     };
