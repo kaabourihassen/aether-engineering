@@ -107,6 +107,14 @@ class Usage(BaseModel):
     input_tokens: Annotated[int, Field(alias="inputTokens", ge=0)]
     output_tokens: Annotated[int, Field(alias="outputTokens", ge=0)]
     cached_input_tokens: Annotated[int, Field(alias="cachedInputTokens", ge=0)]
+    cache_write_tokens: Annotated[
+        int | None,
+        Field(
+            alias="cacheWriteTokens",
+            description="Input tokens written to the prompt cache (IN-19: charged at 1.25 x the input rate)",
+            ge=0,
+        ),
+    ] = None
     cost_usd: Annotated[float, Field(alias="costUsd", ge=0.0)]
     llm_calls: Annotated[int, Field(alias="llmCalls", ge=0)]
     tool_calls: Annotated[int, Field(alias="toolCalls", ge=0)]

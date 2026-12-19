@@ -21,7 +21,7 @@ import { ProblemException, problems } from '../common/problem.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import { isUniqueViolation } from '../database/pg-errors.js';
-import { type AgentRunRow, agentRuns, agents, deadLetters, type RunStatus, runEvents } from '../database/schema.js';
+import { type AgentRunRow, agentRuns, agents, deadLetters, llmCalls, type RunStatus, runEvents } from '../database/schema.js';
 import { currentTraceparent, OutboxService } from '../outbox/outbox.service.js';
 import { canTransition, infraRetryDelayMs, isActive, statusFromResult, TERMINAL_STATUSES } from './run-state.js';
 
@@ -299,8 +299,51 @@ export class RunsService {
         )
         .onConflictDoNothing()
         .returning({ id: runEvents.id });
+      for (const e of batch.events) {
+        if (e.type === 'llm_call') await this.recordLlmCall(tx, runId, e);
+      }
       return { accepted: inserted.length };
     });
+  }
+
+  /**
+   * IN-19: the control plane is the cost authority. Each llm_call event becomes one immutable `llm_calls` row priced
+   * from `model_prices` for the served model; whatever cost the runtime reported is ignored. Replays are no-ops.
+   */
+  private async recordLlmCall(tx: Tx, runId: string, e: Extract<RunEventBatch['events'][number], { type: 'llm_call' }>): Promise<void> {
+    const provider = Object.values(this.config.MODEL_ALIASES).find((a) => a.model === e.model)?.provider ?? 'anthropic';
+    const occurredAt = new Date(e.at);
+    const price = await this.pricing.priceFor(provider, e.model, occurredAt, tx);
+    const u = { inputTokens: e.usage.inputTokens, outputTokens: e.usage.outputTokens, cachedInputTokens: e.usage.cachedInputTokens, cacheWriteTokens: e.usage.cacheWriteTokens ?? 0 };
+    const cost = price ? this.pricing.cost(u, price) : 0;
+    const inserted = await tx
+      .insert(llmCalls)
+      .values({
+        id: newId(),
+        eventId: e.eventId,
+        runId,
+        step: e.step,
+        provider,
+        model: e.model,
+        inputTokens: u.inputTokens,
+        outputTokens: u.outputTokens,
+        cachedTokens: u.cachedInputTokens,
+        cacheWriteTokens: u.cacheWriteTokens,
+        costUsd: cost.toFixed(6),
+        latencyMs: e.latencyMs,
+        stopReason: e.stopReason,
+        occurredAt,
+      })
+      .onConflictDoNothing({ target: llmCalls.eventId })
+      .returning({ id: llmCalls.id });
+    if (inserted.length && !price) {
+      await this.audit.append(tx, {
+        actor: { type: 'system', component: 'pricing' },
+        action: 'run.cost_unpriced',
+        subject: { type: 'agent_run', id: runId },
+        data: { provider, model: e.model, eventId: e.eventId },
+      });
+    }
   }
 
   async complete(cap: VerifiedCapability, runId: string, result: AgentRunResult): Promise<AgentRunRow> {
@@ -314,7 +357,21 @@ export class RunsService {
       }
       if (!canTransition(run.status, target)) throw problems.conflict('INVALID_TRANSITION', `${run.status} → ${target}`);
       const now = new Date();
-      const u = result.usage;
+      // IN-19: when the run made LLM calls, its totals are the sums of the control plane's own llm_calls rows.
+      const [sums] = await tx
+        .select({
+          calls: sql<number>`count(*)::int`,
+          input: sql<number>`coalesce(sum(${llmCalls.inputTokens}), 0)::bigint`,
+          output: sql<number>`coalesce(sum(${llmCalls.outputTokens}), 0)::bigint`,
+          cached: sql<number>`coalesce(sum(${llmCalls.cachedTokens}), 0)::bigint`,
+          cost: sql<string>`coalesce(sum(${llmCalls.costUsd}), 0)`,
+        })
+        .from(llmCalls)
+        .where(eq(llmCalls.runId, runId));
+      const u =
+        sums && sums.calls > 0
+          ? { ...result.usage, inputTokens: Number(sums.input), outputTokens: Number(sums.output), cachedInputTokens: Number(sums.cached), costUsd: Number(sums.cost), llmCalls: sums.calls }
+          : result.usage;
       const updated = await this.setStatus(tx, run, target, {
         output: result.output ?? null,
         error: (result.error as Record<string, unknown> | undefined) ?? null,

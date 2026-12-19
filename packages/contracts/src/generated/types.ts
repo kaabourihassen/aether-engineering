@@ -75,6 +75,10 @@ export interface Usage {
   inputTokens: number;
   outputTokens: number;
   cachedInputTokens: number;
+  /**
+   * Input tokens written to the prompt cache (IN-19: charged at 1.25 x the input rate)
+   */
+  cacheWriteTokens?: number;
   costUsd: number;
   llmCalls: number;
   toolCalls: number;

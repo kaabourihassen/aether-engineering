@@ -228,6 +228,11 @@ export const contractsBundle = {
           "type": "integer",
           "minimum": 0
         },
+        "cacheWriteTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Input tokens written to the prompt cache (IN-19: charged at 1.25 x the input rate)"
+        },
         "costUsd": {
           "type": "number",
           "minimum": 0
