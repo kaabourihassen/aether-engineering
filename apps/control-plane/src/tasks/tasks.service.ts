@@ -1,0 +1,214 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { and, asc, eq, ilike, inArray, type SQL, sql } from 'drizzle-orm';
+import type { Actor } from '../audit/audit-hash.js';
+import { AuditService } from '../audit/audit.service.js';
+import { newId } from '../common/ids.js';
+import { problems } from '../common/problem.js';
+import { DB, type Db, type DbOrTx, type Tx } from '../database/database.module.js';
+import {
+  type AcceptanceCriterionRow,
+  acceptanceCriteria,
+  projects,
+  repositories,
+  type RequiredRole,
+  taskDependencies,
+  type TaskKind,
+  type TaskRow,
+  type TaskStatus,
+  tasks,
+} from '../database/schema.js';
+import { lockDependencies, wouldCreateCycle } from './dag.js';
+
+export interface CreateTaskInput {
+  kind: TaskKind;
+  title: string;
+  description?: string;
+  type?: 'feature' | 'bugfix' | 'infrastructure';
+  parentId?: string;
+  priority?: 'P0' | 'P1' | 'P2' | 'P3';
+  requiredRole?: RequiredRole;
+  repositoryId?: string;
+  criteria?: Array<{ ref: string; text: string }>;
+  spec?: Record<string, unknown>;
+}
+
+export interface TaskDetail {
+  task: TaskRow;
+  criteria: AcceptanceCriterionRow[];
+  dependsOn: TaskRow[];
+  dependents: TaskRow[];
+}
+
+export interface TaskFilter {
+  status?: TaskStatus;
+  kind?: TaskKind;
+  role?: RequiredRole;
+  parentId?: string;
+  q?: string;
+}
+
+/** The parent kind each kind requires (epics are roots). */
+const PARENT_KIND: Record<TaskKind, TaskKind | null> = { epic: null, story: 'epic', task: 'story' };
+const FINISHED: readonly TaskStatus[] = ['DONE', 'CANCELLED', 'REJECTED'];
+const NOT_STARTED: readonly TaskStatus[] = ['CREATED', 'PLANNING', 'READY'];
+
+@Injectable()
+export class TasksService {
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly audit: AuditService,
+  ) {}
+
+  async create(projectId: string, input: CreateTaskInput, actor: Actor, tx?: Tx): Promise<TaskRow> {
+    this.validate(input);
+    const run = async (tx: Tx): Promise<TaskRow> => {
+      // Row lock on the project serialises key allocation: keys are gap-free and unique.
+      const [project] = await tx
+        .update(projects)
+        .set({ taskSeq: sql`${projects.taskSeq} + 1` })
+        .where(eq(projects.id, projectId))
+        .returning({ key: projects.key, seq: projects.taskSeq });
+      if (!project) throw problems.notFound('Project');
+
+      await this.checkParent(tx, projectId, input);
+      if (input.repositoryId) {
+        const [repo] = await tx.select({ projectId: repositories.projectId }).from(repositories).where(eq(repositories.id, input.repositoryId));
+        if (!repo || repo.projectId !== projectId) throw problems.validation([{ path: 'repositoryId', message: 'repository not found in this project' }]);
+      }
+
+      const [task] = await tx
+        .insert(tasks)
+        .values({
+          id: newId(),
+          projectId,
+          key: `${project.key}-${project.seq}`,
+          kind: input.kind,
+          type: input.type ?? null,
+          parentId: input.parentId ?? null,
+          title: input.title.trim(),
+          description: input.description ?? '',
+          priority: input.priority ?? 'P2',
+          requiredRole: input.requiredRole ?? null,
+          repositoryId: input.repositoryId ?? null,
+          spec: input.spec ?? {},
+          createdByActor: actor,
+        })
+        .returning();
+      if (input.criteria?.length) {
+        await tx.insert(acceptanceCriteria).values(
+          input.criteria.map((c, position) => ({ id: newId(), taskId: task!.id, ref: c.ref, text: c.text, position })),
+        );
+      }
+      await this.audit.append(tx, {
+        actor, action: 'task.created', projectId, subject: { type: 'task', id: task!.id },
+        data: { key: task!.key, kind: task!.kind, parentId: task!.parentId },
+      });
+      return task!;
+    };
+    return tx ? run(tx) : this.db.transaction(run);
+  }
+
+  async addDependency(taskId: string, dependsOnId: string, actor: Actor): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const [task, dep] = await Promise.all([this.load(tx, taskId), this.load(tx, dependsOnId)]);
+      if (task.projectId !== dep.projectId) {
+        throw problems.validation([{ path: 'dependsOnId', message: 'dependency must be in the same project' }]);
+      }
+      await lockDependencies(tx, task.projectId);
+      if (await wouldCreateCycle(tx, taskId, dependsOnId)) {
+        throw problems.conflict('DEPENDENCY_CYCLE', `${task.key} → ${dep.key} would create a dependency cycle`);
+      }
+      const inserted = await tx.insert(taskDependencies).values({ taskId, dependsOnId }).onConflictDoNothing().returning();
+      if (inserted.length) {
+        await this.audit.append(tx, {
+          actor, action: 'task.dependency_added', projectId: task.projectId, subject: { type: 'task', id: taskId },
+          data: { dependsOnId, dependsOnKey: dep.key },
+        });
+      }
+    });
+  }
+
+  async removeDependency(taskId: string, dependsOnId: string, actor: Actor): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const task = await this.load(tx, taskId);
+      const removed = await tx
+        .delete(taskDependencies)
+        .where(and(eq(taskDependencies.taskId, taskId), eq(taskDependencies.dependsOnId, dependsOnId)))
+        .returning();
+      if (removed.length) {
+        await this.audit.append(tx, {
+          actor, action: 'task.dependency_removed', projectId: task.projectId, subject: { type: 'task', id: taskId }, data: { dependsOnId },
+        });
+      }
+    });
+  }
+
+  async get(id: string): Promise<TaskDetail> {
+    const task = await this.load(this.db, id);
+    const [criteria, dependsOn, dependents] = await Promise.all([
+      this.db.select().from(acceptanceCriteria).where(eq(acceptanceCriteria.taskId, id)).orderBy(asc(acceptanceCriteria.position)),
+      this.related(sql`SELECT depends_on_id FROM task_dependencies WHERE task_id = ${id}`),
+      this.related(sql`SELECT task_id FROM task_dependencies WHERE depends_on_id = ${id}`),
+    ]);
+    return { task, criteria, dependsOn, dependents };
+  }
+
+  async list(projectId: string, filter: TaskFilter): Promise<TaskRow[]> {
+    const conds: SQL[] = [eq(tasks.projectId, projectId)];
+    if (filter.status) conds.push(eq(tasks.status, filter.status));
+    if (filter.kind) conds.push(eq(tasks.kind, filter.kind));
+    if (filter.role) conds.push(eq(tasks.requiredRole, filter.role));
+    if (filter.parentId) conds.push(eq(tasks.parentId, filter.parentId));
+    if (filter.q) conds.push(ilike(tasks.title, `%${filter.q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`));
+    return this.db.select().from(tasks).where(and(...conds)).orderBy(asc(tasks.id));
+  }
+
+  /** Epics and stories have no state machine: their status is derived from their children (doc 12). */
+  async derivedStatus(id: string): Promise<'PLANNED' | 'IN_PROGRESS' | 'DONE'> {
+    const parent = await this.load(this.db, id);
+    if (parent.kind === 'task') throw problems.validation([{ path: 'id', message: 'only epics and stories have a derived status' }]);
+    const children = await this.db.select({ status: tasks.status }).from(tasks).where(eq(tasks.parentId, id));
+    if (children.length > 0 && children.every((c) => FINISHED.includes(c.status))) return 'DONE';
+    if (children.some((c) => !NOT_STARTED.includes(c.status))) return 'IN_PROGRESS';
+    return 'PLANNED';
+  }
+
+  private async related(ids: SQL): Promise<TaskRow[]> {
+    return this.db.select().from(tasks).where(inArray(tasks.id, sql`(${ids})`)).orderBy(asc(tasks.id));
+  }
+
+  private async load(tx: DbOrTx, id: string): Promise<TaskRow> {
+    const [row] = await tx.select().from(tasks).where(eq(tasks.id, id));
+    if (!row) throw problems.notFound('Task');
+    return row;
+  }
+
+  private async checkParent(tx: Tx, projectId: string, input: CreateTaskInput): Promise<void> {
+    const required = PARENT_KIND[input.kind];
+    if (!input.parentId) {
+      // Stories and tasks may be created standalone (e.g. a PO's ad-hoc task); epics must not have a parent.
+      return;
+    }
+    const [parent] = await tx.select({ kind: tasks.kind, projectId: tasks.projectId }).from(tasks).where(eq(tasks.id, input.parentId));
+    if (!parent || parent.projectId !== projectId) throw problems.validation([{ path: 'parentId', message: 'parent not found in this project' }]);
+    if (required === null) throw problems.validation([{ path: 'parentId', message: 'an epic cannot have a parent' }]);
+    if (parent.kind !== required) {
+      throw problems.validation([{ path: 'parentId', message: `a ${input.kind} must belong to a ${required}, not a ${parent.kind}` }]);
+    }
+  }
+
+  private validate(input: CreateTaskInput): void {
+    const errors: Array<{ path: string; message: string }> = [];
+    if (!input.title?.trim()) errors.push({ path: 'title', message: 'is required' });
+    if (input.kind !== 'task' && (input.type || input.requiredRole)) {
+      errors.push({ path: input.type ? 'type' : 'requiredRole', message: 'only tasks have a type and required role' });
+    }
+    const refs = new Set<string>();
+    for (const [i, c] of (input.criteria ?? []).entries()) {
+      if (!c.ref?.trim() || !c.text?.trim()) errors.push({ path: `criteria.${i}`, message: 'ref and text are required' });
+      if (refs.has(c.ref)) errors.push({ path: `criteria.${i}.ref`, message: `duplicate ref ${c.ref}` });
+      refs.add(c.ref);
+    }
+    if (errors.length) throw problems.validation(errors);
+  }
+}

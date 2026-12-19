@@ -9,8 +9,10 @@ import { ConfigModule } from './config/config.module.js';
 import { DatabaseModule } from './database/database.module.js';
 import { HealthModule } from './health/health.module.js';
 import { OutboxModule } from './outbox/outbox.module.js';
+import { ProjectsModule } from './projects/projects.module.js';
 import { QueueModule } from './queue/queue.module.js';
 import { RunsModule } from './runs/runs.module.js';
+import { TasksModule } from './tasks/tasks.module.js';
 import { loggerParams } from './telemetry/logger.js';
 
 @Module({})
@@ -30,6 +32,8 @@ export class AppModule {
         AuthModule,
         HealthModule,
         RunsModule,
+        ProjectsModule,
+        TasksModule,
       ],
       providers: [{ provide: APP_FILTER, useClass: ProblemFilter }],
     };
