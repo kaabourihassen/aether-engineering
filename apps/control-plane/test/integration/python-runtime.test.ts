@@ -21,9 +21,17 @@ const workers: ChildProcess[] = [];
 
 /** Hard-kills the worker AND its children (on Windows, killing `uv run` alone orphans the Python process). */
 function killTree(child: ChildProcess): void {
-  if (child.exitCode !== null || child.pid === undefined) return;
-  if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-  else process.kill(-child.pid, 'SIGKILL'); // negative pid = the whole process group
+  // A process killed by a signal has exitCode null and signalCode set.
+  if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    return;
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL'); // negative pid = the whole process group
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ESRCH') throw err; // already gone
+  }
 }
 
 function startRuntime(workerId: string): ChildProcess {
