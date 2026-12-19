@@ -1,0 +1,24 @@
+# syntax=docker/dockerfile:1.7
+# Shared image recipe for the Python services. Build context: repository root.
+#   docker build -f services/Dockerfile --build-arg PACKAGE=aether-agent-runtime --build-arg ENTRYPOINT=aether-runtime .
+#   docker build -f services/Dockerfile --build-arg PACKAGE=aether-executor      --build-arg ENTRYPOINT=aether-executor .
+FROM python:3.12-slim-bookworm AS build
+COPY --from=ghcr.io/astral-sh/uv:0.11.16 /uv /bin/uv
+ARG PACKAGE
+ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
+# The venv must live at the same path in both stages (console-script shebangs are absolute).
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+COPY packages/contracts/python packages/contracts/python
+COPY services/agent-runtime services/agent-runtime
+COPY services/executor services/executor
+RUN uv sync --frozen --no-dev --no-editable --package "${PACKAGE}"
+
+FROM python:3.12-slim-bookworm
+ARG ENTRYPOINT
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin aether
+WORKDIR /app
+COPY --from=build /app/.venv /app/.venv
+ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 AETHER_ENTRYPOINT=${ENTRYPOINT}
+USER aether
+CMD ["sh", "-c", "exec \"$AETHER_ENTRYPOINT\""]

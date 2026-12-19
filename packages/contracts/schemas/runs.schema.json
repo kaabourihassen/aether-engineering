@@ -1,0 +1,291 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "aether://contracts/runs/1",
+  "title": "Runs",
+  "description": "Contracts between the control plane and the agent runtime for the agent run lifecycle (blueprint 07 §3).",
+  "$defs": {
+    "AgentRunJob": {
+      "description": "BullMQ job payload on queue agent-runs. Identifiers only: no prompts, no secrets.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "runId", "idempotencyKey"],
+      "properties": {
+        "schemaVersion": { "const": "1" },
+        "runId": { "$ref": "common.schema.json#/$defs/Uuid" },
+        "traceparent": { "type": "string" },
+        "idempotencyKey": { "type": "string", "minLength": 1 }
+      }
+    },
+    "ClaimRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workerId", "runtimeVersion"],
+      "properties": {
+        "workerId": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "runtimeVersion": { "type": "string", "minLength": 1, "maxLength": 50 }
+      }
+    },
+    "RunLimits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maxSteps", "maxCostUsd", "wallClockSec", "maxOutputTokens"],
+      "properties": {
+        "maxSteps": { "type": "integer", "minimum": 1 },
+        "maxCostUsd": { "type": "number", "minimum": 0 },
+        "wallClockSec": { "type": "integer", "minimum": 1 },
+        "maxOutputTokens": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "RunAgent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "version", "promptSha256", "outputSchema", "modelPolicy"],
+      "properties": {
+        "key": { "type": "string" },
+        "version": { "type": "string" },
+        "promptSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "outputSchema": { "type": "string" },
+        "modelPolicy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["primary"],
+          "properties": {
+            "primary": { "type": "string" },
+            "fallback": { "type": "string" }
+          }
+        }
+      }
+    },
+    "RunSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runId", "attempt", "resumeFromCheckpoint", "agent", "purpose", "input", "limits", "allowedTools"],
+      "properties": {
+        "runId": { "$ref": "common.schema.json#/$defs/Uuid" },
+        "attempt": { "type": "integer", "minimum": 1 },
+        "resumeFromCheckpoint": { "type": "boolean" },
+        "agent": { "$ref": "#/$defs/RunAgent" },
+        "projectId": { "$ref": "common.schema.json#/$defs/Uuid" },
+        "taskId": { "$ref": "common.schema.json#/$defs/Uuid" },
+        "workspaceId": { "$ref": "common.schema.json#/$defs/Uuid" },
+        "purpose": { "type": "string", "minLength": 1 },
+        "input": { "type": "object", "additionalProperties": true },
+        "limits": { "$ref": "#/$defs/RunLimits" },
+        "allowedTools": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "Lease": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["expiresAt", "heartbeatIntervalSec"],
+      "properties": {
+        "expiresAt": { "$ref": "common.schema.json#/$defs/IsoDateTime" },
+        "heartbeatIntervalSec": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "ClaimResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["run", "capabilityToken", "lease"],
+      "properties": {
+        "run": { "$ref": "#/$defs/RunSpec" },
+        "capabilityToken": { "type": "string" },
+        "lease": { "$ref": "#/$defs/Lease" }
+      }
+    },
+    "HeartbeatRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "usageSoFar", "status"],
+      "properties": {
+        "step": { "type": "integer", "minimum": 0 },
+        "usageSoFar": { "$ref": "common.schema.json#/$defs/Usage" },
+        "status": { "enum": ["running", "waiting_tool"] }
+      }
+    },
+    "HeartbeatResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["directive", "lease"],
+      "properties": {
+        "directive": { "enum": ["continue", "pause", "cancel"] },
+        "lease": { "$ref": "#/$defs/Lease" },
+        "capabilityToken": { "type": "string" }
+      }
+    },
+    "LlmCallEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eventId", "at", "step", "type", "model", "usage", "latencyMs", "stopReason"],
+      "properties": {
+        "eventId": { "$ref": "common.schema.json#/$defs/Uuid" },
+        "at": { "$ref": "common.schema.json#/$defs/IsoDateTime" },
+        "step": { "type": "integer", "minimum": 0 },
+        "type": { "const": "llm_call" },
+        "model": { "type": "string" },
+        "usage": { "$ref": "common.schema.json#/$defs/Usage" },
+        "latencyMs": { "type": "integer", "minimum": 0 },
+        "stopReason": { "type": "string" },
+        "langfuseObservationId": { "type": "string" }
+      }
+    },
+    "ToolCallStartedEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eventId", "at", "step", "type", "toolCallId", "tool", "inputDigest"],
+      "properties": {
+        "eventId": { "$ref": "common.schema.json#/$defs/Uuid" },
+        "at": { "$ref": "common.schema.json#/$defs/IsoDateTime" },
+        "step": { "type": "integer", "minimum": 0 },
+        "type": { "const": "tool_call_started" },
+        "toolCallId": { "$ref": "common.schema.json#/$defs/Uuid" },
+        "tool": { "type": "string" },
+        "inputDigest": { "type": "string" }
+      }
+    },
+    "ToolCallFinishedEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eventId", "at", "step", "type", "toolCallId", "ok", "durationMs", "outputPreview"],
+      "properties": {
+        "eventId": { "$ref": "common.schema.json#/$defs/Uuid" },
+        "at": { "$ref": "common.schema.json#/$defs/IsoDateTime" },
+        "step": { "type": "integer", "minimum": 0 },
+        "type": { "const": "tool_call_finished" },
+        "toolCallId": { "$ref": "common.schema.json#/$defs/Uuid" },
+        "ok": { "type": "boolean" },
+        "errorCode": { "type": "string" },
+        "durationMs": { "type": "integer", "minimum": 0 },
+        "outputPreview": { "type": "string", "maxLength": 4000 }
+      }
+    },
+    "MessageEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eventId", "at", "step", "type", "role", "text"],
+      "properties": {
+        "eventId": { "$ref": "common.schema.json#/$defs/Uuid" },
+        "at": { "$ref": "common.schema.json#/$defs/IsoDateTime" },
+        "step": { "type": "integer", "minimum": 0 },
+        "type": { "const": "message" },
+        "role": { "const": "assistant" },
+        "text": { "type": "string", "maxLength": 20000 }
+      }
+    },
+    "NodeEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eventId", "at", "step", "type", "node", "phase"],
+      "properties": {
+        "eventId": { "$ref": "common.schema.json#/$defs/Uuid" },
+        "at": { "$ref": "common.schema.json#/$defs/IsoDateTime" },
+        "step": { "type": "integer", "minimum": 0 },
+        "type": { "const": "node" },
+        "node": { "type": "string" },
+        "phase": { "enum": ["enter", "exit"] }
+      }
+    },
+    "DiagnosticEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eventId", "at", "step", "type", "code", "message"],
+      "properties": {
+        "eventId": { "$ref": "common.schema.json#/$defs/Uuid" },
+        "at": { "$ref": "common.schema.json#/$defs/IsoDateTime" },
+        "step": { "type": "integer", "minimum": 0 },
+        "type": { "enum": ["warning", "error"] },
+        "code": { "type": "string" },
+        "message": { "type": "string", "maxLength": 4000 }
+      }
+    },
+    "RunEvent": {
+      "oneOf": [
+        { "$ref": "#/$defs/LlmCallEvent" },
+        { "$ref": "#/$defs/ToolCallStartedEvent" },
+        { "$ref": "#/$defs/ToolCallFinishedEvent" },
+        { "$ref": "#/$defs/MessageEvent" },
+        { "$ref": "#/$defs/NodeEvent" },
+        { "$ref": "#/$defs/DiagnosticEvent" }
+      ]
+    },
+    "RunEventBatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["events"],
+      "properties": {
+        "events": { "type": "array", "minItems": 1, "maxItems": 500, "items": { "$ref": "#/$defs/RunEvent" } }
+      }
+    },
+    "Handoff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["toRole", "summary", "details"],
+      "properties": {
+        "toRole": { "type": "string" },
+        "taskId": { "$ref": "common.schema.json#/$defs/Uuid" },
+        "summary": { "type": "string", "maxLength": 500 },
+        "details": { "type": "string", "maxLength": 20000 }
+      }
+    },
+    "Escalation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["severity", "audience", "question", "context"],
+      "properties": {
+        "severity": { "enum": ["info", "blocking"] },
+        "audience": { "enum": ["project-manager", "product-owner", "tech-lead"] },
+        "question": { "type": "string", "maxLength": 2000 },
+        "context": { "type": "string", "maxLength": 20000 },
+        "options": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "RunError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["class", "code", "message"],
+      "properties": {
+        "class": { "enum": ["TRANSIENT_INFRA", "LIMIT_EXCEEDED", "OUTPUT_SCHEMA_VIOLATION", "POLICY_DENIED", "AGENT_BLOCKED", "FATAL"] },
+        "code": { "type": "string" },
+        "message": { "type": "string", "maxLength": 4000 }
+      }
+    },
+    "AgentRunResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "status", "handoffs", "escalations", "usage"],
+      "properties": {
+        "schemaVersion": { "const": "1" },
+        "status": { "enum": ["succeeded", "failed", "needs_human", "blocked", "cancelled", "paused"] },
+        "output": { "type": "object", "additionalProperties": true },
+        "outputSchema": { "type": "string" },
+        "handoffs": { "type": "array", "items": { "$ref": "#/$defs/Handoff" } },
+        "escalations": { "type": "array", "items": { "$ref": "#/$defs/Escalation" } },
+        "usage": { "$ref": "common.schema.json#/$defs/Usage" },
+        "error": { "$ref": "#/$defs/RunError" }
+      }
+    },
+    "RunFailureReport": {
+      "description": "Infrastructure failure reported by a worker; the run is re-queued or failed by the control plane.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workerId", "error"],
+      "properties": {
+        "workerId": { "type": "string" },
+        "error": { "$ref": "#/$defs/RunError" }
+      }
+    },
+    "WorkerHeartbeat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workerId", "kind", "version", "capacity", "inFlight"],
+      "properties": {
+        "workerId": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "kind": { "enum": ["agent_runtime", "executor"] },
+        "version": { "type": "string" },
+        "capacity": { "type": "integer", "minimum": 0 },
+        "inFlight": { "type": "integer", "minimum": 0 },
+        "meta": { "type": "object", "additionalProperties": true }
+      }
+    }
+  }
+}

@@ -1,0 +1,31 @@
+# dependencies
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+
+# build output
+dist/
+*.tsbuildinfo
+.turbo/
+coverage/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# secrets — NEVER commit (see infra/compose/secrets/README.md)
+infra/compose/secrets/*
+!infra/compose/secrets/README.md
+.env
+.env.*
+!.env.example
+
+# local data
+.aether-data/
+
+# editors / OS
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db

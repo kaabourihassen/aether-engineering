@@ -1,0 +1,361 @@
+import { Inject, Injectable } from '@nestjs/common';
+import {
+  type AgentRunResult,
+  assertContract,
+  type ClaimResponse,
+  type HeartbeatRequest,
+  type HeartbeatResponse,
+  type RunEventBatch,
+  type RunFailureReport,
+} from '@aether/contracts';
+import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { DatabaseError } from 'pg';
+import type { Actor } from '../audit/audit-hash.js';
+import { AuditService } from '../audit/audit.service.js';
+import { CapabilityTokensService, type VerifiedCapability } from '../auth/capability-tokens.service.js';
+import { canonicalJson } from '../common/canonical-json.js';
+import { newId, sha256Hex } from '../common/ids.js';
+import { ProblemException, problems } from '../common/problem.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { DB, type Db, type Tx } from '../database/database.module.js';
+import { type AgentRunRow, agentRuns, deadLetters, type RunStatus, runEvents } from '../database/schema.js';
+import { currentTraceparent, OutboxService } from '../outbox/outbox.service.js';
+import { findAgent } from './agent-catalog.js';
+import { canTransition, infraRetryDelayMs, isActive, statusFromResult, TERMINAL_STATUSES } from './run-state.js';
+
+const TOKEN_RENEW_BEFORE_MS = 5 * 60_000;
+
+export interface CreateRunInput {
+  agentKey: string;
+  purpose: string;
+  input: Record<string, unknown>;
+}
+
+@Injectable()
+export class RunsService {
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly audit: AuditService,
+    private readonly outbox: OutboxService,
+    private readonly tokens: CapabilityTokensService,
+  ) {}
+
+  // ───────────────────────── Public (Product Owner) ─────────────────────────
+
+  async create(userId: string, body: CreateRunInput, idempotencyKey: string): Promise<{ run: AgentRunRow; created: boolean }> {
+    const agent = findAgent(body.agentKey);
+    if (!agent) throw problems.validation([{ path: 'agentKey', message: `Unknown agent "${body.agentKey}"` }]);
+    const key = `api:${userId}:${idempotencyKey}`;
+    const requestHash = sha256Hex(canonicalJson(body));
+
+    const existing = await this.findByIdempotencyKey(key);
+    if (existing) return this.idempotentReplay(existing, requestHash);
+
+    const id = newId();
+    const actor: Actor = { type: 'human', userId };
+    try {
+      const run = await this.db.transaction(async (tx) => {
+        const [row] = await tx
+          .insert(agentRuns)
+          .values({
+            id,
+            rootRunId: id,
+            agentKey: agent.key,
+            agentVersion: agent.version,
+            promptSha256: agent.promptSha256,
+            outputSchema: agent.outputSchema,
+            modelPolicy: agent.modelPolicy,
+            purpose: body.purpose,
+            maxAttempts: this.config.RUN_MAX_ATTEMPTS,
+            status: 'QUEUED',
+            input: body.input,
+            limits: agent.limits,
+            allowedTools: agent.tools,
+            idempotencyKey: key,
+            requestHash,
+            createdBy: actor,
+            traceparent: currentTraceparent() ?? null, // links the run to its trace (UI → Jaeger)
+          })
+          .returning();
+        await this.enqueueRun(tx, id, `${id}:attempt:1`);
+        await this.audit.append(tx, { actor, action: 'run.created', subject: { type: 'agent_run', id }, data: { agent: `${agent.key}@${agent.version}`, purpose: body.purpose } });
+        return row!;
+      });
+      return { run, created: true };
+    } catch (err) {
+      // Concurrent create with the same idempotency key: the unique index decides the winner.
+      if (err instanceof DatabaseError && err.code === '23505') {
+        const winner = await this.findByIdempotencyKey(key);
+        if (winner) return this.idempotentReplay(winner, requestHash);
+      }
+      throw err;
+    }
+  }
+
+  async get(id: string): Promise<AgentRunRow> {
+    const [run] = await this.db.select().from(agentRuns).where(eq(agentRuns.id, id)).limit(1);
+    if (!run) throw problems.notFound('Run');
+    return run;
+  }
+
+  list(opts: { limit: number; rootRunId?: string }): Promise<AgentRunRow[]> {
+    return this.db
+      .select()
+      .from(agentRuns)
+      .where(opts.rootRunId ? eq(agentRuns.rootRunId, opts.rootRunId) : undefined)
+      .orderBy(opts.rootRunId ? asc(agentRuns.attempt) : desc(agentRuns.queuedAt))
+      .limit(opts.limit);
+  }
+
+  async listEvents(runId: string, limit: number) {
+    await this.get(runId);
+    return this.db.select().from(runEvents).where(eq(runEvents.runId, runId)).orderBy(asc(runEvents.occurredAt), asc(runEvents.id)).limit(limit);
+  }
+
+  async cancel(runId: string, userId: string): Promise<AgentRunRow> {
+    return this.db.transaction(async (tx) => {
+      const run = await this.lock(tx, runId);
+      const actor: Actor = { type: 'human', userId };
+      if (run.status === 'QUEUED' || run.status === 'PAUSED') {
+        const updated = await this.setStatus(tx, run, 'CANCELLED', { finishedAt: new Date(), directive: 'cancel' });
+        await this.audit.append(tx, { actor, action: 'run.cancelled', subject: { type: 'agent_run', id: runId } });
+        return updated;
+      }
+      if (!isActive(run.status)) throw problems.conflict('RUN_NOT_ACTIVE', `Run is ${run.status}`);
+      const [updated] = await tx.update(agentRuns).set({ directive: 'cancel', updatedAt: new Date(), version: sql`${agentRuns.version} + 1` }).where(eq(agentRuns.id, runId)).returning();
+      await this.audit.append(tx, { actor, action: 'run.cancel_requested', subject: { type: 'agent_run', id: runId } });
+      return updated!;
+    });
+  }
+
+  async pause(runId: string, userId: string): Promise<AgentRunRow> {
+    return this.db.transaction(async (tx) => {
+      const run = await this.lock(tx, runId);
+      if (!isActive(run.status)) throw problems.conflict('RUN_NOT_ACTIVE', `Only running runs can be paused (run is ${run.status})`);
+      const [updated] = await tx.update(agentRuns).set({ directive: 'pause', updatedAt: new Date(), version: sql`${agentRuns.version} + 1` }).where(eq(agentRuns.id, runId)).returning();
+      await this.audit.append(tx, { actor: { type: 'human', userId }, action: 'run.pause_requested', subject: { type: 'agent_run', id: runId } });
+      return updated!;
+    });
+  }
+
+  async resume(runId: string, userId: string): Promise<AgentRunRow> {
+    return this.db.transaction(async (tx) => {
+      const run = await this.lock(tx, runId);
+      if (run.status !== 'PAUSED') throw problems.conflict('INVALID_TRANSITION', `Only paused runs can be resumed (run is ${run.status})`);
+      const updated = await this.setStatus(tx, run, 'QUEUED', { directive: 'continue', resumeFromCheckpoint: true, workerId: null, leaseExpiresAt: null, finishedAt: null });
+      await this.enqueueRun(tx, runId, `${runId}:resume:${run.version + 1}`);
+      await this.audit.append(tx, { actor: { type: 'human', userId }, action: 'run.resumed', subject: { type: 'agent_run', id: runId } });
+      return updated;
+    });
+  }
+
+  // ───────────────────────── Internal (agent runtime) ─────────────────────────
+
+  async claim(runId: string, workerId: string): Promise<ClaimResponse> {
+    return this.db.transaction(async (tx) => {
+      const run = await this.lock(tx, runId);
+      const reclaim = run.status === 'CLAIMED' && run.workerId === workerId; // lost claim response, same worker retries
+      if (run.status !== 'QUEUED' && !reclaim) {
+        throw problems.conflict('RUN_NOT_CLAIMABLE', `Run is ${run.status}`, { status: run.status });
+      }
+      const now = new Date();
+      const leaseExpiresAt = new Date(now.getTime() + this.config.RUN_LEASE_SECONDS * 1000);
+      const updated = reclaim
+        ? (await tx.update(agentRuns).set({ leaseExpiresAt, updatedAt: now }).where(eq(agentRuns.id, runId)).returning())[0]!
+        : await this.setStatus(tx, run, 'CLAIMED', { workerId, leaseExpiresAt, claimedAt: now });
+      if (!reclaim) {
+        await this.audit.append(tx, { actor: { type: 'service', service: 'agent_runtime' }, action: 'run.claimed', subject: { type: 'agent_run', id: runId }, data: { workerId, attempt: run.attempt } });
+      }
+      const { token } = await this.issueToken(updated);
+      return assertContract('ClaimResponse', {
+        run: {
+          runId: updated.id,
+          attempt: updated.attempt,
+          resumeFromCheckpoint: updated.resumeFromCheckpoint,
+          agent: {
+            key: updated.agentKey,
+            version: updated.agentVersion,
+            promptSha256: updated.promptSha256,
+            outputSchema: updated.outputSchema,
+            modelPolicy: updated.modelPolicy,
+          },
+          ...(updated.projectId ? { projectId: updated.projectId } : {}),
+          ...(updated.taskId ? { taskId: updated.taskId } : {}),
+          purpose: updated.purpose,
+          input: updated.input,
+          limits: updated.limits,
+          allowedTools: updated.allowedTools,
+        },
+        capabilityToken: token,
+        lease: { expiresAt: leaseExpiresAt.toISOString(), heartbeatIntervalSec: this.config.RUN_HEARTBEAT_INTERVAL_SECONDS },
+      });
+    });
+  }
+
+  async heartbeat(cap: VerifiedCapability, runId: string, body: HeartbeatRequest): Promise<HeartbeatResponse> {
+    return this.db.transaction(async (tx) => {
+      const run = await this.lockActive(tx, cap, runId);
+      const now = new Date();
+      const leaseExpiresAt = new Date(now.getTime() + this.config.RUN_LEASE_SECONDS * 1000);
+      const updated = await this.setStatus(tx, run, run.status === 'CLAIMED' ? 'RUNNING' : run.status, {
+        leaseExpiresAt,
+        heartbeatCount: run.heartbeatCount + 1,
+        lastStep: body.step,
+        ...(run.status === 'CLAIMED' ? { startedAt: now } : {}),
+      });
+      const renew = cap.exp * 1000 - now.getTime() < TOKEN_RENEW_BEFORE_MS;
+      return {
+        directive: updated.directive,
+        lease: { expiresAt: leaseExpiresAt.toISOString(), heartbeatIntervalSec: this.config.RUN_HEARTBEAT_INTERVAL_SECONDS },
+        ...(renew ? { capabilityToken: (await this.issueToken(updated)).token } : {}),
+      };
+    });
+  }
+
+  async ingestEvents(cap: VerifiedCapability, runId: string, batch: RunEventBatch): Promise<{ accepted: number }> {
+    return this.db.transaction(async (tx) => {
+      const run = await this.lockActive(tx, cap, runId);
+      if (run.status === 'CLAIMED') await this.setStatus(tx, run, 'RUNNING', { startedAt: new Date() });
+      const inserted = await tx
+        .insert(runEvents)
+        .values(
+          batch.events.map(({ eventId, at, step, type, ...rest }) => ({
+            runId,
+            id: eventId,
+            step,
+            type,
+            payload: rest,
+            occurredAt: new Date(at),
+          })),
+        )
+        .onConflictDoNothing()
+        .returning({ id: runEvents.id });
+      return { accepted: inserted.length };
+    });
+  }
+
+  async complete(cap: VerifiedCapability, runId: string, result: AgentRunResult): Promise<AgentRunRow> {
+    return this.db.transaction(async (tx) => {
+      const run = await this.lock(tx, runId);
+      this.assertCapabilityFor(cap, run);
+      const target = statusFromResult(result.status);
+      if (!isActive(run.status)) {
+        if (run.status === target) return run; // idempotent retry of the same completion
+        throw problems.conflict('RUN_NOT_ACTIVE', `Run is ${run.status}`);
+      }
+      if (!canTransition(run.status, target)) throw problems.conflict('INVALID_TRANSITION', `${run.status} → ${target}`);
+      const now = new Date();
+      const u = result.usage;
+      const updated = await this.setStatus(tx, run, target, {
+        output: result.output ?? null,
+        error: (result.error as Record<string, unknown> | undefined) ?? null,
+        handoffs: result.handoffs,
+        escalations: result.escalations,
+        inputTokens: u.inputTokens,
+        outputTokens: u.outputTokens,
+        cachedTokens: u.cachedInputTokens,
+        costUsd: u.costUsd.toFixed(4),
+        llmCalls: u.llmCalls,
+        toolCalls: u.toolCalls,
+        durationMs: u.durationMs,
+        leaseExpiresAt: null,
+        ...(target === 'PAUSED' ? { resumeFromCheckpoint: true } : { finishedAt: now }),
+      });
+      await this.audit.append(tx, {
+        actor: { type: 'agent', agent: `${run.agentKey}@${run.agentVersion}`, runId },
+        action: target === 'PAUSED' ? 'run.paused' : 'run.completed',
+        subject: { type: 'agent_run', id: runId },
+        data: { status: target, costUsd: u.costUsd, durationMs: u.durationMs, error: result.error?.code },
+      });
+      return updated;
+    });
+  }
+
+  async fail(cap: VerifiedCapability, runId: string, report: RunFailureReport): Promise<AgentRunRow> {
+    return this.db.transaction(async (tx) => {
+      const run = await this.lockActive(tx, cap, runId);
+      const failures = run.infraFailures + 1;
+      const retryable = report.error.class === 'TRANSIENT_INFRA' && failures < this.config.RUN_MAX_INFRA_FAILURES;
+      const actor: Actor = { type: 'service', service: 'agent_runtime' };
+      if (retryable) {
+        const updated = await this.setStatus(tx, run, 'QUEUED', { infraFailures: failures, workerId: null, leaseExpiresAt: null, resumeFromCheckpoint: true });
+        await this.enqueueRun(tx, runId, `${runId}:infra-retry:${failures}`, new Date(Date.now() + infraRetryDelayMs(failures)));
+        await this.audit.append(tx, { actor, action: 'run.requeued', subject: { type: 'agent_run', id: runId }, data: { failures, error: report.error } });
+        return updated;
+      }
+      const updated = await this.setStatus(tx, run, 'FAILED', { infraFailures: failures, error: { ...report.error }, leaseExpiresAt: null, finishedAt: new Date() });
+      await tx.insert(deadLetters).values({ id: newId(), queue: 'agent-runs', jobId: runId, payload: { runId }, error: `${report.error.code}: ${report.error.message}`, attempts: failures });
+      await this.audit.append(tx, { actor, action: 'run.failed', subject: { type: 'agent_run', id: runId }, data: { failures, error: report.error } });
+      return updated;
+    });
+  }
+
+  // ───────────────────────── Shared helpers ─────────────────────────
+
+  async enqueueRun(tx: Tx, runId: string, idempotencyKey: string, availableAt?: Date): Promise<void> {
+    await this.outbox.enqueue(tx, {
+      type: 'run.dispatch',
+      destination: 'queue:agent-runs',
+      payload: { schemaVersion: '1', runId, idempotencyKey },
+      availableAt,
+    });
+  }
+
+  async lock(tx: Tx, runId: string): Promise<AgentRunRow> {
+    const [run] = await tx.select().from(agentRuns).where(eq(agentRuns.id, runId)).for('update');
+    if (!run) throw problems.notFound('Run');
+    return run;
+  }
+
+  async setStatus(tx: Tx, run: AgentRunRow, to: RunStatus, extra: Partial<typeof agentRuns.$inferInsert> = {}): Promise<AgentRunRow> {
+    if (to !== run.status && !canTransition(run.status, to)) throw problems.conflict('INVALID_TRANSITION', `${run.status} → ${to}`);
+    const [updated] = await tx
+      .update(agentRuns)
+      .set({ ...extra, status: to, updatedAt: new Date(), version: sql`${agentRuns.version} + 1` })
+      .where(and(eq(agentRuns.id, run.id), eq(agentRuns.version, run.version)))
+      .returning();
+    if (!updated) throw problems.conflict('VERSION_CONFLICT', 'Run was modified concurrently');
+    return updated;
+  }
+
+  private async lockActive(tx: Tx, cap: VerifiedCapability, runId: string): Promise<AgentRunRow> {
+    const run = await this.lock(tx, runId);
+    this.assertCapabilityFor(cap, run);
+    if (!isActive(run.status)) throw problems.conflict('RUN_NOT_ACTIVE', `Run is ${run.status}`);
+    if (run.leaseExpiresAt && run.leaseExpiresAt.getTime() < Date.now()) {
+      throw new ProblemException(409, 'LEASE_LOST', 'Lease expired', 'The run lease expired; stop work on this attempt');
+    }
+    return run;
+  }
+
+  private assertCapabilityFor(cap: VerifiedCapability, run: AgentRunRow): void {
+    // A token is valid only for the exact run (attempt) it was issued for.
+    if (cap.runId !== run.id) throw problems.forbidden('Capability token was issued for a different run');
+  }
+
+  private issueToken(run: AgentRunRow) {
+    return this.tokens.issue({
+      sub: `run:${run.id}`,
+      agt: `${run.agentKey}@${run.agentVersion}`,
+      tools: run.allowedTools,
+      ...(run.projectId ? { prj: run.projectId } : {}),
+      ...(run.taskId ? { tsk: run.taskId } : {}),
+      net: 'none',
+    });
+  }
+
+  private async findByIdempotencyKey(key: string): Promise<AgentRunRow | undefined> {
+    const [run] = await this.db.select().from(agentRuns).where(eq(agentRuns.idempotencyKey, key)).limit(1);
+    return run;
+  }
+
+  private idempotentReplay(run: AgentRunRow, requestHash: string) {
+    if (run.requestHash !== requestHash) {
+      throw problems.conflict('IDEMPOTENCY_KEY_REUSED', 'Idempotency-Key was already used with a different request body');
+    }
+    return { run, created: false };
+  }
+}
+
+export { TERMINAL_STATUSES };

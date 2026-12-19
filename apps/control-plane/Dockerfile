@@ -1,0 +1,25 @@
+# syntax=docker/dockerfile:1.7
+# Build context: repository root.
+FROM node:24-bookworm-slim AS build
+RUN npm install -g pnpm@10.34.10
+WORKDIR /repo
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY packages/contracts/package.json packages/contracts/
+COPY apps/control-plane/package.json apps/control-plane/
+RUN pnpm install --frozen-lockfile --filter "@aether/control-plane..."
+COPY packages/contracts packages/contracts
+COPY apps/control-plane apps/control-plane
+RUN pnpm --filter @aether/contracts build \
+ && pnpm --filter @aether/control-plane build \
+ && pnpm --filter @aether/control-plane deploy --prod --legacy /out \
+ && rm -rf /out/src /out/test /out/vitest.config.ts
+
+FROM node:24-bookworm-slim
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=build --chown=root:root /out ./
+USER node
+EXPOSE 3000
+HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=5 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:3000/api/v1/health').then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))"]
+CMD ["node", "--enable-source-maps", "dist/main.js"]

@@ -1,0 +1,53 @@
+import { Global, Inject, Injectable, Module, type OnApplicationShutdown } from '@nestjs/common';
+import { Queue } from 'bullmq';
+import { Redis } from 'ioredis';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
+
+/** Queue names (blueprint 03 §4). */
+export const QUEUES = {
+  agentRuns: 'agent-runs',
+} as const;
+
+export const AGENT_RUNS_QUEUE = Symbol('AGENT_RUNS_QUEUE');
+export const QUEUE_REDIS = Symbol('QUEUE_REDIS');
+
+/**
+ * BullMQ 6 under native ESM cannot construct its own client from connection options: it must be handed a client.
+ * `maxRetriesPerRequest: null` is required by BullMQ for blocking commands.
+ */
+export function createRedis(config: AppConfig): Redis {
+  return new Redis({
+    host: config.REDIS_HOST,
+    port: config.REDIS_PORT,
+    password: config.redisPassword,
+    maxRetriesPerRequest: null,
+    lazyConnect: false,
+  });
+}
+
+@Injectable()
+class QueueCloser implements OnApplicationShutdown {
+  constructor(
+    @Inject(AGENT_RUNS_QUEUE) private readonly agentRuns: Queue,
+    @Inject(QUEUE_REDIS) private readonly redis: Redis,
+  ) {}
+  async onApplicationShutdown(): Promise<void> {
+    await this.agentRuns.close();
+    this.redis.disconnect(); // BullMQ does not close a client it was given
+  }
+}
+
+@Global()
+@Module({
+  providers: [
+    { provide: QUEUE_REDIS, inject: [APP_CONFIG], useFactory: createRedis },
+    {
+      provide: AGENT_RUNS_QUEUE,
+      inject: [QUEUE_REDIS],
+      useFactory: (redis: Redis) => new Queue(QUEUES.agentRuns, { connection: redis }),
+    },
+    QueueCloser,
+  ],
+  exports: [AGENT_RUNS_QUEUE],
+})
+export class QueueModule {}

@@ -1,0 +1,50 @@
+import type { RunStatus } from '../database/schema.js';
+
+/**
+ * Agent-run lifecycle (distinct from the task state machine of blueprint 12).
+ *
+ *   QUEUED ─claim→ CLAIMED ─first heartbeat/event→ RUNNING ─complete→ SUCCEEDED | FAILED | NEEDS_HUMAN | BLOCKED | CANCELLED | PAUSED
+ *   CLAIMED/RUNNING ─infra failure (retryable)→ QUEUED      CLAIMED/RUNNING ─lease expired→ LOST (reaper; new attempt row)
+ *   QUEUED ─cancel→ CANCELLED     PAUSED ─resume→ QUEUED     PAUSED ─cancel→ CANCELLED
+ */
+const TRANSITIONS: Record<RunStatus, readonly RunStatus[]> = {
+  QUEUED: ['CLAIMED', 'CANCELLED'],
+  CLAIMED: ['RUNNING', 'QUEUED', 'LOST', 'FAILED', 'SUCCEEDED', 'NEEDS_HUMAN', 'BLOCKED', 'CANCELLED', 'PAUSED'],
+  RUNNING: ['QUEUED', 'LOST', 'FAILED', 'SUCCEEDED', 'NEEDS_HUMAN', 'BLOCKED', 'CANCELLED', 'PAUSED'],
+  PAUSED: ['QUEUED', 'CANCELLED'],
+  SUCCEEDED: [],
+  FAILED: [],
+  NEEDS_HUMAN: [],
+  BLOCKED: [],
+  CANCELLED: [],
+  LOST: [],
+};
+
+export const ACTIVE_STATUSES: readonly RunStatus[] = ['CLAIMED', 'RUNNING'];
+export const TERMINAL_STATUSES: readonly RunStatus[] = ['SUCCEEDED', 'FAILED', 'NEEDS_HUMAN', 'BLOCKED', 'CANCELLED', 'LOST'];
+
+export function canTransition(from: RunStatus, to: RunStatus): boolean {
+  return TRANSITIONS[from].includes(to);
+}
+
+export function isActive(status: RunStatus): boolean {
+  return ACTIVE_STATUSES.includes(status);
+}
+
+/** Maps the runtime's reported result status to the authoritative run status. */
+export function statusFromResult(result: 'succeeded' | 'failed' | 'needs_human' | 'blocked' | 'cancelled' | 'paused'): RunStatus {
+  const map = {
+    succeeded: 'SUCCEEDED',
+    failed: 'FAILED',
+    needs_human: 'NEEDS_HUMAN',
+    blocked: 'BLOCKED',
+    cancelled: 'CANCELLED',
+    paused: 'PAUSED',
+  } as const satisfies Record<string, RunStatus>;
+  return map[result];
+}
+
+/** Exponential re-queue delay after an infrastructure failure: 5 s, 10 s, 20 s … capped at 5 min. */
+export function infraRetryDelayMs(failures: number): number {
+  return Math.min(5_000 * 2 ** Math.max(0, failures - 1), 300_000);
+}

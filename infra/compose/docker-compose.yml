@@ -1,0 +1,161 @@
+# Aether Engineering — core stack (Milestone 1). Usage: `make up` (see Makefile) or
+#   docker compose -f infra/compose/docker-compose.yml up -d --build
+# Secrets: generate with `pnpm secrets:init` (writes infra/compose/secrets/*, git-ignored).
+name: aether
+
+x-otel-env: &otel-env
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: aether_owner
+      POSTGRES_DB: aether
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_owner_password
+    secrets: [db_owner_password]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [core]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aether_owner -d aether"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4-alpine
+    # AOF persistence: queued jobs survive a restart. Password from the secret file.
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$(cat /run/secrets/redis_password)\""]
+    secrets: [redis_password]
+    volumes: [redisdata:/data]
+    networks: [core]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/secrets/redis_password)\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  # One-shot: applies migrations as the DB owner and sets the least-privilege app role's password.
+  migrate:
+    image: aether/control-plane:dev # built by the control-plane service
+    pull_policy: never
+    command: ["node", "--enable-source-maps", "dist/cli.js", "migrate"]
+    environment:
+      DB_HOST: postgres
+      DB_OWNER_USER: aether_owner
+      DB_OWNER_PASSWORD_FILE: /run/secrets/db_owner_password
+      DB_PASSWORD_FILE: /run/secrets/db_app_password
+    secrets: [db_owner_password, db_app_password]
+    networks: [core]
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: "no"
+
+  control-plane:
+    image: aether/control-plane:dev
+    build: { context: ../.., dockerfile: apps/control-plane/Dockerfile }
+    environment:
+      <<: *otel-env
+      OTEL_SERVICE_NAME: aether-control-plane
+      LOG_LEVEL: info
+      DB_HOST: postgres
+      DB_USER: aether_app
+      DB_PASSWORD_FILE: /run/secrets/db_app_password
+      REDIS_HOST: redis
+      REDIS_PASSWORD_FILE: /run/secrets/redis_password
+      KEK_FILE: /run/secrets/kek
+      TOKEN_SIGNING_KEY_FILE: /run/secrets/token_signing_key
+      RUNTIME_SERVICE_TOKEN_FILE: /run/secrets/runtime_service_token
+      EXECUTOR_SERVICE_TOKEN_FILE: /run/secrets/executor_service_token
+      RUN_HEARTBEAT_INTERVAL_SECONDS: ${RUN_HEARTBEAT_INTERVAL_SECONDS:-5}
+      RUN_LEASE_SECONDS: ${RUN_LEASE_SECONDS:-20}
+      REAPER_INTERVAL_MS: ${REAPER_INTERVAL_MS:-5000}
+    secrets: [db_app_password, redis_password, kek, token_signing_key, runtime_service_token, executor_service_token]
+    ports: ["127.0.0.1:${AETHER_HTTP_PORT:-3000}:3000"]
+    networks: [edge, core]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+
+  agent-runtime:
+    image: aether/agent-runtime:dev
+    build:
+      context: ../..
+      dockerfile: services/Dockerfile
+      args: { PACKAGE: aether-agent-runtime, ENTRYPOINT: aether-runtime }
+    environment:
+      <<: *otel-env
+      CONTROL_PLANE_URL: http://control-plane:3000
+      REDIS_HOST: redis
+      REDIS_PASSWORD_FILE: /run/secrets/redis_password
+      RUNTIME_SERVICE_TOKEN_FILE: /run/secrets/runtime_service_token
+      RUNTIME_CONCURRENCY: "4"
+    secrets: [redis_password, runtime_service_token]
+    networks: [core]
+    depends_on:
+      control-plane: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,time; p='/tmp/aether-runtime-healthy'; sys.exit(0 if os.path.exists(p) and time.time()-os.path.getmtime(p) < 60 else 1)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  executor:
+    image: aether/executor:dev
+    build:
+      context: ../..
+      dockerfile: services/Dockerfile
+      args: { PACKAGE: aether-executor, ENTRYPOINT: aether-executor }
+    environment:
+      <<: *otel-env
+      CONTROL_PLANE_URL: http://control-plane:3000
+      EXECUTOR_SERVICE_TOKEN_FILE: /run/secrets/executor_service_token
+    secrets: [executor_service_token]
+    networks: [core]
+    depends_on:
+      control-plane: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/v1/health').status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    restart: unless-stopped
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes: ["../otel-collector/config.yaml:/etc/otelcol/config.yaml:ro"]
+    networks: [core]
+    depends_on: [jaeger]
+    restart: unless-stopped
+
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports: ["127.0.0.1:${AETHER_JAEGER_PORT:-16686}:16686"]
+    networks: [core]
+    restart: unless-stopped
+
+networks:
+  edge: {}
+  core:
+    internal: false # M1: runtime needs outbound HTTPS to LLM providers from M2; sandboxes get isolated networks in M3
+
+volumes:
+  pgdata: {}
+  redisdata: {}
+
+secrets:
+  db_owner_password: { file: ./secrets/db_owner_password }
+  db_app_password: { file: ./secrets/db_app_password }
+  redis_password: { file: ./secrets/redis_password }
+  kek: { file: ./secrets/kek }
+  token_signing_key: { file: ./secrets/token_signing_key }
+  runtime_service_token: { file: ./secrets/runtime_service_token }
+  executor_service_token: { file: ./secrets/executor_service_token }

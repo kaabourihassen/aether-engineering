@@ -1,0 +1,91 @@
+import { readFileSync } from 'node:fs';
+import { z } from 'zod';
+import { registerSecret } from '../common/redaction.js';
+
+/**
+ * Reads a secret from `${name}_FILE` (preferred: Docker secrets) or `${name}` (dev/test only).
+ * Every secret read is registered with the log redactor so its value can never be logged.
+ */
+export function readSecret(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const file = env[`${name}_FILE`];
+  let value: string | undefined;
+  if (file) {
+    value = readFileSync(file, 'utf8').trim();
+  } else if (env[name]) {
+    value = env[name];
+  }
+  if (value) registerSecret(value);
+  return value;
+}
+
+
+const bool = z
+  .enum(['true', 'false', '1', '0'])
+  .transform((v) => v === 'true' || v === '1');
+
+const EnvSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().default(3000),
+  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
+  DB_HOST: z.string().default('localhost'),
+  DB_PORT: z.coerce.number().int().default(5432),
+  DB_NAME: z.string().default('aether'),
+  DB_USER: z.string().default('aether_app'),
+  DB_POOL_MAX: z.coerce.number().int().default(20),
+  REDIS_HOST: z.string().default('localhost'),
+  REDIS_PORT: z.coerce.number().int().default(6379),
+  SESSION_COOKIE_SECURE: bool.default(false),
+  SESSION_IDLE_HOURS: z.coerce.number().default(12),
+  SESSION_ABSOLUTE_DAYS: z.coerce.number().default(7),
+  RUN_LEASE_SECONDS: z.coerce.number().int().min(5).default(60),
+  RUN_HEARTBEAT_INTERVAL_SECONDS: z.coerce.number().int().min(1).default(20),
+  RUN_MAX_ATTEMPTS: z.coerce.number().int().min(1).default(3),
+  RUN_MAX_INFRA_FAILURES: z.coerce.number().int().min(1).default(3),
+  CAPABILITY_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(900).default(900),
+  REAPER_INTERVAL_MS: z.coerce.number().int().min(100).default(30_000),
+  OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(50).default(500),
+  BACKGROUND_JOBS: bool.default(true),
+  OTEL_EXPORTER_OTLP_ENDPOINT: z.string().url().optional(),
+});
+
+export type AppConfig = z.infer<typeof EnvSchema> & {
+  dbPassword: string;
+  redisPassword: string | undefined;
+  /** 32-byte key-encryption key for secrets stored in the DB (TOTP seeds). */
+  kek: Buffer;
+  /** PKCS#8 PEM Ed25519 private key used to sign run capability tokens. */
+  tokenSigningKeyPem: string;
+  serviceTokens: { agentRuntime: string; executor: string };
+};
+
+export const APP_CONFIG = Symbol('APP_CONFIG');
+
+function required(env: NodeJS.ProcessEnv, name: string): string {
+  const v = readSecret(env, name);
+  if (!v) throw new Error(`Missing required secret ${name} (set ${name}_FILE)`);
+  return v;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
+  const parsed = EnvSchema.safeParse(env);
+  if (!parsed.success) {
+    throw new Error(`Invalid configuration:\n${parsed.error.issues.map((i) => `  ${i.path.join('.')}: ${i.message}`).join('\n')}`);
+  }
+  const kek = Buffer.from(required(env, 'KEK'), 'base64');
+  if (kek.length !== 32) throw new Error('KEK must be 32 bytes, base64-encoded');
+  const serviceTokens = {
+    agentRuntime: required(env, 'RUNTIME_SERVICE_TOKEN'),
+    executor: required(env, 'EXECUTOR_SERVICE_TOKEN'),
+  };
+  for (const t of Object.values(serviceTokens)) {
+    if (t.length < 32) throw new Error('Service tokens must be at least 32 characters');
+  }
+  return {
+    ...parsed.data,
+    dbPassword: required(env, 'DB_PASSWORD'),
+    redisPassword: readSecret(env, 'REDIS_PASSWORD'),
+    kek,
+    tokenSigningKeyPem: required(env, 'TOKEN_SIGNING_KEY'),
+    serviceTokens,
+  };
+}

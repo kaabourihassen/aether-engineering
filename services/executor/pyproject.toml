@@ -1,0 +1,31 @@
+[project]
+name = "aether-executor"
+version = "0.1.0"
+description = "Aether executor: trusted workspace and sandbox manager (no LLM). M1: health and worker registration only."
+requires-python = ">=3.12"
+dependencies = [
+  "aether-contracts",
+  "fastapi>=0.115",
+  "uvicorn>=0.34",
+  "httpx>=0.28",
+  "pydantic>=2.14,<3",
+  "pydantic-settings>=2.7",
+  "opentelemetry-api>=1.46",
+  "opentelemetry-sdk>=1.46",
+  "opentelemetry-exporter-otlp-proto-http>=1.46",
+  "opentelemetry-instrumentation-fastapi",
+  "opentelemetry-instrumentation-httpx",
+]
+
+[project.scripts]
+aether-executor = "aether_executor.main:run"
+
+[tool.uv.sources]
+aether-contracts = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/aether_executor"]

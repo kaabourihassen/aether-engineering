@@ -1,0 +1,49 @@
+"""Runtime configuration. Secrets are read from ``*_FILE`` paths (Docker secrets) and registered for log redaction."""
+
+from __future__ import annotations
+
+import os
+import socket
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from aether_runtime.redaction import register_secret
+
+
+def read_secret(name: str) -> str | None:
+    path = os.environ.get(f"{name}_FILE")
+    value = Path(path).read_text(encoding="utf-8").strip() if path else os.environ.get(name)
+    if value:
+        register_secret(value)
+    return value or None
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="", extra="ignore")
+
+    control_plane_url: str = Field(default="http://localhost:3000", alias="CONTROL_PLANE_URL")
+    redis_host: str = Field(default="localhost", alias="REDIS_HOST")
+    redis_port: int = Field(default=6379, alias="REDIS_PORT")
+    worker_id: str = Field(default_factory=lambda: f"runtime-{socket.gethostname()}-{os.getpid()}", alias="WORKER_ID")
+    concurrency: int = Field(default=4, ge=1, le=64, alias="RUNTIME_CONCURRENCY")
+    worker_heartbeat_seconds: float = Field(default=15.0, alias="WORKER_HEARTBEAT_SECONDS")
+    event_flush_seconds: float = Field(default=1.0, alias="EVENT_FLUSH_SECONDS")
+    log_level: str = Field(default="INFO", alias="LOG_LEVEL")
+    otel_endpoint: str | None = Field(default=None, alias="OTEL_EXPORTER_OTLP_ENDPOINT")
+    health_file: str = Field(default="/tmp/aether-runtime-healthy", alias="HEALTH_FILE")  # noqa: S108
+
+    # Secrets (not from plain env in production; see read_secret).
+    redis_password: str | None = None
+    service_token: str = ""
+
+    @classmethod
+    def load(cls) -> Settings:
+        s = cls()
+        s.redis_password = read_secret("REDIS_PASSWORD")
+        token = read_secret("RUNTIME_SERVICE_TOKEN")
+        if not token:
+            raise RuntimeError("RUNTIME_SERVICE_TOKEN_FILE is required")
+        s.service_token = token
+        return s

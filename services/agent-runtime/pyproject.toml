@@ -1,0 +1,29 @@
+[project]
+name = "aether-agent-runtime"
+version = "0.1.0"
+description = "Aether agent execution plane: claims runs, executes agents, reports results to the control plane"
+requires-python = ">=3.12"
+dependencies = [
+  "aether-contracts",
+  "bullmq>=3.7",
+  "httpx>=0.28",
+  "pydantic>=2.14,<3",
+  "pydantic-settings>=2.7",
+  "opentelemetry-api>=1.46",
+  "opentelemetry-sdk>=1.46",
+  "opentelemetry-exporter-otlp-proto-http>=1.46",
+  "opentelemetry-instrumentation-httpx",
+]
+
+[project.scripts]
+aether-runtime = "aether_runtime.main:run"
+
+[tool.uv.sources]
+aether-contracts = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/aether_runtime"]

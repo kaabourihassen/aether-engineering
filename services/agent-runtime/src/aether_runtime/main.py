@@ -1,0 +1,97 @@
+"""Runtime entry point: consumes the `agent-runs` BullMQ queue and registers this worker with the control plane."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import signal
+from pathlib import Path
+from typing import Any
+
+from aether_contracts import WorkerHeartbeat
+from bullmq import Job, Worker
+
+from aether_runtime import __version__
+from aether_runtime.clients.control_plane import ControlPlaneClient
+from aether_runtime.redaction import setup_logging
+from aether_runtime.settings import Settings
+from aether_runtime.telemetry import setup_tracing, shutdown_tracing
+from aether_runtime.worker.run_executor import RunExecutor
+
+log = logging.getLogger("aether_runtime")
+QUEUE = "agent-runs"
+
+
+async def _worker_heartbeats(client: ControlPlaneClient, settings: Settings, executor: RunExecutor) -> None:
+    while True:
+        try:
+            await client.worker_heartbeat(
+                WorkerHeartbeat.model_validate(
+                    {
+                        "workerId": settings.worker_id,
+                        "kind": "agent_runtime",
+                        "version": __version__,
+                        "capacity": settings.concurrency,
+                        "inFlight": executor.in_flight,
+                    }
+                )
+            )
+            await asyncio.to_thread(Path(settings.health_file).touch)
+        except Exception as exc:
+            log.warning("worker heartbeat failed: %s", exc)
+        await asyncio.sleep(settings.worker_heartbeat_seconds)
+
+
+async def main() -> None:
+    settings = Settings.load()
+    setup_logging(settings.log_level)
+    setup_tracing("aether-agent-runtime", settings.otel_endpoint)
+    client = ControlPlaneClient(settings.control_plane_url, settings.service_token)
+    executor = RunExecutor(client, settings.worker_id, settings.event_flush_seconds)
+
+    async def processor(job: Job, _token: str) -> str:
+        return await executor.process(job.data)
+
+    connection: dict[str, Any] = {
+        "host": settings.redis_host,
+        "port": settings.redis_port,
+        "password": settings.redis_password,
+    }
+    worker = Worker(
+        QUEUE,
+        processor,
+        {
+            "connection": connection,
+            "concurrency": settings.concurrency,
+            "autorun": False,
+            "name": settings.worker_id,
+            # Runs are leased by the control plane; BullMQ's lock only guards job delivery.
+            "lockDuration": 60_000,
+        },
+    )
+
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        with contextlib.suppress(NotImplementedError):  # not available on Windows event loops
+            loop.add_signal_handler(sig, stop.set)
+
+    heartbeat_task = asyncio.create_task(_worker_heartbeats(client, settings, executor))
+    run_task = asyncio.create_task(worker.run())
+    log.info("agent runtime %s started as %s (concurrency %d)", __version__, settings.worker_id, settings.concurrency)
+    await stop.wait()
+    log.info("shutting down: finishing in-flight runs")
+    await worker.close()
+    heartbeat_task.cancel()
+    run_task.cancel()
+    await client.aclose()
+    shutdown_tracing()
+
+
+def run() -> None:
+    asyncio.run(main())
+
+
+if __name__ == "__main__":
+    run()

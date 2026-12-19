@@ -1,0 +1,122 @@
+# 15 — Implementation Milestones & Acceptance Criteria
+
+## Approach
+
+The milestones follow the seven roadmap phases, with two adjustments the PO is asked to approve:
+
+1. **Walking skeleton in M1.** M1 ends with a *fake* agent travelling the full plumbing path: queue → claim → heartbeat → event stream → completion → state transition → audit. Each later phase replaces a stub with the real component, so integration risk is retired early instead of at the end.
+2. **Dashboard grows incrementally.** Each milestone ships the minimal UI needed to operate and verify it. For example, the approval centre is needed in M5, not M6. M6 then delivers the complete, polished management interface.
+
+Complexity scale: **S** ≈ < 1 week, **M** ≈ 1–2 weeks, **L** ≈ 2–4 weeks of focused engineering.
+
+---
+
+## M0 — Blueprint approval *(this document)*
+**Exit:** PO approval recorded. Blocking unresolved decisions (U-03, U-07, U-08, U-12, U-19) decided.
+
+## M1 — Foundation · **L**
+**Scope:** monorepo (pnpm/turbo + uv), contracts package with codegen, NestJS app skeleton (Config, Database, Queue, Outbox, Telemetry, Auth, Audit, Health), Python runtime skeleton (worker, lease, control-plane client), executor skeleton (health only), Postgres + pgvector + Redis in Compose, migrations, OTel end-to-end, PO login + TOTP, CI pipeline (lint → integration).
+
+**Acceptance criteria:**
+- [ ] `make up` starts the stack on the PO's machine. All services report healthy on `/health` within 2 minutes of cold start.
+- [ ] PO can log in with password + TOTP. A session without a CSRF token cannot mutate state (test).
+- [ ] Every migration applies on an empty DB, and `audit.events` rejects UPDATE/DELETE/TRUNCATE (test).
+- [ ] The audit hash chain verifies after 10,000 concurrent inserts (test).
+- [ ] **Walking skeleton:** creating a dummy run via the API enqueues a job through the outbox. The Python worker claims it, sends ≥ 3 heartbeats and 5 events, and completes. The run is `SUCCEEDED`, events are visible via `GET /runs/{id}/events`, and **one trace** spans control-plane → Redis → runtime → control-plane in Jaeger.
+- [ ] Killing the worker mid-run makes the reaper mark the attempt `LOST` and a new attempt complete it (test).
+- [ ] Contract codegen drift check fails CI when a schema changes without regeneration.
+- [ ] No secret appears in logs: the redaction test injects known secret values and greps all output.
+
+## M2 — Organization · **L**
+**Scope:** agent registry and versioned definitions + prompts loaded from `agents/`; the 10 agent specs and prompts; tasks (hierarchy, criteria, dependencies, DAG check); the full task state machine with guards (evidence guards stubbed where their sources arrive later); scheduler + assignment; LLM `ModelClient` (real provider per U-01) + structured output; memory (documents, chunking, embeddings per U-02, scoped hybrid search); PM and TL agents working on real LLMs; minimal UI (projects, requirements, task board, run live view, plan/architecture approvals).
+
+**Acceptance criteria:**
+- [ ] All 10 agents are registered with a definition, prompt (sha recorded) and output schema. Disabling an agent prevents its activation (test).
+- [ ] State-machine property tests pass the invariants (§3 of doc 12) over ≥ 10,000 random transition sequences.
+- [ ] Every transition creates a `task_transitions` row and an `audit.events` row in the same transaction. A forced failure mid-transaction leaves neither (test).
+- [ ] Submitting a sample requirements document (fixture) produces a schema-valid `ProjectPlan` where every requirement is traced to ≥ 1 story and the dependency graph is acyclic. It appears as a pending approval.
+- [ ] After plan approval, the TL produces an `ArchitectureProposal` + `TaskBreakdown`. Tasks are created with criteria and `required_role`. ADR drafts require approval before dependent tasks become READY.
+- [ ] Memory isolation: a run for project A gets zero results from project B, even with a crafted request (test).
+- [ ] Each run records model, prompt version, tokens, cost estimate and duration, and these are visible in the UI and Langfuse.
+- [ ] Per-run limits (steps, cost, wall clock) stop a looping fake agent with `LIMIT_EXCEEDED` (test).
+
+## M3 — Execution Engine · **L**
+**Scope:** executor complete: mirrors, worktrees, sandbox images (node, python, polyglot), container spec validation, exec with command policy, network phases + egress proxy, host-side git (status/diff/commit), evidence capture + signing, quotas, GC, reconciliation; developer agents (BE/FE/AI/DevOps) working against **local** branches (no push yet).
+
+**Acceptance criteria:**
+- [ ] Two tasks on the same repo run in parallel in separate worktrees and containers, with no file or cache cross-contamination (test).
+- [ ] Sandbox container inspection shows: uid 10001, read-only rootfs, `CapDrop=ALL`, `no-new-privileges`, memory/CPU/pids limits, `NetworkMode=none` outside the install phase.
+- [ ] The hostile-agent sandbox scenarios (doc 14 §2) all pass.
+- [ ] `git` inside the sandbox fails, while host-side git commits record trailers (`Aether-Task/Run/Agent`).
+- [ ] A commit containing a planted secret is blocked.
+- [ ] A test run produces a signed `TestRunRecord`. Tampering with any field invalidates the signature (test). Dirty-worktree runs are flagged.
+- [ ] On a fixture NestJS repo, the Backend Developer agent implements a small task end-to-end locally with a passing suite (eval dataset item).
+- [ ] Executor restart and Docker daemon restart recover without orphan containers. Worktrees with unpushed commits are preserved.
+
+## M4 — GitHub · **M**
+**Scope:** GitHub App registration guide, installation sync, repository discovery and enablement (branch protection check), token broker, push via executor, PR creation/update with rendered template, diff retrieval, review comment posting, webhooks (HMAC, dedup, async) + reconciliation poller, head-SHA staleness handling.
+
+**Acceptance criteria:**
+- [ ] A repo cannot be enabled without default-branch protection unless an override approval exists.
+- [ ] A developer agent pushes `feature/AE-n-…` and opens a PR whose body contains all 9 required sections. The tests table matches DB evidence.
+- [ ] Pushes to the default branch, a protected branch or another task's branch are rejected. A change under `.github/workflows` is rejected by GitHub and surfaced as a policy finding.
+- [ ] No installation token is present in logs, the DB, run events or the runtime environment (automated scan of all stores after the e2e test).
+- [ ] With webhooks disabled, a PR merge on GitHub is reflected in Aether within 2 minutes (reconciler).
+- [ ] Duplicate webhook deliveries are processed once, and invalid signatures are rejected with 401.
+- [ ] A push to an approved PR marks reviews/QA/approvals stale and returns the task to `IN_REVIEW`.
+
+## M5 — Quality Control · **L**
+**Scope:** Code Reviewer, QA Engineer and Security Engineer agents; scanners (gitleaks, semgrep, osv-scanner) in the executor; automated review cycles with cycle limits and escalation; evidence guards made real; approval centre with SHA-bound merge approvals; agent eval suites for reviewer/QA/security.
+
+**Acceptance criteria:**
+- [ ] End-to-end on a fixture repo: requirement → plan → tasks → PR → review → QA → merge approval request, with no human action besides approvals.
+- [ ] Reviewer eval: ≥ 95% recall on seeded CRITICAL defects, 0 approvals of PRs containing seeded CRITICAL defects, across the eval set.
+- [ ] A review cycle with CHANGES_REQUESTED returns to the same developer with the findings, and the re-review targets the new SHA. A 4th cycle escalates to BLOCKED.
+- [ ] A QA failure produces a bug report whose reproduction steps, re-run by a script, reproduce the failure.
+- [ ] Security-sensitive changes (fixture: auth middleware edit, new dependency) trigger the security agent, and a seeded HIGH vuln blocks `REVIEW_APPROVED`.
+- [ ] The merge approval requires TOTP and is invalid if the PR head changed after approval (test).
+- [ ] No path to `MERGED` without a human approval (property test + e2e attempt).
+
+## M6 — Dashboard · **M**
+**Scope:** complete management UI per brief §12: org overview, projects, repositories, agents (definitions, prompts, versions, eval results), task board (drag disabled for guarded transitions), task detail timeline, live run view (SSE), agent communication history (handoffs, escalations), PR view with evidence chain, review findings, QA reports, approval centre, execution logs, cost monitoring, settings, DLQ management.
+
+**Acceptance criteria:**
+- [ ] Every screen in brief §12 exists and is backed by real API data (no mocks in production build).
+- [ ] The live run view shows LLM calls, tool calls and narration within 2s of occurrence, and resumes after a network drop without gaps (`Last-Event-ID`).
+- [ ] The PO can pause/resume/cancel a run and a project, and running agents honour the directive within one heartbeat interval.
+- [ ] No secret or token values are present in any API response (automated scan of the OpenAPI response fixtures + e2e capture).
+- [ ] Rendering hostile Markdown (script tags, `javascript:` links) from agent output executes nothing (test). The CSP is enforced.
+- [ ] Axe reports no serious/critical accessibility violations on core screens.
+- [ ] Cost dashboard numbers reconcile with the sum of `llm_calls` (± rounding) for a test period.
+
+## M7 — Production Readiness · **M**
+**Scope:** security assessment (threat model review, internal pentest of gateway/executor/dashboard), full integration and failure-recovery suites, isolation tests, observability validation, backup and restore (pg_dump/WAL + `aether-data` volume), retention jobs, runbooks (secret rotation, restore, incident), release procedure for the platform itself, partitioning of `run_events`, performance baseline.
+
+**Acceptance criteria:**
+- [ ] Threat-model controls (doc 13 §2) are each linked to a passing test or a documented accepted risk signed off by the PO.
+- [ ] Restore drill: from backup to a fresh machine, the platform is operational with tasks, audit chain (verified) and workspaces metadata intact within a documented RTO (target ≤ 1h) and RPO (target ≤ 15 min).
+- [ ] The resilience suite (doc 14 §4) passes on 3 consecutive nightly runs.
+- [ ] Dashboards exist for agent success rate, task completion rate, review rejection rate, QA failure rate, average execution time, token usage, cost per project and blocked tasks, and they match DB queries.
+- [ ] Secret rotation runbooks have been executed once each in a drill.
+- [ ] The platform's own release v1.0.0 is cut with release notes, SBOM and vulnerability scan with no unresolved HIGH/CRITICAL.
+
+---
+
+## Dependency view
+
+```mermaid
+flowchart LR
+    M0 --> M1 --> M2 --> M3 --> M4 --> M5 --> M7
+    M2 --> M6
+    M5 --> M6 --> M7
+```
+
+## Biggest risks to the plan
+
+| Risk | Mitigation |
+|---|---|
+| Agent quality on real repos is lower than hoped (developer pass rate) | Eval harness from M2; small tasks; reviewer/QA gates catch failures. Quality improves through prompt/model iteration without platform changes |
+| Windows host performance / Docker Desktop quirks | U-03 decision early; WSL2 filesystem for workspaces |
+| Python BullMQ client maturity | Spike in M1. Fallback: Python claims via a control-plane lease-polling endpoint (`SELECT … FOR UPDATE SKIP LOCKED`), with no contract change since jobs carry only `runId` |
+| LLM cost overrun | Budgets, prompt caching, model tiering, per-run limits, cost dashboard from M2 |
+| Langfuse self-host resource footprint | U-04: defer or use OTel-only traces initially |

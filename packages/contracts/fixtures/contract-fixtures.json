@@ -1,0 +1,54 @@
+{
+  "_comment": "Shared fixtures: both the TypeScript (Ajv) and Python (Pydantic) sides must agree on every case.",
+  "valid": [
+    {
+      "contract": "AgentRunJob",
+      "payload": { "schemaVersion": "1", "runId": "0193f2c1-7b2a-7cc0-8f00-000000000001", "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "idempotencyKey": "run:0193f2c1-7b2a-7cc0-8f00-000000000001" }
+    },
+    {
+      "contract": "ClaimResponse",
+      "payload": {
+        "run": {
+          "runId": "0193f2c1-7b2a-7cc0-8f00-000000000001", "attempt": 1, "resumeFromCheckpoint": false,
+          "agent": { "key": "echo", "version": "0.1.0", "promptSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "outputSchema": "outputs/EchoOutput@1", "modelPolicy": { "primary": "none" } },
+          "purpose": "walking-skeleton", "input": { "durationSeconds": 5 },
+          "limits": { "maxSteps": 10, "maxCostUsd": 0, "wallClockSec": 300, "maxOutputTokens": 1 },
+          "allowedTools": []
+        },
+        "capabilityToken": "eyJhbGciOiJFZERTQSJ9.e30.sig",
+        "lease": { "expiresAt": "2026-12-19T12:00:00.000Z", "heartbeatIntervalSec": 20 }
+      }
+    },
+    {
+      "contract": "RunEventBatch",
+      "payload": {
+        "events": [
+          { "eventId": "0193f2c1-7b2a-7cc0-8f00-000000000010", "at": "2026-12-19T12:00:00.000Z", "step": 0, "type": "node", "node": "gather_context", "phase": "enter" },
+          { "eventId": "0193f2c1-7b2a-7cc0-8f00-000000000011", "at": "2026-12-19T12:00:01.000Z", "step": 1, "type": "message", "role": "assistant", "text": "Working on it" },
+          { "eventId": "0193f2c1-7b2a-7cc0-8f00-000000000012", "at": "2026-12-19T12:00:02.000Z", "step": 1, "type": "warning", "code": "SLOW", "message": "slow tool" }
+        ]
+      }
+    },
+    {
+      "contract": "AgentRunResult",
+      "payload": {
+        "schemaVersion": "1", "status": "succeeded", "output": { "echo": "hello" }, "outputSchema": "outputs/EchoOutput@1",
+        "handoffs": [], "escalations": [],
+        "usage": { "inputTokens": 0, "outputTokens": 0, "cachedInputTokens": 0, "costUsd": 0, "llmCalls": 0, "toolCalls": 0, "durationMs": 5012 }
+      }
+    },
+    {
+      "contract": "WorkerHeartbeat",
+      "payload": { "workerId": "runtime-1", "kind": "agent_runtime", "version": "0.1.0", "capacity": 4, "inFlight": 1 }
+    }
+  ],
+  "invalid": [
+    { "contract": "AgentRunJob", "reason": "extra field (secrets must never ride in jobs)", "payload": { "schemaVersion": "1", "runId": "0193f2c1-7b2a-7cc0-8f00-000000000001", "idempotencyKey": "k", "prompt": "do it" } },
+    { "contract": "AgentRunJob", "reason": "wrong schema version", "payload": { "schemaVersion": "2", "runId": "0193f2c1-7b2a-7cc0-8f00-000000000001", "idempotencyKey": "k" } },
+    { "contract": "RunEventBatch", "reason": "unknown event type", "payload": { "events": [ { "eventId": "0193f2c1-7b2a-7cc0-8f00-000000000010", "at": "2026-12-19T12:00:00.000Z", "step": 0, "type": "teleport" } ] } },
+    { "contract": "RunEventBatch", "reason": "empty batch", "payload": { "events": [] } },
+    { "contract": "AgentRunResult", "reason": "unknown status", "payload": { "schemaVersion": "1", "status": "merged", "handoffs": [], "escalations": [], "usage": { "inputTokens": 0, "outputTokens": 0, "cachedInputTokens": 0, "costUsd": 0, "llmCalls": 0, "toolCalls": 0, "durationMs": 0 } } },
+    { "contract": "AgentRunResult", "reason": "negative usage", "payload": { "schemaVersion": "1", "status": "succeeded", "handoffs": [], "escalations": [], "usage": { "inputTokens": -1, "outputTokens": 0, "cachedInputTokens": 0, "costUsd": 0, "llmCalls": 0, "toolCalls": 0, "durationMs": 0 } } },
+    { "contract": "HeartbeatRequest", "reason": "missing usage", "payload": { "step": 1, "status": "running" } }
+  ]
+}

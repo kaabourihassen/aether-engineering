@@ -1,0 +1,27 @@
+{
+  "name": "aether-engineering",
+  "private": true,
+  "description": "Aether Engineering — local-first autonomous multi-agent software engineering organization",
+  "packageManager": "pnpm@10.34.10",
+  "engines": {
+    "node": ">=22.11"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "lint": "eslint . --max-warnings 0",
+    "test": "turbo run test",
+    "test:integration": "turbo run test:integration --concurrency=1",
+    "codegen": "pnpm --filter @aether/contracts codegen",
+    "codegen:check": "pnpm --filter @aether/contracts codegen:check",
+    "secrets:init": "node scripts/init-secrets.mjs",
+    "smoke": "node scripts/e2e-smoke.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "turbo": "^2.11.17",
+    "typescript-eslint": "^8.76.0"
+  }
+}

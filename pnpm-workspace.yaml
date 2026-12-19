@@ -1,0 +1,10 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+
+onlyBuiltDependencies:
+  - "@swc/core"
+  - "esbuild"
+  - "@node-rs/argon2"
+  - "protobufjs"
+  - "msgpackr-extract"

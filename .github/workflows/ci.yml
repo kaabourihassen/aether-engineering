@@ -1,0 +1,66 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: pnpm }
+      - uses: astral-sh/setup-uv@v6
+        with: { version: "0.11.16" }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      # Contract drift: regenerated TS + Pydantic must match what is committed (uses uvx for the Python generator).
+      - run: pnpm codegen:check
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: { version: "0.11.16" }
+      - run: uv sync --all-packages --frozen
+      - run: uv run ruff check services packages/contracts/python
+      - run: uv run ruff format --check services packages/contracts/python/tests
+      - run: uv run mypy services/agent-runtime/src services/executor/src
+      - run: uv run pytest -q packages/contracts/python services
+
+  integration:
+    needs: [node, python]
+    runs-on: ubuntu-latest # Docker available for Testcontainers
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: pnpm }
+      - uses: astral-sh/setup-uv@v6
+        with: { version: "0.11.16" }
+      - run: pnpm install --frozen-lockfile
+      - run: uv sync --all-packages --frozen
+      - run: pnpm --filter @aether/contracts build
+      - run: pnpm --filter @aether/control-plane test:integration
+
+  images:
+    needs: [node, python]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node scripts/init-secrets.mjs
+      - run: docker compose -f infra/compose/docker-compose.yml build

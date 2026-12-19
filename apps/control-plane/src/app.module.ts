@@ -1,0 +1,37 @@
+import { type DynamicModule, Module } from '@nestjs/common';
+import { APP_FILTER } from '@nestjs/core';
+import { LoggerModule } from 'nestjs-pino';
+import { AuditModule } from './audit/audit.module.js';
+import { AuthModule } from './auth/auth.module.js';
+import { ProblemFilter } from './common/problem.js';
+import type { AppConfig } from './config/config.js';
+import { ConfigModule } from './config/config.module.js';
+import { DatabaseModule } from './database/database.module.js';
+import { HealthModule } from './health/health.module.js';
+import { OutboxModule } from './outbox/outbox.module.js';
+import { QueueModule } from './queue/queue.module.js';
+import { RunsModule } from './runs/runs.module.js';
+import { loggerParams } from './telemetry/logger.js';
+
+@Module({})
+export class AppModule {
+  static forRoot(opts: { config?: AppConfig; logDestination?: NodeJS.WritableStream } = {}): DynamicModule {
+    const configModule = ConfigModule.forRoot(opts.config);
+    const level = opts.config?.LOG_LEVEL ?? process.env.LOG_LEVEL ?? 'info';
+    return {
+      module: AppModule,
+      imports: [
+        configModule,
+        LoggerModule.forRoot(loggerParams(level, opts.logDestination)),
+        DatabaseModule,
+        QueueModule,
+        OutboxModule,
+        AuditModule,
+        AuthModule,
+        HealthModule,
+        RunsModule,
+      ],
+      providers: [{ provide: APP_FILTER, useClass: ProblemFilter }],
+    };
+  }
+}
