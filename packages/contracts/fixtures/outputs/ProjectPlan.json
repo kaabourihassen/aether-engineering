@@ -1,0 +1,48 @@
+{
+  "summary": "Todo app",
+  "epics": [
+    {
+      "ref": "E1",
+      "title": "Tasks",
+      "description": "CRUD",
+      "priority": "P0",
+      "stories": [
+        {
+          "ref": "S1",
+          "title": "Create task",
+          "userStory": "As a user...",
+          "priority": "P0",
+          "acceptanceCriteria": [
+            {
+              "ref": "AC1",
+              "text": "A task can be created"
+            }
+          ],
+          "dependsOn": []
+        }
+      ]
+    }
+  ],
+  "milestones": [
+    {
+      "name": "MVP",
+      "storyRefs": [
+        "S1"
+      ],
+      "goal": "usable"
+    }
+  ],
+  "traceability": [
+    {
+      "requirementRef": "R1",
+      "storyRefs": [
+        "S1"
+      ]
+    }
+  ],
+  "openQuestions": [],
+  "proposedScopeChanges": [],
+  "risks": [
+    "none"
+  ]
+}

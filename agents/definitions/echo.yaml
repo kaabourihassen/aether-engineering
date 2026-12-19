@@ -1,0 +1,15 @@
+# Internal deterministic test agent (no LLM, no tools). Exercises the run plumbing end to end.
+key: echo
+version: 0.1.0
+display_name: Echo (test agent)
+role_class: system
+identity:
+  git_author_name: "Aether Echo"
+  github_marker: "aether:echo"
+prompt: prompts/echo.md
+model_policy: { primary: none }
+limits: { max_steps: 100, max_cost_usd: 0, wall_clock_s: 600, max_output_tokens: 1 }
+output_schema: outputs/EchoOutput@1
+tools: []
+activation: []
+concurrency: { max_per_project: 4 }

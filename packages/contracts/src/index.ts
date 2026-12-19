@@ -22,6 +22,7 @@ export interface ContractTypes {
   RunFailureReport: T.RunFailureReport;
   WorkerHeartbeat: T.WorkerHeartbeat;
   Usage: T.Usage;
+  AgentDefinition: T.AgentDefinition;
 }
 
 export class ContractViolationError extends Error {

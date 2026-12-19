@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "aether://contracts/agents",
+  "title": "Agent definition (doc 05 \u00a71)",
+  "$defs": {
+    "AgentDefinition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "version",
+        "display_name",
+        "role_class",
+        "identity",
+        "prompt",
+        "model_policy",
+        "limits",
+        "output_schema",
+        "tools",
+        "activation",
+        "concurrency"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,63}$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$"
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role_class": {
+          "enum": [
+            "management",
+            "developer",
+            "reviewer",
+            "qa",
+            "security",
+            "release",
+            "system"
+          ]
+        },
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "git_author_name",
+            "github_marker"
+          ],
+          "properties": {
+            "git_author_name": {
+              "type": "string"
+            },
+            "github_marker": {
+              "type": "string"
+            }
+          }
+        },
+        "prompt": {
+          "type": "string",
+          "pattern": "^prompts/[a-z0-9-]+\\.md$"
+        },
+        "model_policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "primary"
+          ],
+          "properties": {
+            "primary": {
+              "enum": [
+                "reasoning-high",
+                "coding",
+                "fast",
+                "none"
+              ]
+            },
+            "fallback": {
+              "enum": [
+                "reasoning-high",
+                "coding",
+                "fast",
+                "none"
+              ]
+            }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_steps",
+            "max_cost_usd",
+            "wall_clock_s",
+            "max_output_tokens"
+          ],
+          "properties": {
+            "max_steps": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_cost_usd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "wall_clock_s": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_output_tokens": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "input_schema": {
+          "type": "string"
+        },
+        "output_schema": {
+          "type": "string",
+          "pattern": "^outputs/[A-Za-z]+@1$"
+        },
+        "purposes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^outputs/[A-Za-z]+@1$"
+          }
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "activation": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "on"
+            ],
+            "properties": {
+              "on": {
+                "type": "string"
+              },
+              "when": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "concurrency": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_per_project"
+          ],
+          "properties": {
+            "max_per_project": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+key: frontend-developer
+version: 1.0.0
+display_name: Frontend Developer
+role_class: developer
+identity:
+  git_author_name: "Aether Frontend Developer"
+  github_marker: "aether:frontend-developer"
+prompt: prompts/frontend-developer.md
+model_policy: { primary: coding, fallback: reasoning-high }
+limits: { max_steps: 80, max_cost_usd: 8, wall_clock_s: 5400, max_output_tokens: 200000 }
+input_schema: inputs/ImplementationTask@1
+output_schema: outputs/ImplementationReport@1
+tools: [memory.search, task.get, ws.read, ws.write, ws.exec, ws.git_status, ws.git_diff, ws.git_commit, qa.run_suite, git.push, github.pr.create, github.pr.update, handoff.create, escalate.raise]
+activation:
+  - on: task.ready
+    when: { task.required_role: frontend }
+concurrency: { max_per_project: 2 }

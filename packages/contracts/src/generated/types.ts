@@ -21,6 +21,46 @@ export type RunEvent =
 export interface AetherContracts {}
 /**
  * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "AgentDefinition".
+ */
+export interface AgentDefinition {
+  key: string;
+  version: string;
+  display_name: string;
+  role_class: 'management' | 'developer' | 'reviewer' | 'qa' | 'security' | 'release' | 'system';
+  identity: {
+    git_author_name: string;
+    github_marker: string;
+  };
+  prompt: string;
+  model_policy: {
+    primary: 'reasoning-high' | 'coding' | 'fast' | 'none';
+    fallback?: 'reasoning-high' | 'coding' | 'fast' | 'none';
+  };
+  limits: {
+    max_steps: number;
+    max_cost_usd: number;
+    wall_clock_s: number;
+    max_output_tokens: number;
+  };
+  input_schema?: string;
+  output_schema: string;
+  purposes?: {
+    [k: string]: string | undefined;
+  };
+  tools: string[];
+  activation: {
+    on: string;
+    when?: {
+      [k: string]: string | undefined;
+    };
+  }[];
+  concurrency: {
+    max_per_project: number;
+  };
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
  * via the `definition` "AgentRef".
  */
 export interface AgentRef {
@@ -56,6 +96,359 @@ export interface Problem {
     [k: string]: unknown | undefined;
   }[];
   [k: string]: unknown | undefined;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "ProjectPlan".
+ */
+export interface ProjectPlan {
+  summary: string;
+  epics: {
+    ref: string;
+    title: string;
+    description: string;
+    priority: 'P0' | 'P1' | 'P2' | 'P3';
+    stories: {
+      ref: string;
+      title: string;
+      userStory: string;
+      priority: 'P0' | 'P1' | 'P2' | 'P3';
+      acceptanceCriteria: {
+        ref: string;
+        text: string;
+      }[];
+      dependsOn: string[];
+    }[];
+  }[];
+  milestones: {
+    name: string;
+    storyRefs: string[];
+    goal: string;
+  }[];
+  traceability: {
+    requirementRef: string;
+    storyRefs: string[];
+  }[];
+  openQuestions: string[];
+  proposedScopeChanges: string[];
+  risks: string[];
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "ArchitectureProposal".
+ */
+export interface ArchitectureProposal {
+  overview: string;
+  components: {
+    name: string;
+    responsibility: string;
+    interfaces: string[];
+  }[];
+  apiContracts: {
+    name: string;
+    method?: string;
+    path?: string;
+    /**
+     * request shape (JSON Schema or example, as text)
+     */
+    request: string;
+    /**
+     * response shape, as text
+     */
+    response: string;
+    errors: string[];
+  }[];
+  dataModels: {
+    name: string;
+    fields: {
+      name: string;
+      type: string;
+      description: string;
+    }[];
+    migrationsNeeded: boolean;
+  }[];
+  adrDrafts: {
+    title: string;
+    context: string;
+    decision: string;
+    alternatives: string[];
+    consequences: string[];
+  }[];
+  risks: string[];
+  openQuestions: string[];
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "TaskBreakdown".
+ */
+export interface TaskBreakdown {
+  /**
+   * UUID
+   */
+  storyId: string;
+  tasks: {
+    ref: string;
+    title: string;
+    type: 'feature' | 'bugfix' | 'infrastructure';
+    requiredRole: 'backend' | 'frontend' | 'ai' | 'devops';
+    objective: string;
+    acceptanceCriteria: string[];
+    likelyPaths: string[];
+    contractRefs: string[];
+    testExpectations: string[];
+    dependsOn: string[];
+    estimatedSize: 'S' | 'M' | 'L';
+  }[];
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "ImplementationReport".
+ */
+export interface ImplementationReport {
+  /**
+   * UUID
+   */
+  taskId: string;
+  branch: string;
+  /**
+   * git commit SHA (40 hex)
+   */
+  headSha: string;
+  objective: string;
+  summary: string;
+  filesChanged: {
+    path: string;
+    changeType: 'added' | 'modified' | 'deleted';
+    purpose: string;
+  }[];
+  technicalDecisions: {
+    decision: string;
+    rationale: string;
+  }[];
+  testsExecuted: {
+    /**
+     * UUID
+     */
+    testRunId: string;
+    suite: string;
+  }[];
+  acceptanceCriteria: {
+    /**
+     * UUID
+     */
+    criterionId: string;
+    status: 'met' | 'partial' | 'not_met';
+    evidence: string;
+  }[];
+  addressedFindings: {
+    /**
+     * UUID
+     */
+    findingId: string;
+    resolution: 'fixed' | 'disputed';
+    note: string;
+  }[];
+  knownLimitations: string[];
+  newDependencies: {
+    name: string;
+    version: string;
+    licence: string;
+    reason: string;
+  }[];
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "Finding".
+ */
+export interface Finding {
+  /**
+   * UUID
+   */
+  id?: string;
+  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW' | 'NIT';
+  category:
+    | 'correctness'
+    | 'architecture'
+    | 'security'
+    | 'maintainability'
+    | 'performance'
+    | 'error_handling'
+    | 'tests'
+    | 'dependencies';
+  file?: string;
+  line?: number;
+  title: string;
+  rationale: string;
+  suggestion: string;
+  blocking: boolean;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "ReviewReport".
+ */
+export interface ReviewReport {
+  /**
+   * UUID
+   */
+  pullRequestId: string;
+  /**
+   * git commit SHA (40 hex)
+   */
+  headSha: string;
+  outcome: 'APPROVED' | 'APPROVED_WITH_COMMENTS' | 'CHANGES_REQUESTED' | 'REJECTED';
+  summary: string;
+  criteriaAssessment: {
+    /**
+     * UUID
+     */
+    criterionId: string;
+    status: 'met' | 'partial' | 'not_met';
+    evidence: string;
+  }[];
+  findings: Finding[];
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "BugReport".
+ */
+export interface BugReport {
+  title: string;
+  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+  /**
+   * git commit SHA (40 hex)
+   */
+  headSha: string;
+  sandboxImage: string;
+  stepsToReproduce: string[];
+  expected: string;
+  actual: string;
+  /**
+   * UUID
+   */
+  logExcerptArtifactId?: string;
+  suspectedArea?: string;
+  /**
+   * UUID
+   */
+  testRunId: string;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "QAReport".
+ */
+export interface QAReport {
+  /**
+   * UUID
+   */
+  pullRequestId: string;
+  /**
+   * git commit SHA (40 hex)
+   */
+  headSha: string;
+  verdict: 'PASSED' | 'FAILED';
+  scenarios: {
+    /**
+     * UUID
+     */
+    criterionId: string;
+    name: string;
+    steps: string[];
+    expected: string;
+    actual: string;
+    status: 'pass' | 'fail' | 'blocked';
+    /**
+     * UUID
+     */
+    testRunId: string;
+  }[];
+  regressions: string[];
+  flaky: string[];
+  bugReports: BugReport[];
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "SecurityReport".
+ */
+export interface SecurityReport {
+  /**
+   * UUID
+   */
+  pullRequestId?: string;
+  /**
+   * git commit SHA (40 hex)
+   */
+  headSha: string;
+  verdict: 'PASS' | 'PASS_WITH_FINDINGS' | 'BLOCK';
+  scannerRuns: {
+    scanner: string;
+    version: string;
+    /**
+     * UUID
+     */
+    artifactId: string;
+    exitCode: number;
+  }[];
+  findings: {
+    cwe?: string;
+    severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+    file?: string;
+    line?: number;
+    title: string;
+    exploitScenario: string;
+    remediation: string;
+    source: 'scanner' | 'manual';
+    falsePositive?: {
+      reason: string;
+    };
+  }[];
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "ReleaseReadinessReport".
+ */
+export interface ReleaseReadinessReport {
+  version: string;
+  verdict: 'READY' | 'NOT_READY';
+  included: {
+    /**
+     * UUID
+     */
+    taskId: string;
+    prNumber: number;
+    /**
+     * git commit SHA (40 hex)
+     */
+    mergedSha: string;
+    evidence: {
+      type: string;
+      id: string;
+    }[];
+  }[];
+  excluded: {
+    /**
+     * UUID
+     */
+    taskId: string;
+    reason: string;
+  }[];
+  releaseNotes: string;
+  deploymentPlan: {
+    steps: string[];
+    migrations: string[];
+    verification: string[];
+    rollback: string[];
+  };
+  blockingReasons: string[];
+}
+/**
+ * Echo test agent output
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "EchoOutput".
+ */
+export interface EchoOutput {
+  echo: string;
+  steps: number;
 }
 /**
  * BullMQ job payload on queue agent-runs. Identifiers only: no prompts, no secrets.

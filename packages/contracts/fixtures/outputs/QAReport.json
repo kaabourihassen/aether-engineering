@@ -1,0 +1,34 @@
+{
+  "pullRequestId": "7f0c1a52-3b5e-4c1d-9a8e-2f4b6c8d0e11",
+  "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "verdict": "FAILED",
+  "scenarios": [
+    {
+      "criterionId": "7f0c1a52-3b5e-4c1d-9a8e-2f4b6c8d0e11",
+      "name": "create",
+      "steps": [
+        "POST"
+      ],
+      "expected": "201",
+      "actual": "500",
+      "status": "fail",
+      "testRunId": "7f0c1a52-3b5e-4c1d-9a8e-2f4b6c8d0e11"
+    }
+  ],
+  "regressions": [],
+  "flaky": [],
+  "bugReports": [
+    {
+      "title": "500 on create",
+      "severity": "HIGH",
+      "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sandboxImage": "node:24",
+      "stepsToReproduce": [
+        "POST /tasks"
+      ],
+      "expected": "201",
+      "actual": "500",
+      "testRunId": "7f0c1a52-3b5e-4c1d-9a8e-2f4b6c8d0e11"
+    }
+  ]
+}

@@ -7,6 +7,176 @@ export const contractsBundle = {
   "title": "AetherContracts",
   "type": "object",
   "$defs": {
+    "AgentDefinition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "version",
+        "display_name",
+        "role_class",
+        "identity",
+        "prompt",
+        "model_policy",
+        "limits",
+        "output_schema",
+        "tools",
+        "activation",
+        "concurrency"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,63}$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$"
+        },
+        "display_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role_class": {
+          "enum": [
+            "management",
+            "developer",
+            "reviewer",
+            "qa",
+            "security",
+            "release",
+            "system"
+          ]
+        },
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "git_author_name",
+            "github_marker"
+          ],
+          "properties": {
+            "git_author_name": {
+              "type": "string"
+            },
+            "github_marker": {
+              "type": "string"
+            }
+          }
+        },
+        "prompt": {
+          "type": "string",
+          "pattern": "^prompts/[a-z0-9-]+\\.md$"
+        },
+        "model_policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "primary"
+          ],
+          "properties": {
+            "primary": {
+              "enum": [
+                "reasoning-high",
+                "coding",
+                "fast",
+                "none"
+              ]
+            },
+            "fallback": {
+              "enum": [
+                "reasoning-high",
+                "coding",
+                "fast",
+                "none"
+              ]
+            }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_steps",
+            "max_cost_usd",
+            "wall_clock_s",
+            "max_output_tokens"
+          ],
+          "properties": {
+            "max_steps": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_cost_usd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "wall_clock_s": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_output_tokens": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "input_schema": {
+          "type": "string"
+        },
+        "output_schema": {
+          "type": "string",
+          "pattern": "^outputs/[A-Za-z]+@1$"
+        },
+        "purposes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^outputs/[A-Za-z]+@1$"
+          }
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "activation": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "on"
+            ],
+            "properties": {
+              "on": {
+                "type": "string"
+              },
+              "when": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "concurrency": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_per_project"
+          ],
+          "properties": {
+            "max_per_project": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
     "Uuid": {
       "type": "string",
       "format": "uuid"
@@ -108,6 +278,1186 @@ export const contractsBundle = {
             "type": "object",
             "additionalProperties": true
           }
+        }
+      }
+    },
+    "ProjectPlan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "summary",
+        "epics",
+        "milestones",
+        "traceability",
+        "openQuestions",
+        "proposedScopeChanges",
+        "risks"
+      ],
+      "properties": {
+        "summary": {
+          "type": "string"
+        },
+        "epics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ref",
+              "title",
+              "description",
+              "priority",
+              "stories"
+            ],
+            "properties": {
+              "ref": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "priority": {
+                "enum": [
+                  "P0",
+                  "P1",
+                  "P2",
+                  "P3"
+                ]
+              },
+              "stories": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "ref",
+                    "title",
+                    "userStory",
+                    "priority",
+                    "acceptanceCriteria",
+                    "dependsOn"
+                  ],
+                  "properties": {
+                    "ref": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "userStory": {
+                      "type": "string"
+                    },
+                    "priority": {
+                      "enum": [
+                        "P0",
+                        "P1",
+                        "P2",
+                        "P3"
+                      ]
+                    },
+                    "acceptanceCriteria": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "ref",
+                          "text"
+                        ],
+                        "properties": {
+                          "ref": {
+                            "type": "string"
+                          },
+                          "text": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "dependsOn": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "milestones": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "storyRefs",
+              "goal"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "storyRefs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "goal": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "traceability": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "requirementRef",
+              "storyRefs"
+            ],
+            "properties": {
+              "requirementRef": {
+                "type": "string"
+              },
+              "storyRefs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "openQuestions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "proposedScopeChanges": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "risks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ArchitectureProposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "overview",
+        "components",
+        "apiContracts",
+        "dataModels",
+        "adrDrafts",
+        "risks",
+        "openQuestions"
+      ],
+      "properties": {
+        "overview": {
+          "type": "string"
+        },
+        "components": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "responsibility",
+              "interfaces"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "responsibility": {
+                "type": "string"
+              },
+              "interfaces": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "apiContracts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "request",
+              "response",
+              "errors"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "method": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "request": {
+                "type": "string",
+                "description": "request shape (JSON Schema or example, as text)"
+              },
+              "response": {
+                "type": "string",
+                "description": "response shape, as text"
+              },
+              "errors": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "dataModels": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "fields",
+              "migrationsNeeded"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "fields": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "type",
+                    "description"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "migrationsNeeded": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "adrDrafts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "title",
+              "context",
+              "decision",
+              "alternatives",
+              "consequences"
+            ],
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "context": {
+                "type": "string"
+              },
+              "decision": {
+                "type": "string"
+              },
+              "alternatives": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "consequences": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "risks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "openQuestions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "TaskBreakdown": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "storyId",
+        "tasks"
+      ],
+      "properties": {
+        "storyId": {
+          "type": "string",
+          "description": "UUID"
+        },
+        "tasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ref",
+              "title",
+              "type",
+              "requiredRole",
+              "objective",
+              "acceptanceCriteria",
+              "likelyPaths",
+              "contractRefs",
+              "testExpectations",
+              "dependsOn",
+              "estimatedSize"
+            ],
+            "properties": {
+              "ref": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "feature",
+                  "bugfix",
+                  "infrastructure"
+                ]
+              },
+              "requiredRole": {
+                "enum": [
+                  "backend",
+                  "frontend",
+                  "ai",
+                  "devops"
+                ]
+              },
+              "objective": {
+                "type": "string"
+              },
+              "acceptanceCriteria": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "likelyPaths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "contractRefs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "testExpectations": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "dependsOn": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "estimatedSize": {
+                "enum": [
+                  "S",
+                  "M",
+                  "L"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "ImplementationReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "taskId",
+        "branch",
+        "headSha",
+        "objective",
+        "summary",
+        "filesChanged",
+        "technicalDecisions",
+        "testsExecuted",
+        "acceptanceCriteria",
+        "addressedFindings",
+        "knownLimitations",
+        "newDependencies"
+      ],
+      "properties": {
+        "taskId": {
+          "type": "string",
+          "description": "UUID"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "headSha": {
+          "type": "string",
+          "description": "git commit SHA (40 hex)"
+        },
+        "objective": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "filesChanged": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "changeType",
+              "purpose"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "changeType": {
+                "enum": [
+                  "added",
+                  "modified",
+                  "deleted"
+                ]
+              },
+              "purpose": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "technicalDecisions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "decision",
+              "rationale"
+            ],
+            "properties": {
+              "decision": {
+                "type": "string"
+              },
+              "rationale": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "testsExecuted": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "testRunId",
+              "suite"
+            ],
+            "properties": {
+              "testRunId": {
+                "type": "string",
+                "description": "UUID"
+              },
+              "suite": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "acceptanceCriteria": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "criterionId",
+              "status",
+              "evidence"
+            ],
+            "properties": {
+              "criterionId": {
+                "type": "string",
+                "description": "UUID"
+              },
+              "status": {
+                "enum": [
+                  "met",
+                  "partial",
+                  "not_met"
+                ]
+              },
+              "evidence": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "addressedFindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "findingId",
+              "resolution",
+              "note"
+            ],
+            "properties": {
+              "findingId": {
+                "type": "string",
+                "description": "UUID"
+              },
+              "resolution": {
+                "enum": [
+                  "fixed",
+                  "disputed"
+                ]
+              },
+              "note": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "knownLimitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "newDependencies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "version",
+              "licence",
+              "reason"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "licence": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "Finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "severity",
+        "category",
+        "title",
+        "rationale",
+        "suggestion",
+        "blocking"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "UUID"
+        },
+        "severity": {
+          "enum": [
+            "CRITICAL",
+            "HIGH",
+            "MEDIUM",
+            "LOW",
+            "NIT"
+          ]
+        },
+        "category": {
+          "enum": [
+            "correctness",
+            "architecture",
+            "security",
+            "maintainability",
+            "performance",
+            "error_handling",
+            "tests",
+            "dependencies"
+          ]
+        },
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "rationale": {
+          "type": "string"
+        },
+        "suggestion": {
+          "type": "string"
+        },
+        "blocking": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ReviewReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pullRequestId",
+        "headSha",
+        "outcome",
+        "summary",
+        "criteriaAssessment",
+        "findings"
+      ],
+      "properties": {
+        "pullRequestId": {
+          "type": "string",
+          "description": "UUID"
+        },
+        "headSha": {
+          "type": "string",
+          "description": "git commit SHA (40 hex)"
+        },
+        "outcome": {
+          "enum": [
+            "APPROVED",
+            "APPROVED_WITH_COMMENTS",
+            "CHANGES_REQUESTED",
+            "REJECTED"
+          ]
+        },
+        "summary": {
+          "type": "string"
+        },
+        "criteriaAssessment": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "criterionId",
+              "status",
+              "evidence"
+            ],
+            "properties": {
+              "criterionId": {
+                "type": "string",
+                "description": "UUID"
+              },
+              "status": {
+                "enum": [
+                  "met",
+                  "partial",
+                  "not_met"
+                ]
+              },
+              "evidence": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Finding"
+          }
+        }
+      }
+    },
+    "BugReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "severity",
+        "headSha",
+        "sandboxImage",
+        "stepsToReproduce",
+        "expected",
+        "actual",
+        "testRunId"
+      ],
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "CRITICAL",
+            "HIGH",
+            "MEDIUM",
+            "LOW"
+          ]
+        },
+        "headSha": {
+          "type": "string",
+          "description": "git commit SHA (40 hex)"
+        },
+        "sandboxImage": {
+          "type": "string"
+        },
+        "stepsToReproduce": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "expected": {
+          "type": "string"
+        },
+        "actual": {
+          "type": "string"
+        },
+        "logExcerptArtifactId": {
+          "type": "string",
+          "description": "UUID"
+        },
+        "suspectedArea": {
+          "type": "string"
+        },
+        "testRunId": {
+          "type": "string",
+          "description": "UUID"
+        }
+      }
+    },
+    "QAReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pullRequestId",
+        "headSha",
+        "verdict",
+        "scenarios",
+        "regressions",
+        "flaky",
+        "bugReports"
+      ],
+      "properties": {
+        "pullRequestId": {
+          "type": "string",
+          "description": "UUID"
+        },
+        "headSha": {
+          "type": "string",
+          "description": "git commit SHA (40 hex)"
+        },
+        "verdict": {
+          "enum": [
+            "PASSED",
+            "FAILED"
+          ]
+        },
+        "scenarios": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "criterionId",
+              "name",
+              "steps",
+              "expected",
+              "actual",
+              "status",
+              "testRunId"
+            ],
+            "properties": {
+              "criterionId": {
+                "type": "string",
+                "description": "UUID"
+              },
+              "name": {
+                "type": "string"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "expected": {
+                "type": "string"
+              },
+              "actual": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "pass",
+                  "fail",
+                  "blocked"
+                ]
+              },
+              "testRunId": {
+                "type": "string",
+                "description": "UUID"
+              }
+            }
+          }
+        },
+        "regressions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "flaky": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "bugReports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BugReport"
+          }
+        }
+      }
+    },
+    "SecurityReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "headSha",
+        "verdict",
+        "scannerRuns",
+        "findings"
+      ],
+      "properties": {
+        "pullRequestId": {
+          "type": "string",
+          "description": "UUID"
+        },
+        "headSha": {
+          "type": "string",
+          "description": "git commit SHA (40 hex)"
+        },
+        "verdict": {
+          "enum": [
+            "PASS",
+            "PASS_WITH_FINDINGS",
+            "BLOCK"
+          ]
+        },
+        "scannerRuns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "scanner",
+              "version",
+              "artifactId",
+              "exitCode"
+            ],
+            "properties": {
+              "scanner": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "artifactId": {
+                "type": "string",
+                "description": "UUID"
+              },
+              "exitCode": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "severity",
+              "title",
+              "exploitScenario",
+              "remediation",
+              "source"
+            ],
+            "properties": {
+              "cwe": {
+                "type": "string"
+              },
+              "severity": {
+                "enum": [
+                  "CRITICAL",
+                  "HIGH",
+                  "MEDIUM",
+                  "LOW"
+                ]
+              },
+              "file": {
+                "type": "string"
+              },
+              "line": {
+                "type": "integer"
+              },
+              "title": {
+                "type": "string"
+              },
+              "exploitScenario": {
+                "type": "string"
+              },
+              "remediation": {
+                "type": "string"
+              },
+              "source": {
+                "enum": [
+                  "scanner",
+                  "manual"
+                ]
+              },
+              "falsePositive": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "ReleaseReadinessReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "verdict",
+        "included",
+        "excluded",
+        "releaseNotes",
+        "deploymentPlan",
+        "blockingReasons"
+      ],
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "verdict": {
+          "enum": [
+            "READY",
+            "NOT_READY"
+          ]
+        },
+        "included": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "taskId",
+              "prNumber",
+              "mergedSha",
+              "evidence"
+            ],
+            "properties": {
+              "taskId": {
+                "type": "string",
+                "description": "UUID"
+              },
+              "prNumber": {
+                "type": "integer"
+              },
+              "mergedSha": {
+                "type": "string",
+                "description": "git commit SHA (40 hex)"
+              },
+              "evidence": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "type",
+                    "id"
+                  ],
+                  "properties": {
+                    "type": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "excluded": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "taskId",
+              "reason"
+            ],
+            "properties": {
+              "taskId": {
+                "type": "string",
+                "description": "UUID"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "releaseNotes": {
+          "type": "string"
+        },
+        "deploymentPlan": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "steps",
+            "migrations",
+            "verification",
+            "rollback"
+          ],
+          "properties": {
+            "steps": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "migrations": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "verification": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "rollback": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "blockingReasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "EchoOutput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "echo",
+        "steps"
+      ],
+      "description": "Echo test agent output",
+      "properties": {
+        "echo": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "integer"
         }
       }
     },

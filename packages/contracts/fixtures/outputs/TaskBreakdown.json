@@ -1,0 +1,26 @@
+{
+  "storyId": "7f0c1a52-3b5e-4c1d-9a8e-2f4b6c8d0e11",
+  "tasks": [
+    {
+      "ref": "T1",
+      "title": "POST /tasks",
+      "type": "feature",
+      "requiredRole": "backend",
+      "objective": "create",
+      "acceptanceCriteria": [
+        "201"
+      ],
+      "likelyPaths": [
+        "src/tasks"
+      ],
+      "contractRefs": [
+        "createTask"
+      ],
+      "testExpectations": [
+        "integration"
+      ],
+      "dependsOn": [],
+      "estimatedSize": "S"
+    }
+  ]
+}

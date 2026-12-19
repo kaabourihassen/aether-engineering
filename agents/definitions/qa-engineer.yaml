@@ -1,0 +1,15 @@
+key: qa-engineer
+version: 1.0.0
+display_name: QA Engineer
+role_class: qa
+identity:
+  git_author_name: "Aether QA Engineer"
+  github_marker: "aether:qa-engineer"
+prompt: prompts/qa-engineer.md
+model_policy: { primary: coding, fallback: reasoning-high }
+limits: { max_steps: 60, max_cost_usd: 5, wall_clock_s: 3600, max_output_tokens: 200000 }
+output_schema: outputs/QAReport@1
+tools: [memory.search, task.get, ws.read, ws.exec, qa.run_suite, qa.submit_report, bug.report, handoff.create, escalate.raise]
+activation:
+  - on: review.approved
+concurrency: { max_per_project: 2 }

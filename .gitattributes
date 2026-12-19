@@ -2,3 +2,4 @@
 * text=auto eol=lf
 *.png binary
 *.jpg binary
+agents/** text eol=lf

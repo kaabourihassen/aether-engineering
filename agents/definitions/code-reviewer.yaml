@@ -1,0 +1,16 @@
+key: code-reviewer
+version: 1.0.0
+display_name: Code Reviewer
+role_class: reviewer
+identity:
+  git_author_name: "Aether Code Reviewer"
+  github_marker: "aether:code-reviewer"
+prompt: prompts/code-reviewer.md
+model_policy: { primary: reasoning-high, fallback: coding }
+limits: { max_steps: 50, max_cost_usd: 5, wall_clock_s: 3600, max_output_tokens: 200000 }
+output_schema: outputs/ReviewReport@1
+tools: [memory.search, task.get, ws.read, github.pr.get_diff, github.pr.get_files, github.pr.get_checks, github.review.post, review.submit, handoff.create, escalate.raise]
+activation:
+  - on: pr.opened
+  - on: pr.synchronized
+concurrency: { max_per_project: 2 }

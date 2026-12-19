@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from typing_extensions import TypeAliasType
 
 
 class AetherContracts(BaseModel):
@@ -13,6 +14,80 @@ class AetherContracts(BaseModel):
         extra="forbid",
         populate_by_name=True,
     )
+
+
+class Identity(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    git_author_name: str
+    github_marker: str
+
+
+class ModelPolicy(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    primary: Literal["reasoning-high", "coding", "fast", "none"]
+    fallback: Literal["reasoning-high", "coding", "fast", "none"] | None = None
+
+
+class Limits(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    max_steps: Annotated[int, Field(ge=1)]
+    max_cost_usd: Annotated[float, Field(ge=0.0)]
+    wall_clock_s: Annotated[int, Field(ge=1)]
+    max_output_tokens: Annotated[int, Field(ge=1)]
+
+
+PurposesAdditionalProperty = TypeAliasType(
+    "PurposesAdditionalProperty", Annotated[str, Field(pattern="^outputs/[A-Za-z]+@1$")]
+)
+
+
+class ActivationItem(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    on: str
+    when: dict[str, str] | None = None
+
+
+class Concurrency(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    max_per_project: Annotated[int, Field(ge=1)]
+
+
+class AgentDefinition(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    key: Annotated[str, Field(pattern="^[a-z][a-z0-9-]{1,63}$")]
+    version: Annotated[str, Field(pattern="^\\d+\\.\\d+\\.\\d+$")]
+    display_name: Annotated[str, Field(min_length=1)]
+    role_class: Literal[
+        "management", "developer", "reviewer", "qa", "security", "release", "system"
+    ]
+    identity: Identity
+    prompt: Annotated[str, Field(pattern="^prompts/[a-z0-9-]+\\.md$")]
+    model_policy: ModelPolicy
+    limits: Limits
+    input_schema: str | None = None
+    output_schema: Annotated[str, Field(pattern="^outputs/[A-Za-z]+@1$")]
+    purposes: dict[str, PurposesAdditionalProperty] | None = None
+    tools: list[str]
+    activation: list[ActivationItem]
+    concurrency: Concurrency
 
 
 class AgentRef(BaseModel):
@@ -51,6 +126,484 @@ class Problem(BaseModel):
     errors: list[dict[str, Any]] | None = None
 
 
+class AcceptanceCriterion(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    ref: str
+    text: str
+
+
+class Story(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    ref: str
+    title: str
+    user_story: Annotated[str, Field(alias="userStory")]
+    priority: Literal["P0", "P1", "P2", "P3"]
+    acceptance_criteria: Annotated[
+        list[AcceptanceCriterion], Field(alias="acceptanceCriteria")
+    ]
+    depends_on: Annotated[list[str], Field(alias="dependsOn")]
+
+
+class Epic(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    ref: str
+    title: str
+    description: str
+    priority: Literal["P0", "P1", "P2", "P3"]
+    stories: list[Story]
+
+
+class Milestone(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    name: str
+    story_refs: Annotated[list[str], Field(alias="storyRefs")]
+    goal: str
+
+
+class TraceabilityItem(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    requirement_ref: Annotated[str, Field(alias="requirementRef")]
+    story_refs: Annotated[list[str], Field(alias="storyRefs")]
+
+
+class ProjectPlan(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    summary: str
+    epics: list[Epic]
+    milestones: list[Milestone]
+    traceability: list[TraceabilityItem]
+    open_questions: Annotated[list[str], Field(alias="openQuestions")]
+    proposed_scope_changes: Annotated[list[str], Field(alias="proposedScopeChanges")]
+    risks: list[str]
+
+
+class Component(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    name: str
+    responsibility: str
+    interfaces: list[str]
+
+
+class ApiContract(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    name: str
+    method: str | None = None
+    path: str | None = None
+    request: Annotated[
+        str, Field(description="request shape (JSON Schema or example, as text)")
+    ]
+    response: Annotated[str, Field(description="response shape, as text")]
+    errors: list[str]
+
+
+class FieldModel(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    name: str
+    type: str
+    description: str
+
+
+class DataModel(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    name: str
+    fields: list[FieldModel]
+    migrations_needed: Annotated[bool, Field(alias="migrationsNeeded")]
+
+
+class AdrDraft(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    title: str
+    context: str
+    decision: str
+    alternatives: list[str]
+    consequences: list[str]
+
+
+class ArchitectureProposal(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    overview: str
+    components: list[Component]
+    api_contracts: Annotated[list[ApiContract], Field(alias="apiContracts")]
+    data_models: Annotated[list[DataModel], Field(alias="dataModels")]
+    adr_drafts: Annotated[list[AdrDraft], Field(alias="adrDrafts")]
+    risks: list[str]
+    open_questions: Annotated[list[str], Field(alias="openQuestions")]
+
+
+class Task(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    ref: str
+    title: str
+    type: Literal["feature", "bugfix", "infrastructure"]
+    required_role: Annotated[
+        Literal["backend", "frontend", "ai", "devops"], Field(alias="requiredRole")
+    ]
+    objective: str
+    acceptance_criteria: Annotated[list[str], Field(alias="acceptanceCriteria")]
+    likely_paths: Annotated[list[str], Field(alias="likelyPaths")]
+    contract_refs: Annotated[list[str], Field(alias="contractRefs")]
+    test_expectations: Annotated[list[str], Field(alias="testExpectations")]
+    depends_on: Annotated[list[str], Field(alias="dependsOn")]
+    estimated_size: Annotated[Literal["S", "M", "L"], Field(alias="estimatedSize")]
+
+
+class TaskBreakdown(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    story_id: Annotated[str, Field(alias="storyId", description="UUID")]
+    tasks: list[Task]
+
+
+class FilesChangedItem(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    path: str
+    change_type: Annotated[
+        Literal["added", "modified", "deleted"], Field(alias="changeType")
+    ]
+    purpose: str
+
+
+class TechnicalDecision(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    decision: str
+    rationale: str
+
+
+class TestsExecutedItem(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    test_run_id: Annotated[str, Field(alias="testRunId", description="UUID")]
+    suite: str
+
+
+class AcceptanceCriterion1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    criterion_id: Annotated[str, Field(alias="criterionId", description="UUID")]
+    status: Literal["met", "partial", "not_met"]
+    evidence: str
+
+
+class AddressedFinding(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    finding_id: Annotated[str, Field(alias="findingId", description="UUID")]
+    resolution: Literal["fixed", "disputed"]
+    note: str
+
+
+class NewDependency(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    name: str
+    version: str
+    licence: str
+    reason: str
+
+
+class ImplementationReport(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    task_id: Annotated[str, Field(alias="taskId", description="UUID")]
+    branch: str
+    head_sha: Annotated[
+        str, Field(alias="headSha", description="git commit SHA (40 hex)")
+    ]
+    objective: str
+    summary: str
+    files_changed: Annotated[list[FilesChangedItem], Field(alias="filesChanged")]
+    technical_decisions: Annotated[
+        list[TechnicalDecision], Field(alias="technicalDecisions")
+    ]
+    tests_executed: Annotated[list[TestsExecutedItem], Field(alias="testsExecuted")]
+    acceptance_criteria: Annotated[
+        list[AcceptanceCriterion1], Field(alias="acceptanceCriteria")
+    ]
+    addressed_findings: Annotated[
+        list[AddressedFinding], Field(alias="addressedFindings")
+    ]
+    known_limitations: Annotated[list[str], Field(alias="knownLimitations")]
+    new_dependencies: Annotated[list[NewDependency], Field(alias="newDependencies")]
+
+
+class Finding(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    id: Annotated[str | None, Field(description="UUID")] = None
+    severity: Literal["CRITICAL", "HIGH", "MEDIUM", "LOW", "NIT"]
+    category: Literal[
+        "correctness",
+        "architecture",
+        "security",
+        "maintainability",
+        "performance",
+        "error_handling",
+        "tests",
+        "dependencies",
+    ]
+    file: str | None = None
+    line: int | None = None
+    title: str
+    rationale: str
+    suggestion: str
+    blocking: bool
+
+
+class CriteriaAssessmentItem(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    criterion_id: Annotated[str, Field(alias="criterionId", description="UUID")]
+    status: Literal["met", "partial", "not_met"]
+    evidence: str
+
+
+class ReviewReport(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    pull_request_id: Annotated[str, Field(alias="pullRequestId", description="UUID")]
+    head_sha: Annotated[
+        str, Field(alias="headSha", description="git commit SHA (40 hex)")
+    ]
+    outcome: Literal[
+        "APPROVED", "APPROVED_WITH_COMMENTS", "CHANGES_REQUESTED", "REJECTED"
+    ]
+    summary: str
+    criteria_assessment: Annotated[
+        list[CriteriaAssessmentItem], Field(alias="criteriaAssessment")
+    ]
+    findings: list[Finding]
+
+
+class BugReport(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    title: str
+    severity: Literal["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+    head_sha: Annotated[
+        str, Field(alias="headSha", description="git commit SHA (40 hex)")
+    ]
+    sandbox_image: Annotated[str, Field(alias="sandboxImage")]
+    steps_to_reproduce: Annotated[list[str], Field(alias="stepsToReproduce")]
+    expected: str
+    actual: str
+    log_excerpt_artifact_id: Annotated[
+        str | None, Field(alias="logExcerptArtifactId", description="UUID")
+    ] = None
+    suspected_area: Annotated[str | None, Field(alias="suspectedArea")] = None
+    test_run_id: Annotated[str, Field(alias="testRunId", description="UUID")]
+
+
+class Scenario(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    criterion_id: Annotated[str, Field(alias="criterionId", description="UUID")]
+    name: str
+    steps: list[str]
+    expected: str
+    actual: str
+    status: Literal["pass", "fail", "blocked"]
+    test_run_id: Annotated[str, Field(alias="testRunId", description="UUID")]
+
+
+class QAReport(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    pull_request_id: Annotated[str, Field(alias="pullRequestId", description="UUID")]
+    head_sha: Annotated[
+        str, Field(alias="headSha", description="git commit SHA (40 hex)")
+    ]
+    verdict: Literal["PASSED", "FAILED"]
+    scenarios: list[Scenario]
+    regressions: list[str]
+    flaky: list[str]
+    bug_reports: Annotated[list[BugReport], Field(alias="bugReports")]
+
+
+class ScannerRun(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    scanner: str
+    version: str
+    artifact_id: Annotated[str, Field(alias="artifactId", description="UUID")]
+    exit_code: Annotated[int, Field(alias="exitCode")]
+
+
+class FalsePositive(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    reason: str
+
+
+class Finding1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    cwe: str | None = None
+    severity: Literal["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+    file: str | None = None
+    line: int | None = None
+    title: str
+    exploit_scenario: Annotated[str, Field(alias="exploitScenario")]
+    remediation: str
+    source: Literal["scanner", "manual"]
+    false_positive: Annotated[FalsePositive | None, Field(alias="falsePositive")] = None
+
+
+class SecurityReport(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    pull_request_id: Annotated[
+        str | None, Field(alias="pullRequestId", description="UUID")
+    ] = None
+    head_sha: Annotated[
+        str, Field(alias="headSha", description="git commit SHA (40 hex)")
+    ]
+    verdict: Literal["PASS", "PASS_WITH_FINDINGS", "BLOCK"]
+    scanner_runs: Annotated[list[ScannerRun], Field(alias="scannerRuns")]
+    findings: list[Finding1]
+
+
+class EvidenceItem(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    type: str
+    id: str
+
+
+class IncludedItem(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    task_id: Annotated[str, Field(alias="taskId", description="UUID")]
+    pr_number: Annotated[int, Field(alias="prNumber")]
+    merged_sha: Annotated[
+        str, Field(alias="mergedSha", description="git commit SHA (40 hex)")
+    ]
+    evidence: list[EvidenceItem]
+
+
+class ExcludedItem(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    task_id: Annotated[str, Field(alias="taskId", description="UUID")]
+    reason: str
+
+
+class DeploymentPlan(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    steps: list[str]
+    migrations: list[str]
+    verification: list[str]
+    rollback: list[str]
+
+
+class ReleaseReadinessReport(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    version: str
+    verdict: Literal["READY", "NOT_READY"]
+    included: list[IncludedItem]
+    excluded: list[ExcludedItem]
+    release_notes: Annotated[str, Field(alias="releaseNotes")]
+    deployment_plan: Annotated[DeploymentPlan, Field(alias="deploymentPlan")]
+    blocking_reasons: Annotated[list[str], Field(alias="blockingReasons")]
+
+
+class EchoOutput(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    echo: str
+    steps: int
+
+
 class AgentRunJob(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -84,7 +637,7 @@ class RunLimits(BaseModel):
     max_output_tokens: Annotated[int, Field(alias="maxOutputTokens", ge=1)]
 
 
-class ModelPolicy(BaseModel):
+class ModelPolicy1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         populate_by_name=True,
@@ -102,7 +655,7 @@ class RunAgent(BaseModel):
     version: str
     prompt_sha256: Annotated[str, Field(alias="promptSha256", pattern="^[a-f0-9]{64}$")]
     output_schema: Annotated[str, Field(alias="outputSchema")]
-    model_policy: Annotated[ModelPolicy, Field(alias="modelPolicy")]
+    model_policy: Annotated[ModelPolicy1, Field(alias="modelPolicy")]
 
 
 class RunSpec(BaseModel):

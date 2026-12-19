@@ -1,0 +1,22 @@
+{
+  "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "verdict": "PASS_WITH_FINDINGS",
+  "scannerRuns": [
+    {
+      "scanner": "semgrep",
+      "version": "1.0",
+      "artifactId": "7f0c1a52-3b5e-4c1d-9a8e-2f4b6c8d0e11",
+      "exitCode": 0
+    }
+  ],
+  "findings": [
+    {
+      "cwe": "CWE-79",
+      "severity": "LOW",
+      "title": "xss",
+      "exploitScenario": "e",
+      "remediation": "escape",
+      "source": "scanner"
+    }
+  ]
+}

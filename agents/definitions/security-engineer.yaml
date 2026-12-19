@@ -1,0 +1,16 @@
+key: security-engineer
+version: 1.0.0
+display_name: Security Engineer
+role_class: security
+identity:
+  git_author_name: "Aether Security Engineer"
+  github_marker: "aether:security-engineer"
+prompt: prompts/security-engineer.md
+model_policy: { primary: reasoning-high, fallback: coding }
+limits: { max_steps: 50, max_cost_usd: 5, wall_clock_s: 3600, max_output_tokens: 200000 }
+output_schema: outputs/SecurityReport@1
+tools: [memory.search, task.get, ws.read, github.pr.get_diff, github.pr.get_files, security.scan, security.submit_report, github.review.post, escalate.raise]
+activation:
+  - on: pr.opened
+    when: { pr.security_sensitive: "true" }
+concurrency: { max_per_project: 2 }
