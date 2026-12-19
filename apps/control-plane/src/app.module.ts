@@ -1,4 +1,4 @@
-import { type DynamicModule, Module } from '@nestjs/common';
+import { type DynamicModule, Module, type Type } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
 import { LoggerModule } from 'nestjs-pino';
 import { AgentsApiModule } from './agents/agents-api.module.js';
@@ -22,13 +22,15 @@ import { RunsModule } from './runs/runs.module.js';
 import { TasksModule } from './tasks/tasks.module.js';
 import { WorkflowModule } from './workflow/workflow.module.js';
 import { loggerParams } from './telemetry/logger.js';
+import { OpenApiModule } from './openapi/openapi.module.js';
+import { collectControllers } from './openapi/openapi.builder.js';
 
 @Module({})
 export class AppModule {
-  static forRoot(opts: { config?: AppConfig; logDestination?: NodeJS.WritableStream } = {}): DynamicModule {
+  static forRoot(opts: { config?: AppConfig; logDestination?: NodeJS.WritableStream; extraModules?: Type[] } = {}): DynamicModule {
     const configModule = ConfigModule.forRoot(opts.config);
     const level = opts.config?.LOG_LEVEL ?? process.env.LOG_LEVEL ?? 'info';
-    return {
+    const app: DynamicModule = {
       module: AppModule,
       imports: [
         configModule,
@@ -50,8 +52,11 @@ export class AppModule {
         AgentsModule,
         AgentsApiModule,
         MemoryModule,
+        OpenApiModule.forRoot(() => collectControllers(app)),
+        ...(opts.extraModules ?? []),
       ],
       providers: [{ provide: APP_FILTER, useClass: ProblemFilter }],
     };
+    return app;
   }
 }

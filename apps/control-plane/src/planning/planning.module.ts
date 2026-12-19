@@ -14,6 +14,8 @@ import { PlanRunsService } from './plan-runs.service.js';
 import { PlanningPolicy } from './planning.policy.js';
 import { PlanningService } from './planning.service.js';
 import { TlRecoveryService } from './tl-recovery.service.js';
+import { ApiContract } from '../openapi/api-contract.decorator.js';
+import * as R from '../openapi/responses.js';
 
 @Auth('session')
 @Controller('api/v1/projects')
@@ -27,6 +29,7 @@ export class PlanningController {
   @Roles('owner', 'maintainer')
   @Post(':id/requirements/:rev/submit')
   @HttpCode(200)
+  @ApiContract({ summary: 'Submit a requirements revision; starts the PM run', response: R.SubmitResponse })
   submit(@Req() req: Request, @Param('id', new ParseUUIDPipe()) id: string, @Param('rev', new ParseIntPipe()) rev: number) {
     return this.planning.submit(id, rev, sessionActor(req));
   }
@@ -35,6 +38,7 @@ export class PlanningController {
   @Roles('owner', 'maintainer')
   @Post(':id/plans/:planId/resume')
   @HttpCode(200)
+  @ApiContract({ summary: 'Resume a stopped plan (IN-38)', response: R.ResumeResponse })
   resume(@Req() req: Request, @Param('id', new ParseUUIDPipe()) id: string, @Param('planId', new ParseUUIDPipe()) planId: string) {
     return this.recovery.resume(id, planId, sessionActor(req));
   }

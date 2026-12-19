@@ -8,6 +8,8 @@ import { TASK_STATUSES } from '../database/schema.js';
 import { ProjectsService } from '../projects/projects.service.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
 import { TasksService } from './tasks.service.js';
+import { ApiContract } from '../openapi/api-contract.decorator.js';
+import * as R from '../openapi/responses.js';
 
 const KIND = z.enum(['epic', 'story', 'task']);
 const ROLE = z.enum(['backend', 'frontend', 'ai', 'devops']);
@@ -52,6 +54,7 @@ export class TasksController {
   ) {}
 
   @Get('projects/:id/tasks')
+  @ApiContract({ summary: 'Task board', query: BoardQuery, response: R.Items(R.TaskResponse) })
   async board(@Param('id', uuid) projectId: string, @Query() query: unknown) {
     const { parent, ...filter } = parseBody(BoardQuery, query);
     await this.projects.get(projectId);
@@ -60,11 +63,13 @@ export class TasksController {
 
   @Roles('owner', 'maintainer')
   @Post('projects/:id/tasks')
+  @ApiContract({ summary: 'Create a task', body: CreateTaskBody, response: R.TaskResponse })
   create(@Req() req: Request, @Param('id', uuid) projectId: string, @Body() body: unknown) {
     return this.tasks.create(projectId, parseBody(CreateTaskBody, body), sessionActor(req));
   }
 
   @Get('tasks/:id')
+  @ApiContract({ summary: 'Task detail (ETag: task version)', response: R.TaskDetailResponse })
   async get(@Param('id', uuid) id: string, @Res({ passthrough: true }) res: Response) {
     const detail = await this.tasks.get(id);
     res.setHeader('ETag', etag(detail.task.version));
@@ -72,6 +77,7 @@ export class TasksController {
   }
 
   @Get('tasks/:id/transitions')
+  @ApiContract({ summary: 'Task transitions', response: R.Items(R.TransitionResponse) })
   async history(@Param('id', uuid) id: string) {
     await this.tasks.get(id);
     return { items: await this.workflow.history(id) };
@@ -81,6 +87,7 @@ export class TasksController {
   @Roles('owner')
   @Post('tasks/:id/transitions')
   @HttpCode(200)
+  @ApiContract({ summary: 'Transition a task (If-Match: version)', body: TransitionBody, response: R.TaskResponse })
   async transition(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
@@ -98,6 +105,7 @@ export class TasksController {
   @Roles('owner', 'maintainer')
   @Post('tasks/:id/dependencies')
   @HttpCode(204)
+  @ApiContract({ summary: 'Add a dependency', body: DependencyBody, response: null })
   async addDependency(@Req() req: Request, @Param('id', uuid) id: string, @Body() body: unknown) {
     await this.tasks.addDependency(id, parseBody(DependencyBody, body).dependsOnId, sessionActor(req));
   }
@@ -105,6 +113,7 @@ export class TasksController {
   @Roles('owner', 'maintainer')
   @Delete('tasks/:id/dependencies/:dependsOnId')
   @HttpCode(204)
+  @ApiContract({ summary: 'Remove a dependency', response: null })
   async removeDependency(@Req() req: Request, @Param('id', uuid) id: string, @Param('dependsOnId', uuid) dependsOnId: string) {
     await this.tasks.removeDependency(id, dependsOnId, sessionActor(req));
   }

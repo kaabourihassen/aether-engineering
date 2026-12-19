@@ -56,6 +56,8 @@ const EnvSchema = z.object({
   OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(50).default(500),
   SCHEDULER_INTERVAL_MS: z.coerce.number().int().min(100).default(5_000), // IN-36
   BACKGROUND_JOBS: bool.default(true),
+  /** IN-39: check every public response against its route contract (on in tests; off in production). */
+  API_VALIDATE_RESPONSES: bool.default(false),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().url().optional(),
   /** Agent definitions + prompts (IN-18). Default: the repository's agents/ (src/config → repo root). */
   AGENTS_DIR: z.string().default(resolve(import.meta.dirname, '..', '..', '..', '..', 'agents')),

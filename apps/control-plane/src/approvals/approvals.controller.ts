@@ -5,6 +5,8 @@ import { Auth, Roles } from '../auth/auth.types.js';
 import { parseBody } from '../common/problem.js';
 import { sessionUserId } from '../common/session.js';
 import { ApprovalsService } from './approvals.service.js';
+import { ApiContract } from '../openapi/api-contract.decorator.js';
+import * as R from '../openapi/responses.js';
 
 const DecisionBody = z.object({ note: z.string().max(2000).optional(), totpCode: z.string().regex(/^\d{6}$/).optional() }).default({});
 const ListQuery = z.object({
@@ -19,11 +21,13 @@ export class ApprovalsController {
   constructor(private readonly approvals: ApprovalsService) {}
 
   @Get()
+  @ApiContract({ summary: 'List approvals', query: ListQuery, response: R.Items(R.ApprovalResponse) })
   async list(@Query() query: unknown) {
     return { items: await this.approvals.list(parseBody(ListQuery, query)) };
   }
 
   @Get(':id')
+  @ApiContract({ summary: 'Get an approval', response: R.ApprovalResponse })
   get(@Param('id', uuid) id: string) {
     return this.approvals.get(id);
   }
@@ -31,6 +35,7 @@ export class ApprovalsController {
   @Roles('owner') // only the PO decides approvals (doc 13)
   @Post(':id/approve')
   @HttpCode(200)
+  @ApiContract({ summary: 'Approve (owner; TOTP for step-up kinds)', body: DecisionBody, response: R.ApprovalResponse })
   approve(@Req() req: Request, @Param('id', uuid) id: string, @Body() body: unknown) {
     const { note, totpCode } = parseBody(DecisionBody, body ?? {});
     return this.approvals.decide(id, 'approve', sessionUserId(req), note, totpCode);
@@ -39,6 +44,7 @@ export class ApprovalsController {
   @Roles('owner') // only the PO decides approvals (doc 13)
   @Post(':id/reject')
   @HttpCode(200)
+  @ApiContract({ summary: 'Reject (owner; TOTP for step-up kinds)', body: DecisionBody, response: R.ApprovalResponse })
   reject(@Req() req: Request, @Param('id', uuid) id: string, @Body() body: unknown) {
     const { note, totpCode } = parseBody(DecisionBody, body ?? {});
     return this.approvals.decide(id, 'reject', sessionUserId(req), note, totpCode);

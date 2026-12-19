@@ -1,7 +1,7 @@
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { Writable } from 'node:stream';
-import type { INestApplication } from '@nestjs/common';
+import type { INestApplication, Type } from '@nestjs/common';
 import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testcontainers/postgresql';
 import { RedisContainer, type StartedRedisContainer } from '@testcontainers/redis';
 import { Pool } from 'pg';
@@ -68,6 +68,7 @@ export function testConfig(infra: Infra, overrides: Record<string, string> = {})
     RUNTIME_SERVICE_TOKEN: randomBytes(32).toString('base64url'),
     EXECUTOR_SERVICE_TOKEN: randomBytes(32).toString('base64url'),
     BACKGROUND_JOBS: 'false',
+    API_VALIDATE_RESPONSES: 'true',
     ...overrides,
   });
 }
@@ -91,10 +92,10 @@ export interface TestApp {
   close(): Promise<void>;
 }
 
-export async function startApp(infra: Infra, overrides: Record<string, string> = {}): Promise<TestApp> {
+export async function startApp(infra: Infra, overrides: Record<string, string> = {}, extraModules: Type[] = []): Promise<TestApp> {
   const config = testConfig(infra, overrides);
   const logs = new LogCapture();
-  const app = await createApp({ config, logDestination: logs });
+  const app = await createApp({ config, logDestination: logs, extraModules });
   await app.init();
   return { app, config, logs, http: request(app.getHttpServer()), close: () => app.close() };
 }
