@@ -7,6 +7,7 @@ import {
   bigserial,
   boolean,
   customType,
+  date,
   inet,
   integer,
   jsonb,
@@ -71,6 +72,7 @@ export const agentRuns = pgTable('agent_runs', {
   taskId: uuid('task_id'),
   agentKey: text('agent_key').notNull(),
   agentVersion: text('agent_version').notNull(),
+  agentVersionId: uuid('agent_version_id'),
   promptSha256: text('prompt_sha256').notNull(),
   outputSchema: text('output_schema').notNull(),
   modelPolicy: jsonb('model_policy').$type<{ primary: string; fallback?: string }>().notNull(),
@@ -305,6 +307,85 @@ export const taskTransitions = pgTable('task_transitions', {
 });
 export type TaskTransitionRow = typeof taskTransitions.$inferSelect;
 
+// ───────────── Agent registry + LLM accounting (M2b, migrations/0003_agents.sql) ─────────────
+export type RoleClass = 'management' | 'developer' | 'reviewer' | 'qa' | 'security' | 'release' | 'system';
+export const agents = pgTable('agents', {
+  id: uuid('id').primaryKey(),
+  key: text('key').notNull(),
+  displayName: text('display_name').notNull(),
+  roleClass: text('role_class').$type<RoleClass>().notNull(),
+  enabled: boolean('enabled').notNull().default(true),
+  activeVersionId: uuid('active_version_id'),
+  createdAt: tz('created_at').notNull().defaultNow(),
+  updatedAt: tz('updated_at').notNull().defaultNow(),
+});
+export type AgentRow = typeof agents.$inferSelect;
+
+export const promptVersions = pgTable('prompt_versions', {
+  id: uuid('id').primaryKey(),
+  agentId: uuid('agent_id'),
+  version: text('version').notNull(),
+  sha256: text('sha256').notNull(),
+  body: text('body').notNull(),
+  createdAt: tz('created_at').notNull().defaultNow(),
+});
+
+export const agentVersions = pgTable('agent_versions', {
+  id: uuid('id').primaryKey(),
+  agentId: uuid('agent_id').notNull(),
+  version: text('version').notNull(),
+  definition: jsonb('definition').$type<Record<string, unknown>>().notNull(),
+  promptVersionId: uuid('prompt_version_id').notNull(),
+  publishedAt: tz('published_at').notNull().defaultNow(),
+  publishedBy: uuid('published_by'),
+});
+export type AgentVersionRow = typeof agentVersions.$inferSelect;
+
+export type AssignmentRole = 'author' | 'reviewer' | 'qa' | 'security' | 'planner';
+export const assignments = pgTable('assignments', {
+  id: uuid('id').primaryKey(),
+  taskId: uuid('task_id').notNull(),
+  agentId: uuid('agent_id').notNull(),
+  role: text('role').$type<AssignmentRole>().notNull(),
+  assignedBy: jsonb('assigned_by').$type<Record<string, unknown>>().notNull(),
+  active: boolean('active').notNull().default(true),
+  createdAt: tz('created_at').notNull().defaultNow(),
+});
+export type AssignmentRow = typeof assignments.$inferSelect;
+
+export const llmCalls = pgTable('llm_calls', {
+  id: uuid('id').primaryKey(),
+  eventId: uuid('event_id').notNull(),
+  runId: uuid('run_id').notNull(),
+  step: integer('step').notNull(),
+  provider: text('provider').notNull(),
+  model: text('model').notNull(),
+  inputTokens: integer('input_tokens').notNull(),
+  outputTokens: integer('output_tokens').notNull(),
+  cachedTokens: integer('cached_tokens').notNull().default(0),
+  cacheWriteTokens: integer('cache_write_tokens').notNull().default(0),
+  costUsd: numeric('cost_usd', { precision: 12, scale: 6 }).notNull(),
+  latencyMs: integer('latency_ms').notNull(),
+  stopReason: text('stop_reason'),
+  error: text('error'),
+  occurredAt: tz('occurred_at').notNull(),
+});
+export type LlmCallRow = typeof llmCalls.$inferSelect;
+
+export const modelPrices = pgTable(
+  'model_prices',
+  {
+    provider: text('provider').notNull(),
+    model: text('model').notNull(),
+    effectiveFrom: date('effective_from', { mode: 'string' }).notNull(),
+    inputPerMtok: numeric('input_per_mtok', { precision: 10, scale: 4 }).notNull(),
+    outputPerMtok: numeric('output_per_mtok', { precision: 10, scale: 4 }).notNull(),
+    cachedInputPerMtok: numeric('cached_input_per_mtok', { precision: 10, scale: 4 }),
+  },
+  (t) => [primaryKey({ columns: [t.provider, t.model, t.effectiveFrom] })],
+);
+export type ModelPriceRow = typeof modelPrices.$inferSelect;
+
 export const auditSchema = pgSchema('audit');
 export const auditEvents = auditSchema.table('events', {
   seq: bigserial('seq', { mode: 'number' }).primaryKey(),
@@ -324,4 +405,5 @@ export const auditEvents = auditSchema.table('events', {
 export const schema = {
   users, userSessions, agentRuns, runEvents, outboxEvents, deadLetters, workerHeartbeats, auditEvents,
   projects, approvals, requirementDocuments, repositories, tasks, acceptanceCriteria, taskDependencies, taskTransitions,
+  agents, promptVersions, agentVersions, assignments, llmCalls, modelPrices,
 };

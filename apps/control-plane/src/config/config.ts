@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { z } from 'zod';
 import { registerSecret } from '../common/redaction.js';
 
@@ -18,6 +19,14 @@ export function readSecret(env: NodeJS.ProcessEnv, name: string): string | undef
   return value;
 }
 
+
+export const DEFAULT_MODEL_ALIASES = {
+  'reasoning-high': { provider: 'anthropic', model: 'claude-opus-5-5' },
+  coding: { provider: 'anthropic', model: 'claude-sonnet-5-5' },
+  fast: { provider: 'anthropic', model: 'claude-haiku-5-5' },
+};
+const ModelAliasesSchema = z.record(z.string(), z.object({ provider: z.string().min(1), model: z.string().min(1) }));
+export type ModelAliases = z.infer<typeof ModelAliasesSchema>;
 
 const bool = z
   .enum(['true', 'false', '1', '0'])
@@ -46,6 +55,20 @@ const EnvSchema = z.object({
   OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(50).default(500),
   BACKGROUND_JOBS: bool.default(true),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().url().optional(),
+  /** Agent definitions + prompts (IN-18). Default: the repository's agents/ (src/config → repo root). */
+  AGENTS_DIR: z.string().default(resolve(import.meta.dirname, '..', '..', '..', '..', 'agents')),
+  /** U-01 model aliases → provider model ids. Resolved here so a model swap is configuration. */
+  MODEL_ALIASES: z
+    .string()
+    .default(JSON.stringify(DEFAULT_MODEL_ALIASES))
+    .transform((s, ctx) => {
+      const parsed = ModelAliasesSchema.safeParse(JSON.parse(s));
+      if (!parsed.success) {
+        ctx.addIssue({ code: 'custom', message: 'MODEL_ALIASES must be a JSON object of alias → { provider, model }' });
+        return z.NEVER;
+      }
+      return parsed.data;
+    }),
 });
 
 export type AppConfig = z.infer<typeof EnvSchema> & {

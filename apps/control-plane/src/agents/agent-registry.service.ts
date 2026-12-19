@@ -1,0 +1,126 @@
+import { Inject, Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
+import type { AgentDefinition } from '@aether/contracts';
+import { and, eq, isNull, sql } from 'drizzle-orm';
+import { AuditService } from '../audit/audit.service.js';
+import { canonicalJson } from '../common/canonical-json.js';
+import { newId, sha256Hex } from '../common/ids.js';
+import { problems } from '../common/problem.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { DB, type Db } from '../database/database.module.js';
+import { type AgentRow, agents, type AgentVersionRow, agentVersions, promptVersions } from '../database/schema.js';
+import { type AgentFileSet, loadAgentFiles } from './agent-files.js';
+
+export class AgentVersionConflict extends Error {
+  constructor(key: string, version: string, what: 'definition' | 'prompt') {
+    super(
+      `Agent ${key}@${version} is already published and its ${what} differs from agents/: published versions are ` +
+        `immutable (doc 05 §1). Bump "version" in definitions/${key}.yaml.`,
+    );
+    this.name = 'AgentVersionConflict';
+  }
+}
+
+export interface ResolvedAgent {
+  agent: AgentRow;
+  enabled: boolean;
+  version: AgentVersionRow;
+  definition: AgentDefinition;
+  promptSha256: string;
+}
+
+const SYNC_LOCK = sql`SELECT pg_advisory_xact_lock(hashtext('aether.agents.sync'))`;
+const SYNC_ACTOR = { type: 'system', component: 'agent-registry' } as const;
+
+@Injectable()
+export class AgentRegistryService implements OnApplicationBootstrap {
+  private readonly logger = new Logger(AgentRegistryService.name);
+
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly audit: AuditService,
+  ) {}
+
+  /** IN-18: agents/ is synced at boot; a published version that changed aborts boot. */
+  async onApplicationBootstrap(): Promise<void> {
+    const result = await this.sync(loadAgentFiles(this.config.AGENTS_DIR));
+    this.logger.log(`agent registry synced from ${this.config.AGENTS_DIR}: ${result.inserted.length} published, ${result.unchanged.length} unchanged`);
+  }
+
+  async sync(files: AgentFileSet): Promise<{ inserted: string[]; unchanged: string[] }> {
+    const inserted: string[] = [];
+    const unchanged: string[] = [];
+    await this.db.transaction(async (tx) => {
+      await tx.execute(SYNC_LOCK);
+      const constitutionSha = sha256Hex(files.constitution);
+      const constitutionVersion = constitutionSha.slice(0, 12);
+      const [c] = await tx
+        .select({ id: promptVersions.id })
+        .from(promptVersions)
+        .where(and(isNull(promptVersions.agentId), eq(promptVersions.version, constitutionVersion)));
+      if (!c) {
+        await tx.insert(promptVersions).values({ id: newId(), agentId: null, version: constitutionVersion, sha256: constitutionSha, body: files.constitution });
+      }
+
+      for (const file of files.agents) {
+        const def = file.definition;
+        let [agent] = await tx.select().from(agents).where(eq(agents.key, def.key));
+        if (!agent) {
+          [agent] = await tx
+            .insert(agents)
+            .values({ id: newId(), key: def.key, displayName: def.display_name, roleClass: def.role_class })
+            .returning();
+        }
+        const [existing] = await tx
+          .select({ v: agentVersions, sha: promptVersions.sha256 })
+          .from(agentVersions)
+          .innerJoin(promptVersions, eq(promptVersions.id, agentVersions.promptVersionId))
+          .where(and(eq(agentVersions.agentId, agent!.id), eq(agentVersions.version, def.version)));
+        if (existing) {
+          if (canonicalJson(existing.v.definition) !== canonicalJson(def)) throw new AgentVersionConflict(def.key, def.version, 'definition');
+          if (existing.sha !== file.promptSha256) throw new AgentVersionConflict(def.key, def.version, 'prompt');
+          unchanged.push(`${def.key}@${def.version}`);
+          continue;
+        }
+        const promptVersionId = newId();
+        await tx.insert(promptVersions).values({ id: promptVersionId, agentId: agent!.id, version: def.version, sha256: file.promptSha256, body: file.prompt });
+        const versionId = newId();
+        await tx.insert(agentVersions).values({
+          id: versionId,
+          agentId: agent!.id,
+          version: def.version,
+          definition: def as unknown as Record<string, unknown>,
+          promptVersionId,
+        });
+        if (!agent!.activeVersionId) {
+          await tx.update(agents).set({ activeVersionId: versionId, updatedAt: new Date() }).where(eq(agents.id, agent!.id));
+        }
+        await this.audit.append(tx, {
+          actor: SYNC_ACTOR,
+          action: 'agent.version_published',
+          subject: { type: 'agent', id: agent!.id },
+          data: { key: def.key, version: def.version, promptSha256: file.promptSha256, activated: !agent!.activeVersionId },
+        });
+        inserted.push(`${def.key}@${def.version}`);
+      }
+    });
+    return { inserted, unchanged };
+  }
+
+  async resolve(key: string): Promise<ResolvedAgent> {
+    const [row] = await this.db
+      .select({ agent: agents, version: agentVersions, sha: promptVersions.sha256 })
+      .from(agents)
+      .innerJoin(agentVersions, eq(agentVersions.id, agents.activeVersionId))
+      .innerJoin(promptVersions, eq(promptVersions.id, agentVersions.promptVersionId))
+      .where(eq(agents.key, key));
+    if (!row) throw problems.notFound(`Agent ${key}`);
+    return {
+      agent: row.agent,
+      enabled: row.agent.enabled,
+      version: row.version,
+      definition: row.version.definition as unknown as AgentDefinition,
+      promptSha256: row.sha,
+    };
+  }
+}

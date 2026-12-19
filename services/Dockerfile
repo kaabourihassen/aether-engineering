@@ -19,6 +19,7 @@ ARG ENTRYPOINT
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin aether
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
-ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 AETHER_ENTRYPOINT=${ENTRYPOINT}
+COPY agents /app/agents
+ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 AGENTS_DIR=/app/agents AETHER_ENTRYPOINT=${ENTRYPOINT}
 USER aether
 CMD ["sh", "-c", "exec \"$AETHER_ENTRYPOINT\""]
