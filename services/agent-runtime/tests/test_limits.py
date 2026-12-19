@@ -5,10 +5,11 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from aether_contracts import RunSpec
 from aether_runtime.agents.base import AgentError, RunContext
 from aether_runtime.agents.llm_agent import LlmAgent
 from aether_runtime.agents.registry import AgentRegistry
-from runtime_fakes import AGENTS_DIR, PM_CONTEXT, FakeModel, events_of, fixture_output, make_spec
+from runtime_fakes import AGENTS_DIR, PM_CONTEXT, FakeModel, events_of, fixture_output, make_spec, spec_dict
 
 
 class LoopingAgent(LlmAgent):
@@ -108,3 +109,58 @@ async def test_output_token_budget_caps_each_call() -> None:
     model = plan_model(output_tokens=5)
     await run_until_stopped(model, {"maxOutputTokens": 12})
     assert [c["max_tokens"] for c in model.calls] == [12, 7, 2]
+
+
+async def test_a_positive_cost_limit_without_a_price_refuses_before_calling_the_model() -> None:
+    """Final review: an unpriced model would make MAX_COST unenforceable (fail open). Refuse instead."""
+    model = plan_model()
+    spec = make_spec("project-manager", input_=PM_CONTEXT, limits={**LIMITS, "maxCostUsd": 2.5}, pricing={})
+    ctx = RunContext(spec, _noop, Continue())  # type: ignore[arg-type]
+    with pytest.raises(AgentError) as exc:
+        await AgentRegistry.load(AGENTS_DIR, model=model).create(spec).run(ctx)
+    assert (exc.value.status, exc.value.error_class, exc.value.code) == (
+        "needs_human",
+        "POLICY_DENIED",
+        "MODEL_UNPRICED",
+    )
+    assert model.calls == []
+
+
+async def _noop(_e: dict[str, Any]) -> None:
+    return None
+
+
+def retried_spec(limits: dict[str, Any], spent: dict[str, Any]) -> RunSpec:
+    d = spec_dict("project-manager", input_=PM_CONTEXT, limits={**LIMITS, **limits}, pricing=PRICING)
+    return RunSpec.model_validate({**d, "spent": spent})
+
+
+async def test_a_retry_counts_what_earlier_attempts_spent() -> None:
+    """Final review: an infra retry must not get a fresh cost budget."""
+    model = plan_model(input_tokens=1000)  # $1.00 per call
+    spec = retried_spec({"maxCostUsd": 2.5}, {"costUsd": 2.0, "outputTokens": 0})
+    ctx = RunContext(spec, _noop, Continue())  # type: ignore[arg-type]
+    base = AgentRegistry.load(AGENTS_DIR, model=model).create(spec)
+    assert isinstance(base, LlmAgent)
+    with pytest.raises(AgentError) as exc:
+        await LoopingAgent(base.agent, base.constitution, model).run(ctx)
+    assert exc.value.code == "MAX_COST"
+    assert len(model.calls) == 1
+
+
+async def test_a_retry_whose_budget_is_already_spent_makes_no_call() -> None:
+    model = plan_model()
+    spec = retried_spec({"maxCostUsd": 2.5, "maxOutputTokens": 50}, {"costUsd": 2.5, "outputTokens": 10})
+    ctx = RunContext(spec, _noop, Continue())  # type: ignore[arg-type]
+    with pytest.raises(AgentError) as exc:
+        await AgentRegistry.load(AGENTS_DIR, model=model).create(spec).run(ctx)
+    assert exc.value.code == "MAX_COST"
+    assert model.calls == []
+
+
+async def test_a_retry_has_only_the_remaining_output_budget() -> None:
+    model = plan_model(output_tokens=1)
+    spec = retried_spec({"maxOutputTokens": 12}, {"costUsd": 0, "outputTokens": 10})
+    ctx = RunContext(spec, _noop, Continue())  # type: ignore[arg-type]
+    await AgentRegistry.load(AGENTS_DIR, model=model).create(spec).run(ctx)
+    assert model.calls[0]["max_tokens"] == 2

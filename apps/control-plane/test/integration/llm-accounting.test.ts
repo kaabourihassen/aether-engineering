@@ -101,6 +101,23 @@ describe('llm call accounting', () => {
 });
 
 describe('model prices API', () => {
+  it('a retried run is claimed with what earlier attempts spent, so the retry gets no fresh budget (final review)', async () => {
+    const run = await claimedRun();
+    expect((await send(run, [llmCall('claude-sonnet-5-5', { input: M, output: M / 2, cached: 0 })])).status).toBe(202);
+    const failed = await t.http.post(`/internal/v1/runs/${run.id}/fail`).set(bearer(run.token))
+      .send({ workerId: 'w', error: { class: 'TRANSIENT_INFRA', code: 'LLM_UNAVAILABLE', message: 'overloaded' } });
+    expect(failed.status).toBe(200);
+    const again = await t.http.post(`/internal/v1/runs/${run.id}/claim`).set(bearer(t.config.serviceTokens.agentRuntime)).send({ workerId: 'w2', runtimeVersion: '0.1.0' });
+    expect(again.status).toBe(200);
+    expect(again.body.run.spent).toEqual({ costUsd: 7, outputTokens: M / 2 }); // $2 in + $5 out at sonnet rates
+  });
+
+  it('a first claim reports nothing spent', async () => {
+    const run = await claimedRun();
+    const res = await t.http.post(`/internal/v1/runs/${run.id}/claim`).set(bearer(t.config.serviceTokens.agentRuntime)).send({ workerId: 'w', runtimeVersion: '0.1.0' });
+    expect(res.body.run.spent).toEqual({ costUsd: 0, outputTokens: 0 });
+  });
+
   it('lists prices; a maintainer cannot change them; an owner adds a row that prices later calls only', async () => {
     const list = await po.agent.get('/api/v1/settings/model-prices');
     expect(list.status).toBe(200);

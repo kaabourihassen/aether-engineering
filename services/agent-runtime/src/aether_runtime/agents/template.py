@@ -37,7 +37,10 @@ def render(template: str, values: dict[str, Any]) -> str:
         value = _lookup(values, m.group(1))
         return m.group(2) if value is not _MISSING and value else ""
 
-    out = _VARIABLE.sub(lambda m: _variable(values, m.group(1)), _SECTION.sub(section, template))
-    if "{{" in out:
-        raise TemplateError(f"unbalanced template tag near {out[out.index('{{') :][:40]!r}")
-    return out
+    expanded = _SECTION.sub(section, template)
+    # Check the template's own tags before inserting values: a value may legitimately contain "{{".
+    leftover = _VARIABLE.sub("", expanded)
+    if "{{" in leftover:
+        raise TemplateError(f"unbalanced template tag near {leftover[leftover.index('{{') :][:40]!r}")
+    # One pass over the template only: inserted values are never re-scanned for tags.
+    return _VARIABLE.sub(lambda m: _variable(values, m.group(1)), expanded)

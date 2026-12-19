@@ -67,13 +67,19 @@ class LlmAgent(BaseAgent):
         policy = ctx.spec.agent.model_policy
         if policy.models is None:
             raise AgentError("failed", "FATAL", "MODEL_NOT_RESOLVED", f"no model resolved for alias {policy.primary}")
-        remaining = ctx.spec.limits.max_output_tokens - ctx.usage.output_tokens
+        model = policy.models.primary
+        if ctx.spec.limits.max_cost_usd > 0 and model not in (ctx.spec.pricing or {}):
+            # Without a price the cost limit could not be enforced (IN-21): refuse rather than fail open.
+            raise AgentError("needs_human", "POLICY_DENIED", "MODEL_UNPRICED", f"no price for {model} in the run spec")
+        if ctx.spec.limits.max_cost_usd > 0 and ctx.total_cost() >= ctx.spec.limits.max_cost_usd:
+            raise ctx.limit_error("MAX_COST")
+        remaining = ctx.spec.limits.max_output_tokens - ctx.total_output_tokens()
         if remaining <= 0:
             raise ctx.limit_error("MAX_OUTPUT_TOKENS")
         try:
             return await structured_complete(
                 _Guarded(self._model, ctx),
-                model=policy.models.primary,
+                model=model,
                 system=system,
                 user=user,
                 schema=output_schema(ctx.spec.agent.output_schema),

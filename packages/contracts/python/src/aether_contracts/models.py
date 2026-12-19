@@ -682,6 +682,15 @@ class RunAgent(BaseModel):
     model_policy: Annotated[ModelPolicy1, Field(alias="modelPolicy")]
 
 
+class Spent(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    cost_usd: Annotated[float, Field(alias="costUsd", ge=0.0)]
+    output_tokens: Annotated[int, Field(alias="outputTokens", ge=0)]
+
+
 class ModelPrice(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -928,6 +937,12 @@ class RunSpec(BaseModel):
         dict[str, ModelPrice] | None,
         Field(
             description="Prices per model for the runtime's own limit checks (IN-19); the control plane recomputes authoritative cost"
+        ),
+    ] = None
+    spent: Annotated[
+        Spent | None,
+        Field(
+            description="What earlier attempts of this run already used, from the control plane's llm_calls; the runtime counts it against the run's limits so a retry never gets a fresh budget"
         ),
     ] = None
 

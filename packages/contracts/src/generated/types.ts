@@ -530,6 +530,13 @@ export interface RunSpec {
   pricing?: {
     [k: string]: ModelPrice | undefined;
   };
+  /**
+   * What earlier attempts of this run already used, from the control plane's llm_calls; the runtime counts it against the run's limits so a retry never gets a fresh budget
+   */
+  spent?: {
+    costUsd: number;
+    outputTokens: number;
+  };
 }
 /**
  * This interface was referenced by `AetherContracts`'s JSON-Schema

@@ -79,7 +79,7 @@ describe('agent registry sync (boot)', () => {
     await expect(registry.sync(loadAgentFiles(dir))).rejects.toThrow(/qa-engineer@1\.0\.0/);
   });
 
-  it('inserts a bumped version without activating it', async () => {
+  it('activates the deployed version when it is bumped, and redeploying the old files rolls back (final review)', async () => {
     const dir = copyAgents();
     const d = join(dir, 'definitions', 'backend-developer.yaml');
     writeFileSync(d, readFileSync(d, 'utf8').replace('version: 1.0.0', 'version: 1.1.0'));
@@ -87,12 +87,17 @@ describe('agent registry sync (boot)', () => {
     writeFileSync(p, readFileSync(p, 'utf8') + '\nAlso: be quick.\n');
     const result = await registry.sync(loadAgentFiles(dir));
     expect(result.inserted).toEqual(['backend-developer@1.1.0']);
-    const be = (await snapshot()).find((r) => r.key === 'backend-developer')!;
-    expect(be.version).toBe('1.0.0');
+    // The runtime image deployed with these files only knows 1.1.0, so 1.1.0 must be what new runs get.
+    expect((await snapshot()).find((r) => r.key === 'backend-developer')!.version).toBe('1.1.0');
     const { rows } = await infra.ownerPool.query(
-      `SELECT count(*)::int AS n FROM audit.events WHERE action = 'agent.version_published' AND data->>'version' = '1.1.0'`,
+      `SELECT action, data->>'version' AS version FROM audit.events
+        WHERE action IN ('agent.version_published', 'agent.version_activated') AND data->>'key' = 'backend-developer' AND data->>'version' = '1.1.0' ORDER BY seq`,
     );
-    expect(rows[0].n).toBe(1);
+    expect(rows.map((r) => r.action)).toEqual(['agent.version_published', 'agent.version_activated']);
+    // Rollback = deploy the old files again: the stored 1.0.0 is reactivated, nothing is inserted.
+    const back = await registry.sync(loadAgentFiles(REPO_AGENTS_DIR));
+    expect(back.inserted).toEqual([]);
+    expect((await snapshot()).find((r) => r.key === 'backend-developer')!.version).toBe('1.0.0');
   });
 
   it('resolve() returns the enabled flag, active version, definition and prompt hash; unknown key is 404', async () => {

@@ -165,12 +165,20 @@ export class RunsService {
       }
       // IN-22: a queued run of an agent disabled since creation is cancelled, never executed. The cancellation must
       // commit, so the refusal is thrown after the transaction.
-      const [agentRow] = await tx.select({ enabled: agents.enabled }).from(agents).where(eq(agents.key, run.agentKey));
-      if (agentRow && !agentRow.enabled && run.status === 'QUEUED') {
-        const error = { class: 'POLICY_DENIED', code: 'AGENT_DISABLED', message: `Agent ${run.agentKey} is disabled` };
-        await this.setStatus(tx, run, 'CANCELLED', { error, finishedAt: new Date() });
-        await this.audit.append(tx, { actor: { type: 'service', service: 'agent_runtime' }, action: 'run.cancelled', subject: { type: 'agent_run', id: runId }, data: { reason: 'AGENT_DISABLED' } });
-        return { refused: true as const, agentKey: run.agentKey };
+      // A queued run pinned to a version that is no longer active (a redeploy moved on) is cancelled too: the runtime
+      // no longer ships that version's files, so it could only fail.
+      const [agentRow] = await tx.select({ enabled: agents.enabled, activeVersionId: agents.activeVersionId }).from(agents).where(eq(agents.key, run.agentKey));
+      const refusal = !agentRow || run.status !== 'QUEUED'
+        ? null
+        : !agentRow.enabled
+          ? { code: 'AGENT_DISABLED', message: `Agent ${run.agentKey} is disabled` }
+          : run.agentVersionId && run.agentVersionId !== agentRow.activeVersionId
+            ? { code: 'AGENT_VERSION_RETIRED', message: `${run.agentKey}@${run.agentVersion} is no longer the active version` }
+            : null;
+      if (refusal) {
+        await this.setStatus(tx, run, 'CANCELLED', { error: { class: 'POLICY_DENIED', ...refusal }, finishedAt: new Date() });
+        await this.audit.append(tx, { actor: { type: 'service', service: 'agent_runtime' }, action: 'run.cancelled', subject: { type: 'agent_run', id: runId }, data: { reason: refusal.code } });
+        return { refused: true as const, agentKey: run.agentKey, ...refusal };
       }
       const now = new Date();
       const leaseExpiresAt = new Date(now.getTime() + this.config.RUN_LEASE_SECONDS * 1000);
@@ -182,6 +190,7 @@ export class RunsService {
       }
       const { token } = await this.issueToken(updated);
       const pricing = await this.pricingFor(updated, tx);
+      const spent = await this.spentFor(updated, tx);
       return { refused: false as const, response: assertContract('ClaimResponse', {
         run: {
           runId: updated.id,
@@ -201,12 +210,13 @@ export class RunsService {
           limits: updated.limits,
           allowedTools: updated.allowedTools,
           ...(pricing ? { pricing } : {}),
+          spent,
         },
         capabilityToken: token,
         lease: { expiresAt: leaseExpiresAt.toISOString(), heartbeatIntervalSec: this.config.RUN_HEARTBEAT_INTERVAL_SECONDS },
       }) };
     });
-    if (outcome.refused) throw problems.conflict('RUN_NOT_CLAIMABLE', `Agent ${outcome.agentKey} is disabled; the run was cancelled`, { status: 'CANCELLED', reason: 'AGENT_DISABLED' });
+    if (outcome.refused) throw problems.conflict('RUN_NOT_CLAIMABLE', `${outcome.message}; the run was cancelled`, { status: 'CANCELLED', reason: outcome.code });
     return outcome.response;
   }
 
@@ -248,6 +258,19 @@ export class RunsService {
   }
 
   /** IN-19: prices the runtime uses for its own limit checks, keyed by model id. */
+  /** What earlier attempts of this run (same root) already cost, per llm_calls: retries never get a fresh budget. */
+  private async spentFor(run: AgentRunRow, tx: Tx): Promise<{ costUsd: number; outputTokens: number }> {
+    const [row] = await tx
+      .select({
+        cost: sql<string>`coalesce(sum(${llmCalls.costUsd}), 0)`,
+        output: sql<string>`coalesce(sum(${llmCalls.outputTokens}), 0)`,
+      })
+      .from(llmCalls)
+      .innerJoin(agentRuns, eq(agentRuns.id, llmCalls.runId))
+      .where(eq(agentRuns.rootRunId, run.rootRunId));
+    return { costUsd: Number(row?.cost ?? 0), outputTokens: Number(row?.output ?? 0) };
+  }
+
   private async pricingFor(run: AgentRunRow, tx: Tx): Promise<Record<string, RunPrice> | undefined> {
     const models = run.modelPolicy.models;
     if (!models) return undefined;

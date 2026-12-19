@@ -7,7 +7,7 @@ import { canonicalJson } from '../common/canonical-json.js';
 import { newId, sha256Hex } from '../common/ids.js';
 import { problems } from '../common/problem.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
-import { DB, type Db } from '../database/database.module.js';
+import { DB, type Db, type Tx } from '../database/database.module.js';
 import { type AgentRow, agentRuns, agents, type AgentVersionRow, agentVersions, promptVersions } from '../database/schema.js';
 import { type AgentFileSet, loadAgentFiles } from './agent-files.js';
 
@@ -35,6 +35,8 @@ const SYNC_ACTOR = { type: 'system', component: 'agent-registry' } as const;
 @Injectable()
 export class AgentRegistryService implements OnApplicationBootstrap {
   private readonly logger = new Logger(AgentRegistryService.name);
+  /** key → the version in this deployment's agents/ (what the runtime image ships). Only it can be active. */
+  private readonly deployed = new Map<string, string>();
 
   constructor(
     @Inject(DB) private readonly db: Db,
@@ -81,6 +83,7 @@ export class AgentRegistryService implements OnApplicationBootstrap {
           if (canonicalJson(existing.v.definition) !== canonicalJson(def)) throw new AgentVersionConflict(def.key, def.version, 'definition');
           if (existing.sha !== file.promptSha256) throw new AgentVersionConflict(def.key, def.version, 'prompt');
           unchanged.push(`${def.key}@${def.version}`);
+          await this.activateDeployed(tx, agent!, existing.v.id, def.version);
           continue;
         }
         const promptVersionId = newId();
@@ -93,19 +96,36 @@ export class AgentRegistryService implements OnApplicationBootstrap {
           definition: def as unknown as Record<string, unknown>,
           promptVersionId,
         });
-        if (!agent!.activeVersionId) {
-          await tx.update(agents).set({ activeVersionId: versionId, updatedAt: new Date() }).where(eq(agents.id, agent!.id));
-        }
         await this.audit.append(tx, {
           actor: SYNC_ACTOR,
           action: 'agent.version_published',
           subject: { type: 'agent', id: agent!.id },
-          data: { key: def.key, version: def.version, promptSha256: file.promptSha256, activated: !agent!.activeVersionId },
+          data: { key: def.key, version: def.version, promptSha256: file.promptSha256, activated: true },
         });
+        await this.activateDeployed(tx, agent!, versionId, def.version);
         inserted.push(`${def.key}@${def.version}`);
       }
     });
+    for (const file of files.agents) this.deployed.set(file.definition.key, file.definition.version);
     return { inserted, unchanged };
+  }
+
+  /**
+   * The deployed version is the active one: the runtime only has the files of this deployment, so any other active
+   * version would make every run fail. Rolling back means deploying the old files again (their stored version is
+   * reactivated; published versions are immutable).
+   */
+  private async activateDeployed(tx: Tx, agent: AgentRow, versionId: string, version: string): Promise<void> {
+    if (agent.activeVersionId === versionId) return;
+    await tx.update(agents).set({ activeVersionId: versionId, updatedAt: new Date() }).where(eq(agents.id, agent.id));
+    if (agent.activeVersionId) {
+      await this.audit.append(tx, {
+        actor: SYNC_ACTOR,
+        action: 'agent.version_activated',
+        subject: { type: 'agent', id: agent.id },
+        data: { key: agent.key, version, reason: 'deployed' },
+      });
+    }
   }
 
   async resolve(key: string): Promise<ResolvedAgent> {
@@ -205,6 +225,13 @@ export class AgentRegistryService implements OnApplicationBootstrap {
         .from(agentVersions)
         .where(and(eq(agentVersions.agentId, agent.id), eq(agentVersions.version, version)));
       if (!v) throw problems.notFound(`Agent version ${key}@${version}`);
+      if (this.deployed.get(key) !== version) {
+        throw problems.conflict(
+          'POLICY_DENIED',
+          `${key}@${version} is not in this deployment's agents/ (deployed: ${this.deployed.get(key) ?? 'none'}); deploy its files to activate it`,
+          { reason: 'VERSION_NOT_DEPLOYED' },
+        );
+      }
       if (agent.activeVersionId === v.id) return;
       await tx.update(agents).set({ activeVersionId: v.id, updatedAt: new Date() }).where(eq(agents.id, agent.id));
       await this.audit.append(tx, { actor, action: 'agent.version_activated', subject: { type: 'agent', id: agent.id }, data: { key, version } });

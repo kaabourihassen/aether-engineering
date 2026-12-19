@@ -91,6 +91,15 @@ class RunContext:
         self._directives = directives
         self._clock = clock
         self._started = clock()
+        # Spend of earlier attempts (control plane's llm_calls) counts against this run's limits, never reported again.
+        self._prior_cost = spec.spent.cost_usd if spec.spent else 0.0
+        self._prior_output_tokens = spec.spent.output_tokens if spec.spent else 0
+
+    def total_cost(self) -> float:
+        return self._prior_cost + self.usage.cost_usd
+
+    def total_output_tokens(self) -> int:
+        return self._prior_output_tokens + self.usage.output_tokens
 
     @property
     def input(self) -> dict[str, Any]:
@@ -115,8 +124,8 @@ class RunContext:
         limits = self.spec.limits
         detail = {
             "MAX_STEPS": f"exceeded {limits.max_steps} steps",
-            "MAX_COST": f"estimated cost ${self.usage.cost_usd:.4f} exceeded ${limits.max_cost_usd}",
-            "MAX_OUTPUT_TOKENS": f"{self.usage.output_tokens} output tokens exceeded {limits.max_output_tokens}",
+            "MAX_COST": f"estimated cost ${self.total_cost():.4f} reached the ${limits.max_cost_usd} limit",
+            "MAX_OUTPUT_TOKENS": f"{self.total_output_tokens()} output tokens exceeded {limits.max_output_tokens}",
             "WALL_CLOCK": f"exceeded the {limits.wall_clock_sec} s wall clock",
         }[code]
         return AgentError("needs_human", "LIMIT_EXCEEDED", code, detail)
@@ -165,9 +174,9 @@ class RunContext:
             stopReason=resp.stop_reason,
         )
         limits = self.spec.limits
-        if u.cost_usd > limits.max_cost_usd:
+        if self.total_cost() > limits.max_cost_usd:
             raise self.limit_error("MAX_COST")
-        if u.output_tokens > limits.max_output_tokens:
+        if self.total_output_tokens() > limits.max_output_tokens:
             raise self.limit_error("MAX_OUTPUT_TOKENS")
 
     async def emit(self, event_type: str, **fields: Any) -> None:

@@ -1662,6 +1662,25 @@ export const contractsBundle = {
           "additionalProperties": {
             "$ref": "#/$defs/ModelPrice"
           }
+        },
+        "spent": {
+          "type": "object",
+          "description": "What earlier attempts of this run already used, from the control plane's llm_calls; the runtime counts it against the run's limits so a retry never gets a fresh budget",
+          "additionalProperties": false,
+          "required": [
+            "costUsd",
+            "outputTokens"
+          ],
+          "properties": {
+            "costUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "outputTokens": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
         }
       }
     },

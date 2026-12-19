@@ -141,7 +141,7 @@ describe('agents API (M2 AC 1)', () => {
     expect(claimed.body.run.allowedTools).toContain('review.submit');
   });
 
-  it('activating an unknown version → 404; activating a known one switches new runs to it', async () => {
+  it('activating an unknown version → 404; a version this deployment does not ship → 409 POLICY_DENIED / VERSION_NOT_DEPLOYED (final review)', async () => {
     expect((await agent.post('/api/v1/agents/qa-engineer/versions/9.9.9/activate').set('x-csrf-token', csrf)).status).toBe(404);
     // Publish 1.1.0 directly (as a later sync would) and activate it.
     const { rows } = await infra.ownerPool.query(
@@ -151,13 +151,40 @@ describe('agents API (M2 AC 1)', () => {
     await infra.ownerPool.query(`INSERT INTO agent_versions (id, agent_id, version, definition, prompt_version_id) VALUES ($1,$2,'1.1.0',$3,$4)`, [
       newId(), rows[0].agent_id, def, rows[0].prompt_version_id,
     ]);
+    // The runtime ships only the deployed agents/ files: activating 1.1.0 would make every run fail AGENT_UNAVAILABLE.
     const act = await agent.post('/api/v1/agents/qa-engineer/versions/1.1.0/activate').set('x-csrf-token', csrf);
-    expect(act.status).toBe(200);
-    expect(act.body).toMatchObject({ key: 'qa-engineer', activeVersion: '1.1.0' });
+    expect(act.status).toBe(409);
+    expect(act.body).toMatchObject({ code: 'POLICY_DENIED', reason: 'VERSION_NOT_DEPLOYED' });
+    // Re-activating the deployed version is a no-op that succeeds.
+    const same = await agent.post('/api/v1/agents/qa-engineer/versions/1.0.0/activate').set('x-csrf-token', csrf);
+    expect(same.status).toBe(200);
+    expect(same.body).toMatchObject({ key: 'qa-engineer', activeVersion: '1.0.0' });
     const run = await createRun('qa-engineer');
-    const r = await infra.ownerPool.query('SELECT agent_version FROM agent_runs WHERE id = $1', [run.body.id]);
-    expect(r.rows[0].agent_version).toBe('1.1.0');
     const runs = await agent.get('/api/v1/agents/qa-engineer/runs');
     expect(runs.body.items.map((i: { id: string }) => i.id)).toContain(run.body.id);
+  });
+
+  it('a queued run pinned to a version that is no longer active is cancelled at claim with AGENT_VERSION_RETIRED (final review)', async () => {
+    const run = await createRun('echo');
+    expect(run.status).toBe(201);
+    // As after a redeploy that activated another version: point echo at a different (newly published) version row.
+    const { rows } = await infra.ownerPool.query(
+      `SELECT a.id AS agent_id, a.active_version_id, av.definition, av.prompt_version_id FROM agents a JOIN agent_versions av ON av.id = a.active_version_id WHERE a.key = 'echo'`,
+    );
+    const newVersion = newId();
+    await infra.ownerPool.query(`INSERT INTO agent_versions (id, agent_id, version, definition, prompt_version_id) VALUES ($1,$2,'0.2.0',$3,$4)`, [
+      newVersion, rows[0].agent_id, { ...rows[0].definition, version: '0.2.0' }, rows[0].prompt_version_id,
+    ]);
+    await infra.ownerPool.query('UPDATE agents SET active_version_id = $1 WHERE id = $2', [newVersion, rows[0].agent_id]);
+    try {
+      const res = await claim(run.body.id);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('RUN_NOT_CLAIMABLE');
+      const after = await agent.get(`/api/v1/runs/${run.body.id}`);
+      expect(after.body.status).toBe('CANCELLED');
+      expect(after.body.error).toMatchObject({ class: 'POLICY_DENIED', code: 'AGENT_VERSION_RETIRED' });
+    } finally {
+      await infra.ownerPool.query('UPDATE agents SET active_version_id = $1 WHERE id = $2', [rows[0].active_version_id, rows[0].agent_id]);
+    }
   });
 });

@@ -102,3 +102,18 @@ def test_registry_hashes_match_the_control_plane_rule() -> None:
     expected = hashlib.sha256(f"{constitution}\n\n---\n\n{prompt}".encode()).hexdigest()
     assert reg.get("echo").prompt_sha256 == expected
     assert len(reg.keys()) == 11
+
+
+def test_values_containing_braces_are_inserted_verbatim() -> None:
+    """Final review: a task title such as a Handlebars snippet is content, not a template tag."""
+    from aether_runtime.agents.template import render
+
+    values = {"task": {"title": "Render {{user.name}} in the header"}}
+    assert render("T: {{task.title}}", values) == "T: Render {{user.name}} in the header"
+
+
+def test_an_unbalanced_template_tag_is_still_an_error() -> None:
+    from aether_runtime.agents.template import TemplateError, render
+
+    with pytest.raises(TemplateError):
+        render("{{#task}}open but never closed", {"task": {"key": "A-1"}})
