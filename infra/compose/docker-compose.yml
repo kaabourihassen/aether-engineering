@@ -72,6 +72,8 @@ services:
       RUN_HEARTBEAT_INTERVAL_SECONDS: ${RUN_HEARTBEAT_INTERVAL_SECONDS:-5}
       RUN_LEASE_SECONDS: ${RUN_LEASE_SECONDS:-20}
       REAPER_INTERVAL_MS: ${REAPER_INTERVAL_MS:-5000}
+      # IN-24: one variable for both services: searches only compare vectors of this model.
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-large-en-v1.5}
     secrets: [db_app_password, redis_password, kek, token_signing_key, runtime_service_token, executor_service_token]
     ports: ["127.0.0.1:${AETHER_HTTP_PORT:-3000}:3000"]
     networks: [edge, core]
@@ -96,10 +98,13 @@ services:
       ANTHROPIC_API_KEY_FILE: /run/secrets/anthropic_api_key
       AGENTS_DIR: /app/agents
       RUNTIME_CONCURRENCY: "4"
+      EMBEDDINGS_URL: http://embeddings:80
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-large-en-v1.5}
     secrets: [redis_password, runtime_service_token, anthropic_api_key]
     networks: [core]
     depends_on:
       control-plane: { condition: service_healthy }
+      embeddings: { condition: service_healthy }
     healthcheck:
       test: ["CMD", "python", "-c", "import os,sys,time; p='/tmp/aether-runtime-healthy'; sys.exit(0 if os.path.exists(p) and time.time()-os.path.getmtime(p) < 60 else 1)"]
       interval: 15s
@@ -131,6 +136,21 @@ services:
       retries: 3
     restart: unless-stopped
 
+  # IN-24 (U-02): local embeddings. The model is downloaded once into embeddings-cache (~1.3 GB, needs internet on
+  # the first start); afterwards it starts offline. Internal only: no host port, reachable by the runtime on core.
+  embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.10
+    command: ["--model-id", "${EMBEDDING_MODEL:-BAAI/bge-large-en-v1.5}", "--port", "80"]
+    volumes: ["embeddings-cache:/data"]
+    networks: [core]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:80/health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15m # first start downloads the model
+      retries: 6
+    restart: unless-stopped
+
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.167.0
     command: ["--config=/etc/otelcol/config.yaml"]
@@ -153,6 +173,7 @@ networks:
 volumes:
   pgdata: {}
   redisdata: {}
+  embeddings-cache: {}
 
 secrets:
   db_owner_password: { file: ./secrets/db_owner_password }

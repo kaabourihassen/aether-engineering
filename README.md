@@ -42,6 +42,16 @@ docker compose -f infra/compose/docker-compose.yml up -d --force-recreate agent-
 
 Without a key, LLM agents end `needs_human` with `LLM_NOT_CONFIGURED`. The `echo` agent works either way. Model prices (used to enforce each run's cost limit) are at `GET/PUT /api/v1/settings/model-prices`. Models are chosen by alias in `MODEL_ALIASES`. `ANTHROPIC_API_KEY=... uv run pytest services/agent-runtime/tests/test_anthropic_live.py` makes one real call. Without a key it is skipped.
 
+### Memory (embeddings)
+
+Project memory is searched with local embeddings: the `embeddings` service runs Hugging Face Text Embeddings Inference with `BAAI/bge-large-en-v1.5` (1024 dimensions). It is internal only, with no host port.
+
+- **First start:** the model (~1.3 GB) is downloaded into the `embeddings-cache` volume, so the first `make up` needs internet access and can take several minutes. Later starts are offline.
+- **Resources:** expect about 2 GB of RAM for the service, and CPU load while documents are indexed. On a small Docker Desktop VM (8 GB), running the integration tests while the whole stack is up can starve their Postgres containers. Stop the service first (`docker compose -f infra/compose/docker-compose.yml stop embeddings`) or give Docker more memory.
+- **Changing the model:** set `EMBEDDING_MODEL` in `infra/compose/.env` (one variable for the control plane and the runtime). Existing chunks of the old model are then ignored until memory is re-indexed.
+
+Organization memory is seeded from `agents/policies/*.md` at boot. Without `EMBEDDINGS_URL` (for example a runtime started outside compose), memory is not indexed and runs get no memory client. `EMBEDDINGS_URL=... uv run pytest services/agent-runtime/tests/test_tei_live.py` checks a live server. Without it the test is skipped.
+
 ## Test
 
 ```sh
