@@ -32,3 +32,5 @@ Thumbs.db
 
 # Plan execution workspaces (superpowers)
 .superpowers/
+playwright-report/
+test-results/
