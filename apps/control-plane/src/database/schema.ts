@@ -134,6 +134,8 @@ export const runEvents = pgTable(
     payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
     occurredAt: tz('occurred_at').notNull(),
     receivedAt: tz('received_at').notNull().defaultNow(),
+    /** Insert order; the live stream's cursor (IN-40). */
+    seq: bigserial('seq', { mode: 'number' }).notNull(),
   },
   (t) => [primaryKey({ columns: [t.runId, t.id] })],
 );

@@ -86,7 +86,7 @@ export const RunResponse = z.strictObject({
   createdBy: json, queuedAt: ts, claimedAt: ts.nullable(), startedAt: ts.nullable(), finishedAt: ts.nullable(), updatedAt: ts, version: z.number().int(),
 });
 export const RunEventResponse = z.strictObject({
-  runId: id, id, step: z.number().int(), type: z.string(), payload: json, occurredAt: ts, receivedAt: ts,
+  runId: id, id, step: z.number().int(), type: z.string(), payload: json, occurredAt: ts, receivedAt: ts, seq: z.number().int(),
 });
 
 export const AgentSummaryResponse = z.strictObject({

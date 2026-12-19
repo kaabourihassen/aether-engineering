@@ -58,6 +58,8 @@ const EnvSchema = z.object({
   BACKGROUND_JOBS: bool.default(true),
   /** IN-39: check every public response against its route contract (on in tests; off in production). */
   API_VALIDATE_RESPONSES: bool.default(false),
+  /** IN-40: how often a run live stream polls for new events. */
+  STREAM_POLL_MS: z.coerce.number().int().min(50).max(10_000).default(500),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().url().optional(),
   /** Agent definitions + prompts (IN-18). Default: the repository's agents/ (src/config → repo root). */
   AGENTS_DIR: z.string().default(resolve(import.meta.dirname, '..', '..', '..', '..', 'agents')),

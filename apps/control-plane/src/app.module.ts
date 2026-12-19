@@ -23,6 +23,7 @@ import { TasksModule } from './tasks/tasks.module.js';
 import { WorkflowModule } from './workflow/workflow.module.js';
 import { loggerParams } from './telemetry/logger.js';
 import { OpenApiModule } from './openapi/openapi.module.js';
+import { RealtimeModule } from './realtime/realtime.module.js';
 import { collectControllers } from './openapi/openapi.builder.js';
 
 @Module({})
@@ -52,6 +53,7 @@ export class AppModule {
         AgentsModule,
         AgentsApiModule,
         MemoryModule,
+        RealtimeModule,
         OpenApiModule.forRoot(() => collectControllers(app)),
         ...(opts.extraModules ?? []),
       ],
