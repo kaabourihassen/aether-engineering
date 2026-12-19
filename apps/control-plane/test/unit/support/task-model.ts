@@ -47,7 +47,7 @@ export function arbEvidence(): fc.Arbitrary<EvidenceFacts> {
       { freq: 6 },
     ),
     merge: fc.option(fc.record({ mergedSha: sha(), approvalBoundSha: sha(), approvedByHuman: mostly() }), { freq: 6 }),
-  }) as fc.Arbitrary<EvidenceFacts>;
+  });
 }
 
 /** World facts for one step; `task` is overwritten by the model's persistent state. */
