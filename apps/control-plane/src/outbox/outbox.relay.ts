@@ -87,6 +87,11 @@ export class OutboxRelay implements OnApplicationBootstrap, OnApplicationShutdow
     const parent = propagation.extract(context.active(), typeof tp === 'string' ? { traceparent: tp } : {});
     await tracer.startActiveSpan(`outbox.dispatch ${row.destination}`, { kind: SpanKind.PRODUCER }, parent, async (span) => {
       try {
+        if (row.destination.startsWith('workflow:')) {
+          // No consumers yet (M2b+): accept the effect so it is recorded as dispatched rather than retried forever.
+          this.logger.log(`outbox ${row.id}: ${row.destination} has no consumer yet; marked dispatched`);
+          return;
+        }
         if (row.destination !== 'queue:agent-runs') throw new Error(`Unknown outbox destination ${row.destination}`);
         const carrier: Record<string, string> = {};
         propagation.inject(context.active(), carrier);
