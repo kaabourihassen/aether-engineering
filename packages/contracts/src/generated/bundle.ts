@@ -1570,6 +1570,29 @@ export const contractsBundle = {
             },
             "fallback": {
               "type": "string"
+            },
+            "models": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "primary"
+              ],
+              "description": "Provider model ids the aliases resolved to at run creation (U-01)",
+              "properties": {
+                "primary": {
+                  "type": "string"
+                },
+                "fallback": {
+                  "type": "string"
+                }
+              }
+            },
+            "effort": {
+              "enum": [
+                "low",
+                "medium",
+                "high"
+              ]
             }
           }
         }
@@ -1627,6 +1650,36 @@ export const contractsBundle = {
           "items": {
             "type": "string"
           }
+        },
+        "pricing": {
+          "type": "object",
+          "description": "Prices per model for the runtime's own limit checks (IN-19); the control plane recomputes authoritative cost",
+          "additionalProperties": {
+            "$ref": "#/$defs/ModelPrice"
+          }
+        }
+      }
+    },
+    "ModelPrice": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "inputPerMtok",
+        "outputPerMtok",
+        "cachedInputPerMtok"
+      ],
+      "properties": {
+        "inputPerMtok": {
+          "type": "number",
+          "minimum": 0
+        },
+        "outputPerMtok": {
+          "type": "number",
+          "minimum": 0
+        },
+        "cachedInputPerMtok": {
+          "type": "number",
+          "minimum": 0
         }
       }
     },

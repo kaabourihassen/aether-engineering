@@ -1,4 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { AgentRegistryService } from '../agents/agent-registry.service.js';
+import { resolveModelPolicy, UnknownModelAlias } from '../agents/model-policy.js';
+import { PricingService, type RunPrice } from '../agents/pricing.service.js';
 import {
   type AgentRunResult,
   assertContract,
@@ -18,9 +21,8 @@ import { ProblemException, problems } from '../common/problem.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import { isUniqueViolation } from '../database/pg-errors.js';
-import { type AgentRunRow, agentRuns, deadLetters, type RunStatus, runEvents } from '../database/schema.js';
+import { type AgentRunRow, agentRuns, agents, deadLetters, type RunStatus, runEvents } from '../database/schema.js';
 import { currentTraceparent, OutboxService } from '../outbox/outbox.service.js';
-import { findAgent } from './agent-catalog.js';
 import { canTransition, infraRetryDelayMs, isActive, statusFromResult, TERMINAL_STATUSES } from './run-state.js';
 
 const TOKEN_RENEW_BEFORE_MS = 5 * 60_000;
@@ -39,18 +41,19 @@ export class RunsService {
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
     private readonly tokens: CapabilityTokensService,
+    private readonly registry: AgentRegistryService,
+    private readonly pricing: PricingService,
   ) {}
 
   // ───────────────────────── Public (Product Owner) ─────────────────────────
 
   async create(userId: string, body: CreateRunInput, idempotencyKey: string): Promise<{ run: AgentRunRow; created: boolean }> {
-    const agent = findAgent(body.agentKey);
-    if (!agent) throw problems.validation([{ path: 'agentKey', message: `Unknown agent "${body.agentKey}"` }]);
     const key = `api:${userId}:${idempotencyKey}`;
     const requestHash = sha256Hex(canonicalJson(body));
 
     const existing = await this.findByIdempotencyKey(key);
     if (existing) return this.idempotentReplay(existing, requestHash);
+    const agent = await this.resolveAgentForRun(body.agentKey);
 
     const id = newId();
     const actor: Actor = { type: 'human', userId };
@@ -63,6 +66,7 @@ export class RunsService {
             rootRunId: id,
             agentKey: agent.key,
             agentVersion: agent.version,
+            agentVersionId: agent.versionId,
             promptSha256: agent.promptSha256,
             outputSchema: agent.outputSchema,
             modelPolicy: agent.modelPolicy,
@@ -99,11 +103,11 @@ export class RunsService {
     return run;
   }
 
-  list(opts: { limit: number; rootRunId?: string }): Promise<AgentRunRow[]> {
+  list(opts: { limit: number; rootRunId?: string; agentKey?: string }): Promise<AgentRunRow[]> {
     return this.db
       .select()
       .from(agentRuns)
-      .where(opts.rootRunId ? eq(agentRuns.rootRunId, opts.rootRunId) : undefined)
+      .where(and(opts.rootRunId ? eq(agentRuns.rootRunId, opts.rootRunId) : undefined, opts.agentKey ? eq(agentRuns.agentKey, opts.agentKey) : undefined))
       .orderBy(opts.rootRunId ? asc(agentRuns.attempt) : desc(agentRuns.queuedAt))
       .limit(opts.limit);
   }
@@ -153,11 +157,20 @@ export class RunsService {
   // ───────────────────────── Internal (agent runtime) ─────────────────────────
 
   async claim(runId: string, workerId: string): Promise<ClaimResponse> {
-    return this.db.transaction(async (tx) => {
+    const outcome = await this.db.transaction(async (tx) => {
       const run = await this.lock(tx, runId);
       const reclaim = run.status === 'CLAIMED' && run.workerId === workerId; // lost claim response, same worker retries
       if (run.status !== 'QUEUED' && !reclaim) {
         throw problems.conflict('RUN_NOT_CLAIMABLE', `Run is ${run.status}`, { status: run.status });
+      }
+      // IN-22: a queued run of an agent disabled since creation is cancelled, never executed. The cancellation must
+      // commit, so the refusal is thrown after the transaction.
+      const [agentRow] = await tx.select({ enabled: agents.enabled }).from(agents).where(eq(agents.key, run.agentKey));
+      if (agentRow && !agentRow.enabled && run.status === 'QUEUED') {
+        const error = { class: 'POLICY_DENIED', code: 'AGENT_DISABLED', message: `Agent ${run.agentKey} is disabled` };
+        await this.setStatus(tx, run, 'CANCELLED', { error, finishedAt: new Date() });
+        await this.audit.append(tx, { actor: { type: 'service', service: 'agent_runtime' }, action: 'run.cancelled', subject: { type: 'agent_run', id: runId }, data: { reason: 'AGENT_DISABLED' } });
+        return { refused: true as const, agentKey: run.agentKey };
       }
       const now = new Date();
       const leaseExpiresAt = new Date(now.getTime() + this.config.RUN_LEASE_SECONDS * 1000);
@@ -168,7 +181,8 @@ export class RunsService {
         await this.audit.append(tx, { actor: { type: 'service', service: 'agent_runtime' }, action: 'run.claimed', subject: { type: 'agent_run', id: runId }, data: { workerId, attempt: run.attempt } });
       }
       const { token } = await this.issueToken(updated);
-      return assertContract('ClaimResponse', {
+      const pricing = await this.pricingFor(updated, tx);
+      return { refused: false as const, response: assertContract('ClaimResponse', {
         run: {
           runId: updated.id,
           attempt: updated.attempt,
@@ -186,11 +200,65 @@ export class RunsService {
           input: updated.input,
           limits: updated.limits,
           allowedTools: updated.allowedTools,
+          ...(pricing ? { pricing } : {}),
         },
         capabilityToken: token,
         lease: { expiresAt: leaseExpiresAt.toISOString(), heartbeatIntervalSec: this.config.RUN_HEARTBEAT_INTERVAL_SECONDS },
-      });
+      }) };
     });
+    if (outcome.refused) throw problems.conflict('RUN_NOT_CLAIMABLE', `Agent ${outcome.agentKey} is disabled; the run was cancelled`, { status: 'CANCELLED', reason: 'AGENT_DISABLED' });
+    return outcome.response;
+  }
+
+  /** Resolves the active version of an agent into what a run stores (IN-18, IN-21, IN-22). */
+  private async resolveAgentForRun(key: string) {
+    let resolved;
+    try {
+      resolved = await this.registry.resolve(key);
+    } catch (e) {
+      if (e instanceof ProblemException && e.getStatus() === 404) throw problems.validation([{ path: 'agentKey', message: `Unknown agent "${key}"` }]);
+      throw e;
+    }
+    const def = resolved.definition;
+    if (!resolved.enabled) throw problems.conflict('POLICY_DENIED', `Agent ${key} is disabled`);
+    let model;
+    try {
+      model = resolveModelPolicy(def.model_policy, this.config.MODEL_ALIASES);
+    } catch (e) {
+      if (e instanceof UnknownModelAlias) throw problems.conflict('POLICY_DENIED', e.message);
+      throw e;
+    }
+    if (def.limits.max_cost_usd > 0) {
+      for (const ref of model.refs) {
+        if (!(await this.pricing.priceFor(ref.provider, ref.model))) {
+          throw problems.conflict('POLICY_DENIED', `No price for model ${ref.provider}/${ref.model}: the run's cost limit could not be enforced (IN-21)`);
+        }
+      }
+    }
+    return {
+      key: def.key,
+      version: def.version,
+      versionId: resolved.version.id,
+      promptSha256: resolved.promptSha256,
+      outputSchema: def.output_schema,
+      modelPolicy: model.policy,
+      limits: { maxSteps: def.limits.max_steps, maxCostUsd: def.limits.max_cost_usd, wallClockSec: def.limits.wall_clock_s, maxOutputTokens: def.limits.max_output_tokens },
+      tools: def.tools,
+    };
+  }
+
+  /** IN-19: prices the runtime uses for its own limit checks, keyed by model id. */
+  private async pricingFor(run: AgentRunRow, tx: Tx): Promise<Record<string, RunPrice> | undefined> {
+    const models = run.modelPolicy.models;
+    if (!models) return undefined;
+    const out: Record<string, RunPrice> = {};
+    for (const [alias, model] of [[run.modelPolicy.primary, models.primary], [run.modelPolicy.fallback, models.fallback]] as const) {
+      if (!alias || !model) continue;
+      const ref = this.config.MODEL_ALIASES[alias];
+      const row = await this.pricing.priceFor(ref?.provider ?? 'anthropic', model, new Date(), tx);
+      if (row) out[model] = PricingService.toRunPrice(row);
+    }
+    return out;
   }
 
   async heartbeat(cap: VerifiedCapability, runId: string, body: HeartbeatRequest): Promise<HeartbeatResponse> {

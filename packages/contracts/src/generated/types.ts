@@ -492,6 +492,14 @@ export interface RunAgent {
   modelPolicy: {
     primary: string;
     fallback?: string;
+    /**
+     * Provider model ids the aliases resolved to at run creation (U-01)
+     */
+    models?: {
+      primary: string;
+      fallback?: string;
+    };
+    effort?: 'low' | 'medium' | 'high';
   };
 }
 /**
@@ -512,6 +520,21 @@ export interface RunSpec {
   };
   limits: RunLimits;
   allowedTools: string[];
+  /**
+   * Prices per model for the runtime's own limit checks (IN-19); the control plane recomputes authoritative cost
+   */
+  pricing?: {
+    [k: string]: ModelPrice | undefined;
+  };
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "ModelPrice".
+ */
+export interface ModelPrice {
+  inputPerMtok: number;
+  outputPerMtok: number;
+  cachedInputPerMtok: number;
 }
 /**
  * This interface was referenced by `AetherContracts`'s JSON-Schema

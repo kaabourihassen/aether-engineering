@@ -1,13 +1,14 @@
 import { Inject, Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import type { AgentDefinition } from '@aether/contracts';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, isNull, sql } from 'drizzle-orm';
+import type { Actor } from '../audit/audit-hash.js';
 import { AuditService } from '../audit/audit.service.js';
 import { canonicalJson } from '../common/canonical-json.js';
 import { newId, sha256Hex } from '../common/ids.js';
 import { problems } from '../common/problem.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db } from '../database/database.module.js';
-import { type AgentRow, agents, type AgentVersionRow, agentVersions, promptVersions } from '../database/schema.js';
+import { type AgentRow, agentRuns, agents, type AgentVersionRow, agentVersions, promptVersions } from '../database/schema.js';
 import { type AgentFileSet, loadAgentFiles } from './agent-files.js';
 
 export class AgentVersionConflict extends Error {
@@ -122,5 +123,92 @@ export class AgentRegistryService implements OnApplicationBootstrap {
       definition: row.version.definition as unknown as AgentDefinition,
       promptSha256: row.sha,
     };
+  }
+
+  /** GET /agents: one row per agent with its active version and 7-day run stats. */
+  async list() {
+    const rows = await this.db
+      .select({ agent: agents, version: agentVersions, sha: promptVersions.sha256 })
+      .from(agents)
+      .innerJoin(agentVersions, eq(agentVersions.id, agents.activeVersionId))
+      .innerJoin(promptVersions, eq(promptVersions.id, agentVersions.promptVersionId))
+      .orderBy(asc(agents.key));
+    const since = new Date(Date.now() - 7 * 24 * 3600 * 1000);
+    const stats = await this.db
+      .select({
+        key: agentRuns.agentKey,
+        runs: sql<number>`count(*)::int`,
+        succeeded: sql<number>`count(*) FILTER (WHERE ${agentRuns.status} = 'SUCCEEDED')::int`,
+        finished: sql<number>`count(*) FILTER (WHERE ${agentRuns.status} IN ('SUCCEEDED','FAILED','NEEDS_HUMAN','BLOCKED','LOST'))::int`,
+      })
+      .from(agentRuns)
+      .where(gte(agentRuns.queuedAt, since))
+      .groupBy(agentRuns.agentKey);
+    const byKey = new Map(stats.map((s) => [s.key, s]));
+    return rows.map((r) => {
+      const def = r.version.definition as unknown as AgentDefinition;
+      const st = byKey.get(r.agent.key);
+      return {
+        key: r.agent.key,
+        displayName: r.agent.displayName,
+        roleClass: r.agent.roleClass,
+        enabled: r.agent.enabled,
+        activeVersion: r.version.version,
+        promptSha256: r.sha,
+        outputSchema: def.output_schema,
+        modelPolicy: def.model_policy,
+        runs7d: st?.runs ?? 0,
+        successRate7d: st && st.finished > 0 ? st.succeeded / st.finished : null,
+      };
+    });
+  }
+
+  /** GET /agents/{key}: definition, prompt text and version history. Never secrets (there are none here). */
+  async detail(key: string) {
+    const r = await this.resolve(key);
+    const [prompt] = await this.db.select({ body: promptVersions.body }).from(promptVersions).where(eq(promptVersions.id, r.version.promptVersionId));
+    const versions = await this.db
+      .select({ id: agentVersions.id, version: agentVersions.version, publishedAt: agentVersions.publishedAt })
+      .from(agentVersions)
+      .where(eq(agentVersions.agentId, r.agent.id))
+      .orderBy(desc(agentVersions.publishedAt));
+    return {
+      key: r.agent.key,
+      displayName: r.agent.displayName,
+      roleClass: r.agent.roleClass,
+      enabled: r.enabled,
+      activeVersion: r.version.version,
+      promptSha256: r.promptSha256,
+      definition: r.definition,
+      prompt: prompt?.body ?? '',
+      versions: versions.map((v) => ({ version: v.version, publishedAt: v.publishedAt, active: v.id === r.version.id })),
+    };
+  }
+
+  async setEnabled(key: string, enabled: boolean, actor: Actor) {
+    await this.db.transaction(async (tx) => {
+      const [agent] = await tx.select().from(agents).where(eq(agents.key, key)).for('update');
+      if (!agent) throw problems.notFound(`Agent ${key}`);
+      if (agent.enabled === enabled) return;
+      await tx.update(agents).set({ enabled, updatedAt: new Date() }).where(eq(agents.id, agent.id));
+      await this.audit.append(tx, { actor, action: enabled ? 'agent.enabled' : 'agent.disabled', subject: { type: 'agent', id: agent.id }, data: { key } });
+    });
+    return this.detail(key);
+  }
+
+  async activate(key: string, version: string, actor: Actor) {
+    await this.db.transaction(async (tx) => {
+      const [agent] = await tx.select().from(agents).where(eq(agents.key, key)).for('update');
+      if (!agent) throw problems.notFound(`Agent ${key}`);
+      const [v] = await tx
+        .select({ id: agentVersions.id })
+        .from(agentVersions)
+        .where(and(eq(agentVersions.agentId, agent.id), eq(agentVersions.version, version)));
+      if (!v) throw problems.notFound(`Agent version ${key}@${version}`);
+      if (agent.activeVersionId === v.id) return;
+      await tx.update(agents).set({ activeVersionId: v.id, updatedAt: new Date() }).where(eq(agents.id, agent.id));
+      await this.audit.append(tx, { actor, action: 'agent.version_activated', subject: { type: 'agent', id: agent.id }, data: { key, version } });
+    });
+    return this.detail(key);
   }
 }

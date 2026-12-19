@@ -2,6 +2,7 @@
  * Drizzle table definitions. MUST mirror migrations/*.sql (SQL is authoritative; this is the typed view).
  * test/integration/schema-sync.test.ts checks the columns against the live migrated database.
  */
+import type { RunModelPolicy } from '../agents/model-policy.js';
 import {
   bigint,
   bigserial,
@@ -75,7 +76,7 @@ export const agentRuns = pgTable('agent_runs', {
   agentVersionId: uuid('agent_version_id'),
   promptSha256: text('prompt_sha256').notNull(),
   outputSchema: text('output_schema').notNull(),
-  modelPolicy: jsonb('model_policy').$type<{ primary: string; fallback?: string }>().notNull(),
+  modelPolicy: jsonb('model_policy').$type<RunModelPolicy>().notNull(),
   purpose: text('purpose').notNull(),
   attempt: integer('attempt').notNull().default(1),
   maxAttempts: integer('max_attempts').notNull(),

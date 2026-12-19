@@ -637,6 +637,15 @@ class RunLimits(BaseModel):
     max_output_tokens: Annotated[int, Field(alias="maxOutputTokens", ge=1)]
 
 
+class Models(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    primary: str
+    fallback: str | None = None
+
+
 class ModelPolicy1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -644,6 +653,13 @@ class ModelPolicy1(BaseModel):
     )
     primary: str
     fallback: str | None = None
+    models: Annotated[
+        Models | None,
+        Field(
+            description="Provider model ids the aliases resolved to at run creation (U-01)"
+        ),
+    ] = None
+    effort: Literal["low", "medium", "high"] | None = None
 
 
 class RunAgent(BaseModel):
@@ -658,22 +674,14 @@ class RunAgent(BaseModel):
     model_policy: Annotated[ModelPolicy1, Field(alias="modelPolicy")]
 
 
-class RunSpec(BaseModel):
+class ModelPrice(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         populate_by_name=True,
     )
-    run_id: Annotated[UUID, Field(alias="runId")]
-    attempt: Annotated[int, Field(ge=1)]
-    resume_from_checkpoint: Annotated[bool, Field(alias="resumeFromCheckpoint")]
-    agent: RunAgent
-    project_id: Annotated[UUID | None, Field(alias="projectId")] = None
-    task_id: Annotated[UUID | None, Field(alias="taskId")] = None
-    workspace_id: Annotated[UUID | None, Field(alias="workspaceId")] = None
-    purpose: Annotated[str, Field(min_length=1)]
-    input: dict[str, Any]
-    limits: RunLimits
-    allowed_tools: Annotated[list[str], Field(alias="allowedTools")]
+    input_per_mtok: Annotated[float, Field(alias="inputPerMtok", ge=0.0)]
+    output_per_mtok: Annotated[float, Field(alias="outputPerMtok", ge=0.0)]
+    cached_input_per_mtok: Annotated[float, Field(alias="cachedInputPerMtok", ge=0.0)]
 
 
 class Lease(BaseModel):
@@ -683,16 +691,6 @@ class Lease(BaseModel):
     )
     expires_at: Annotated[AwareDatetime, Field(alias="expiresAt")]
     heartbeat_interval_sec: Annotated[int, Field(alias="heartbeatIntervalSec", ge=1)]
-
-
-class ClaimResponse(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        populate_by_name=True,
-    )
-    run: RunSpec
-    capability_token: Annotated[str, Field(alias="capabilityToken")]
-    lease: Lease
 
 
 class HeartbeatRequest(BaseModel):
@@ -900,3 +898,37 @@ class WorkerHeartbeat(BaseModel):
     capacity: Annotated[int, Field(ge=0)]
     in_flight: Annotated[int, Field(alias="inFlight", ge=0)]
     meta: dict[str, Any] | None = None
+
+
+class RunSpec(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    run_id: Annotated[UUID, Field(alias="runId")]
+    attempt: Annotated[int, Field(ge=1)]
+    resume_from_checkpoint: Annotated[bool, Field(alias="resumeFromCheckpoint")]
+    agent: RunAgent
+    project_id: Annotated[UUID | None, Field(alias="projectId")] = None
+    task_id: Annotated[UUID | None, Field(alias="taskId")] = None
+    workspace_id: Annotated[UUID | None, Field(alias="workspaceId")] = None
+    purpose: Annotated[str, Field(min_length=1)]
+    input: dict[str, Any]
+    limits: RunLimits
+    allowed_tools: Annotated[list[str], Field(alias="allowedTools")]
+    pricing: Annotated[
+        dict[str, ModelPrice] | None,
+        Field(
+            description="Prices per model for the runtime's own limit checks (IN-19); the control plane recomputes authoritative cost"
+        ),
+    ] = None
+
+
+class ClaimResponse(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    run: RunSpec
+    capability_token: Annotated[str, Field(alias="capabilityToken")]
+    lease: Lease
