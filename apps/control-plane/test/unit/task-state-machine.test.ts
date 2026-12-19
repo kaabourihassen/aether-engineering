@@ -1,0 +1,276 @@
+import type { TaskStatus } from '../../src/database/schema.js';
+import { actorClass } from '../../src/workflow/actor-class.js';
+import { decide, type EvidenceFacts, type TaskFacts, TERMINAL } from '../../src/workflow/task-state-machine.js';
+
+type Over = Partial<TaskFacts['task']> & Partial<Omit<TaskFacts, 'task'>>;
+const TASK_KEYS = ['kind', 'status', 'statusBeforeBlock', 'blockedReason', 'reviewCycles', 'qaCycles', 'requiredRole', 'createdByPO'];
+
+/** Minimal facts under which every M2-reachable guard passes; tests override one thing at a time. */
+function f(over: Over = {}): TaskFacts {
+  const facts: TaskFacts = {
+    task: { kind: 'task', status: 'CREATED', statusBeforeBlock: null, blockedReason: null, reviewCycles: 0, qaCycles: 0, requiredRole: 'backend', createdByPO: true },
+    parentPlanApproved: false,
+    criteriaCount: 1,
+    repository: { enabled: true },
+    dependencyStatuses: [],
+    pendingScopeChange: false,
+    projectPaused: false,
+    assignedAuthor: null,
+    evidence: null,
+    approval: null,
+  };
+  for (const [k, v] of Object.entries(over)) {
+    if (TASK_KEYS.includes(k)) (facts.task as Record<string, unknown>)[k] = v;
+    else (facts as unknown as Record<string, unknown>)[k] = v;
+  }
+  return facts;
+}
+
+const SHA = 'a'.repeat(40);
+function ev(over: Partial<EvidenceFacts> = {}): EvidenceFacts {
+  return {
+    headSha: SHA,
+    testRunsGreenOnHead: true,
+    prExistsOnHead: true,
+    review: { outcome: 'APPROVED', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0 },
+    secVerdict: null,
+    qa: { verdict: 'PASSED', headSha: SHA, allCriteriaVerified: true, bugCount: 0 },
+    merge: { mergedSha: SHA, approvalBoundSha: SHA, approvedByHuman: true },
+    ...over,
+  };
+}
+const approved = (kind: string) => ({ kind, status: 'approved' as const, decidedByHuman: true });
+const ok = (to: TaskStatus) => ({ ok: true, to });
+const denied = (code: string) => ({ ok: false, code });
+
+describe('actorClass', () => {
+  it('maps actors to classes', () => {
+    expect(actorClass({ type: 'human', userId: 'u' }, null)).toBe('PO');
+    expect(actorClass({ type: 'system', component: 'scheduler' }, null)).toBe('SYS');
+    expect(actorClass({ type: 'service', service: 'executor' }, null)).toBe('SYS');
+    expect(actorClass({ type: 'agent', agent: 'project-manager', runId: 'r' }, null)).toBe('PM');
+    expect(actorClass({ type: 'agent', agent: 'tech-lead', runId: 'r' }, null)).toBe('TL');
+    expect(actorClass({ type: 'agent', agent: 'code-reviewer', runId: 'r' }, null)).toBe('REV');
+    expect(actorClass({ type: 'agent', agent: 'qa-engineer', runId: 'r' }, null)).toBe('QA');
+    expect(actorClass({ type: 'agent', agent: 'security-engineer', runId: 'r' }, null)).toBe('SEC');
+    expect(actorClass({ type: 'agent', agent: 'backend-developer', runId: 'r' }, 'backend-developer')).toBe('DEV');
+  });
+  it('an unassigned developer and anonymous callers have no class', () => {
+    expect(actorClass({ type: 'agent', agent: 'backend-developer', runId: 'r' }, null)).toBeNull();
+    expect(actorClass({ type: 'agent', agent: 'frontend-developer', runId: 'r' }, 'backend-developer')).toBeNull();
+    expect(actorClass({ type: 'anonymous' }, null)).toBeNull();
+  });
+});
+
+describe('decide — transition table (doc 12 §2)', () => {
+  it('T1 CREATED → PLANNING needs an approved parent plan or PO creation', () => {
+    expect(decide(f(), 'PLANNING', 'PM')).toMatchObject({ ...ok('PLANNING'), transition: 'T1' });
+    expect(decide(f({ createdByPO: false, parentPlanApproved: true }), 'PLANNING', 'TL')).toMatchObject(ok('PLANNING'));
+    expect(decide(f({ createdByPO: false }), 'PLANNING', 'SYS')).toMatchObject(denied('GUARD_FAILED'));
+    expect(decide(f(), 'PLANNING', 'DEV')).toMatchObject(denied('ACTOR_NOT_PERMITTED'));
+  });
+
+  it('T2 PLANNING → READY guards', () => {
+    const p = { status: 'PLANNING' as const };
+    const r = decide(f(p), 'READY', 'TL');
+    expect(r).toMatchObject({ ...ok('READY'), transition: 'T2' });
+    expect(r.ok && r.effects.map((e) => e.type)).toEqual(['scheduler.notify']);
+    expect(decide(f({ ...p, dependencyStatuses: ['MERGED', 'DONE'] }), 'READY', 'PO').ok).toBe(true);
+    expect(decide(f({ ...p, criteriaCount: 0 }), 'READY', 'TL')).toMatchObject(denied('GUARD_FAILED'));
+    expect(decide(f({ ...p, dependencyStatuses: ['IN_PROGRESS'] }), 'READY', 'TL').ok).toBe(false);
+    expect(decide(f({ ...p, requiredRole: null }), 'READY', 'TL').ok).toBe(false);
+    expect(decide(f({ ...p, repository: null }), 'READY', 'TL').ok).toBe(false);
+    expect(decide(f({ ...p, repository: { enabled: false } }), 'READY', 'TL').ok).toBe(false);
+    expect(decide(f({ ...p, pendingScopeChange: true }), 'READY', 'TL').ok).toBe(false);
+    expect(decide(f(p), 'READY', 'PM')).toMatchObject(denied('ACTOR_NOT_PERMITTED'));
+  });
+
+  it('T3 READY → ASSIGNED needs an assignment and an active project', () => {
+    expect(decide(f({ status: 'READY', assignedAuthor: 'backend-developer' }), 'ASSIGNED', 'SYS')).toMatchObject({ ...ok('ASSIGNED'), transition: 'T3' });
+    expect(decide(f({ status: 'READY' }), 'ASSIGNED', 'SYS')).toMatchObject(denied('GUARD_FAILED')); // IN-14
+    expect(decide(f({ status: 'READY', assignedAuthor: 'backend-developer', projectPaused: true }), 'ASSIGNED', 'SYS').ok).toBe(false);
+    expect(decide(f({ status: 'READY', assignedAuthor: 'backend-developer' }), 'ASSIGNED', 'PO')).toMatchObject(denied('ACTOR_NOT_PERMITTED'));
+  });
+
+  it('T4 ASSIGNED → IN_PROGRESS needs workspace evidence (fails closed until M3)', () => {
+    const a = { status: 'ASSIGNED' as const, assignedAuthor: 'backend-developer' };
+    expect(decide(f({ ...a, evidence: ev() }), 'IN_PROGRESS', 'SYS')).toMatchObject({ ...ok('IN_PROGRESS'), transition: 'T4' });
+    expect(decide(f(a), 'IN_PROGRESS', 'SYS')).toMatchObject(denied('GUARD_FAILED'));
+  });
+
+  it('T5 IN_PROGRESS → IMPLEMENTATION_COMPLETE: author only, green tests on head', () => {
+    const s = { status: 'IN_PROGRESS' as const, assignedAuthor: 'backend-developer' };
+    expect(decide(f({ ...s, evidence: ev() }), 'IMPLEMENTATION_COMPLETE', 'DEV')).toMatchObject({ ...ok('IMPLEMENTATION_COMPLETE'), transition: 'T5' });
+    expect(decide(f({ status: 'IN_PROGRESS' }), 'IMPLEMENTATION_COMPLETE', 'DEV')).toMatchObject(denied('GUARD_FAILED')); // IN-13
+    expect(decide(f({ ...s, evidence: ev({ testRunsGreenOnHead: false }) }), 'IMPLEMENTATION_COMPLETE', 'DEV').ok).toBe(false);
+    expect(decide(f({ ...s, evidence: ev() }), 'IMPLEMENTATION_COMPLETE', 'SYS')).toMatchObject(denied('ACTOR_NOT_PERMITTED'));
+  });
+
+  it('T6 IMPLEMENTATION_COMPLETE → PR_OPEN needs a PR on head', () => {
+    const s = { status: 'IMPLEMENTATION_COMPLETE' as const };
+    const r = decide(f({ ...s, evidence: ev() }), 'PR_OPEN', 'SYS');
+    expect(r).toMatchObject({ ...ok('PR_OPEN'), transition: 'T6' });
+    expect(r.ok && r.effects.map((e) => e.type)).toContain('runs.review');
+    expect(decide(f({ ...s, evidence: ev({ prExistsOnHead: false }) }), 'PR_OPEN', 'SYS').ok).toBe(false);
+  });
+
+  it('T7 PR_OPEN → IN_REVIEW', () => {
+    expect(decide(f({ status: 'PR_OPEN', evidence: ev() }), 'IN_REVIEW', 'SYS')).toMatchObject({ ...ok('IN_REVIEW'), transition: 'T7' });
+    expect(decide(f({ status: 'PR_OPEN' }), 'IN_REVIEW', 'SYS').ok).toBe(false);
+  });
+
+  it('T8 IN_REVIEW → REVIEW_APPROVED: no self-approval, same SHA, no blockers, security not blocking', () => {
+    const s = { status: 'IN_REVIEW' as const };
+    expect(decide(f({ ...s, evidence: ev() }), 'REVIEW_APPROVED', 'SYS')).toMatchObject({ ...ok('REVIEW_APPROVED'), transition: 'T8' });
+    const self = ev({ review: { outcome: 'APPROVED', headSha: SHA, reviewer: 'backend-developer', author: 'backend-developer', blockingFindings: 0 } });
+    expect(decide(f({ ...s, evidence: self }), 'REVIEW_APPROVED', 'SYS')).toMatchObject(denied('GUARD_FAILED'));
+    const stale = ev({ review: { outcome: 'APPROVED', headSha: 'b'.repeat(40), reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0 } });
+    expect(decide(f({ ...s, evidence: stale }), 'REVIEW_APPROVED', 'SYS').ok).toBe(false);
+    const blocking = ev({ review: { outcome: 'APPROVED_WITH_COMMENTS', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 1 } });
+    expect(decide(f({ ...s, evidence: blocking }), 'REVIEW_APPROVED', 'SYS').ok).toBe(false);
+    expect(decide(f({ ...s, evidence: ev({ secVerdict: 'BLOCK' }) }), 'REVIEW_APPROVED', 'SYS').ok).toBe(false);
+  });
+
+  it('T9 IN_REVIEW → CHANGES_REQUESTED increments review_cycles', () => {
+    const cr = ev({ review: { outcome: 'CHANGES_REQUESTED', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 2 } });
+    expect(decide(f({ status: 'IN_REVIEW', evidence: cr }), 'CHANGES_REQUESTED', 'SYS')).toMatchObject({ ...ok('CHANGES_REQUESTED'), transition: 'T9', increments: { reviewCycles: 1 } });
+    expect(decide(f({ status: 'IN_REVIEW', evidence: ev({ secVerdict: 'BLOCK' }) }), 'CHANGES_REQUESTED', 'SYS').ok).toBe(true);
+    expect(decide(f({ status: 'IN_REVIEW', evidence: ev() }), 'CHANGES_REQUESTED', 'SYS').ok).toBe(false);
+  });
+
+  it('T10 IN_REVIEW → REJECTED needs PO confirmation', () => {
+    const rej = ev({ review: { outcome: 'REJECTED', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0 } });
+    expect(decide(f({ status: 'IN_REVIEW', evidence: rej, approval: approved('scope_change') }), 'REJECTED', 'SYS')).toMatchObject({ ...ok('REJECTED'), transition: 'T10' });
+    expect(decide(f({ status: 'IN_REVIEW', evidence: rej }), 'REJECTED', 'SYS').ok).toBe(false);
+  });
+
+  it('T11 CHANGES_REQUESTED → IN_PROGRESS, redirected to BLOCKED(ESCALATED) at 3 cycles', () => {
+    expect(decide(f({ status: 'CHANGES_REQUESTED', reviewCycles: 2 }), 'IN_PROGRESS', 'SYS')).toMatchObject({ ...ok('IN_PROGRESS'), transition: 'T11' });
+    expect(decide(f({ status: 'CHANGES_REQUESTED', reviewCycles: 3 }), 'IN_PROGRESS', 'SYS')).toMatchObject({ ...ok('BLOCKED'), transition: 'T11', blockedReason: 'ESCALATED' });
+  });
+
+  it('T12 REVIEW_APPROVED → QA_IN_PROGRESS', () => {
+    expect(decide(f({ status: 'REVIEW_APPROVED', evidence: ev() }), 'QA_IN_PROGRESS', 'SYS')).toMatchObject({ ...ok('QA_IN_PROGRESS'), transition: 'T12' });
+    expect(decide(f({ status: 'REVIEW_APPROVED' }), 'QA_IN_PROGRESS', 'SYS').ok).toBe(false);
+  });
+
+  it('T13 QA_IN_PROGRESS → QA_PASSED needs verified criteria on the same SHA', () => {
+    const s = { status: 'QA_IN_PROGRESS' as const };
+    expect(decide(f({ ...s, evidence: ev() }), 'QA_PASSED', 'SYS')).toMatchObject({ ...ok('QA_PASSED'), transition: 'T13' });
+    expect(decide(f({ ...s, evidence: ev({ qa: { verdict: 'PASSED', headSha: SHA, allCriteriaVerified: false, bugCount: 0 } }) }), 'QA_PASSED', 'SYS').ok).toBe(false);
+    expect(decide(f({ ...s, evidence: ev({ qa: { verdict: 'PASSED', headSha: 'c'.repeat(40), allCriteriaVerified: true, bugCount: 0 } }) }), 'QA_PASSED', 'SYS').ok).toBe(false);
+  });
+
+  it('T14 QA_IN_PROGRESS → QA_FAILED needs ≥1 bug and increments qa_cycles', () => {
+    const failed = ev({ qa: { verdict: 'FAILED', headSha: SHA, allCriteriaVerified: false, bugCount: 1 } });
+    expect(decide(f({ status: 'QA_IN_PROGRESS', evidence: failed }), 'QA_FAILED', 'SYS')).toMatchObject({ ...ok('QA_FAILED'), transition: 'T14', increments: { qaCycles: 1 } });
+    expect(decide(f({ status: 'QA_IN_PROGRESS', evidence: ev({ qa: { verdict: 'FAILED', headSha: SHA, allCriteriaVerified: false, bugCount: 0 } }) }), 'QA_FAILED', 'SYS').ok).toBe(false);
+  });
+
+  it('T15 QA_FAILED → IN_PROGRESS, redirected to BLOCKED(ESCALATED) at 3 cycles', () => {
+    expect(decide(f({ status: 'QA_FAILED', qaCycles: 1 }), 'IN_PROGRESS', 'SYS')).toMatchObject({ ...ok('IN_PROGRESS'), transition: 'T15' });
+    expect(decide(f({ status: 'QA_FAILED', qaCycles: 3 }), 'IN_PROGRESS', 'SYS')).toMatchObject({ ...ok('BLOCKED'), blockedReason: 'ESCALATED' });
+  });
+
+  it('T16 QA_PASSED → AWAITING_HUMAN_APPROVAL needs a pending merge approval', () => {
+    const pending = { kind: 'merge', status: 'pending' as const, decidedByHuman: false };
+    expect(decide(f({ status: 'QA_PASSED', approval: pending }), 'AWAITING_HUMAN_APPROVAL', 'SYS')).toMatchObject({ ...ok('AWAITING_HUMAN_APPROVAL'), transition: 'T16' });
+    expect(decide(f({ status: 'QA_PASSED' }), 'AWAITING_HUMAN_APPROVAL', 'SYS').ok).toBe(false);
+  });
+
+  it('T17 AWAITING_HUMAN_APPROVAL → MERGED: human approval bound to the merged SHA', () => {
+    const s = { status: 'AWAITING_HUMAN_APPROVAL' as const };
+    expect(decide(f({ ...s, evidence: ev() }), 'MERGED', 'SYS')).toMatchObject({ ...ok('MERGED'), transition: 'T17' });
+    expect(decide(f({ ...s, evidence: ev({ merge: { mergedSha: SHA, approvalBoundSha: 'd'.repeat(40), approvedByHuman: true } }) }), 'MERGED', 'SYS').ok).toBe(false);
+    expect(decide(f({ ...s, evidence: ev({ merge: { mergedSha: SHA, approvalBoundSha: SHA, approvedByHuman: false } }) }), 'MERGED', 'SYS').ok).toBe(false);
+    expect(decide(f(s), 'MERGED', 'SYS').ok).toBe(false);
+    expect(decide(f({ ...s, evidence: ev() }), 'MERGED', 'PO')).toMatchObject(denied('ACTOR_NOT_PERMITTED'));
+  });
+
+  it('T18 AWAITING_HUMAN_APPROVAL → CHANGES_REQUESTED when the PO rejects', () => {
+    const rejected = { kind: 'merge', status: 'rejected' as const, decidedByHuman: true };
+    expect(decide(f({ status: 'AWAITING_HUMAN_APPROVAL', approval: rejected }), 'CHANGES_REQUESTED', 'PO')).toMatchObject({ ...ok('CHANGES_REQUESTED'), transition: 'T18' });
+    expect(decide(f({ status: 'AWAITING_HUMAN_APPROVAL' }), 'CHANGES_REQUESTED', 'PO').ok).toBe(false);
+  });
+
+  it('T19 MERGED → DONE', () => {
+    const r = decide(f({ status: 'MERGED', evidence: ev() }), 'DONE', 'SYS');
+    expect(r).toMatchObject({ ...ok('DONE'), transition: 'T19' });
+    expect(r.ok && r.effects.map((e) => e.type)).toContain('dependents.reevaluate');
+  });
+
+  it('T20 new head SHA sends reviewed/QA states back to IN_REVIEW', () => {
+    const moved = ev({ headSha: 'e'.repeat(40) });
+    for (const status of ['REVIEW_APPROVED', 'QA_IN_PROGRESS', 'QA_FAILED', 'QA_PASSED', 'AWAITING_HUMAN_APPROVAL'] as const) {
+      expect(decide(f({ status, evidence: moved }), 'IN_REVIEW', 'SYS')).toMatchObject({ ...ok('IN_REVIEW'), transition: 'T20' });
+    }
+    expect(decide(f({ status: 'QA_PASSED', evidence: ev() }), 'IN_REVIEW', 'SYS').ok).toBe(false); // head unchanged
+  });
+
+  it('T21 any non-terminal → BLOCKED needs a reason and records the prior state', () => {
+    const r = decide(f({ status: 'IN_PROGRESS' }), 'BLOCKED', 'PM', 'waiting on API key');
+    expect(r).toMatchObject({ ...ok('BLOCKED'), transition: 'T21' });
+    expect(r.ok && r.effects.map((e) => e.type)).toEqual(['runs.pause', 'notify.po', 'notify.pm']);
+    expect(decide(f({ status: 'IN_PROGRESS' }), 'BLOCKED', 'PM')).toMatchObject(denied('GUARD_FAILED'));
+    expect(decide(f({ status: 'IN_PROGRESS' }), 'BLOCKED', null, 'x')).toMatchObject(denied('ACTOR_NOT_PERMITTED'));
+    expect(decide(f({ status: 'DONE' }), 'BLOCKED', 'PO', 'x')).toMatchObject(denied('INVALID_TRANSITION'));
+    expect(decide(f({ status: 'BLOCKED', statusBeforeBlock: 'READY', blockedReason: 'x' }), 'BLOCKED', 'PO', 'x')).toMatchObject(denied('INVALID_TRANSITION'));
+  });
+
+  it('T22 BLOCKED → status_before_block', () => {
+    const b = { status: 'BLOCKED' as const, statusBeforeBlock: 'IN_PROGRESS' as const, blockedReason: 'waiting' };
+    expect(decide(f(b), 'IN_PROGRESS', 'PM')).toMatchObject({ ...ok('IN_PROGRESS'), transition: 'T22' });
+    expect(decide(f(b), 'READY', 'PM')).toMatchObject(denied('INVALID_TRANSITION')); // only back to the stored state
+    const esc = { ...b, blockedReason: 'ESCALATED' };
+    expect(decide(f(esc), 'IN_PROGRESS', 'PM')).toMatchObject(denied('ACTOR_NOT_PERMITTED'));
+    expect(decide(f(esc), 'IN_PROGRESS', 'PO')).toMatchObject(denied('GUARD_FAILED'));
+    expect(decide(f({ ...esc, approval: approved('resume_escalated') }), 'IN_PROGRESS', 'PO').ok).toBe(true);
+  });
+
+  it('T22 re-checks READY entry guards when unblocking to READY (Review Focus 4)', () => {
+    expect(decide(f({ status: 'BLOCKED', statusBeforeBlock: 'READY', blockedReason: 'waiting', dependencyStatuses: ['IN_PROGRESS'] }), 'READY', 'PM'))
+      .toMatchObject(denied('GUARD_FAILED'));
+    expect(decide(f({ status: 'BLOCKED', statusBeforeBlock: 'READY', blockedReason: 'waiting' }), 'READY', 'PM').ok).toBe(true);
+  });
+
+  it('T23 any non-terminal → CANCELLED: PO, or PM with approval', () => {
+    expect(decide(f({ status: 'READY' }), 'CANCELLED', 'PO')).toMatchObject({ ...ok('CANCELLED'), transition: 'T23' });
+    expect(decide(f({ status: 'READY' }), 'CANCELLED', 'PM')).toMatchObject(denied('GUARD_FAILED'));
+    expect(decide(f({ status: 'READY', approval: approved('scope_change') }), 'CANCELLED', 'PM').ok).toBe(true);
+    expect(decide(f({ status: 'READY' }), 'CANCELLED', 'TL')).toMatchObject(denied('ACTOR_NOT_PERMITTED'));
+    expect(decide(f({ status: 'DONE' }), 'CANCELLED', 'PO')).toMatchObject(denied('INVALID_TRANSITION'));
+  });
+
+  it('T24 active → FAILED only after a human chose "fail"', () => {
+    expect(decide(f({ status: 'IN_REVIEW', approval: approved('resume_escalated') }), 'FAILED', 'SYS')).toMatchObject({ ...ok('FAILED'), transition: 'T24' });
+    expect(decide(f({ status: 'IN_REVIEW' }), 'FAILED', 'SYS').ok).toBe(false);
+    expect(decide(f({ status: 'READY', approval: approved('resume_escalated') }), 'FAILED', 'SYS')).toMatchObject(denied('INVALID_TRANSITION'));
+  });
+
+  it('REOPEN FAILED → READY: PO with approval, READY guards re-checked', () => {
+    expect(decide(f({ status: 'FAILED', approval: approved('resume_escalated') }), 'READY', 'PO')).toMatchObject({ ...ok('READY'), transition: 'REOPEN' });
+    expect(decide(f({ status: 'FAILED' }), 'READY', 'PO').ok).toBe(false);
+    expect(decide(f({ status: 'FAILED', approval: approved('resume_escalated'), criteriaCount: 0 }), 'READY', 'PO').ok).toBe(false);
+    expect(decide(f({ status: 'FAILED', approval: approved('resume_escalated') }), 'READY', 'SYS')).toMatchObject(denied('ACTOR_NOT_PERMITTED'));
+  });
+});
+
+describe('decide — global rules', () => {
+  it('terminal states are absorbing', () => {
+    expect([...TERMINAL].sort()).toEqual(['CANCELLED', 'DONE', 'REJECTED']);
+    for (const status of TERMINAL) {
+      expect(decide(f({ status }), 'IN_PROGRESS', 'PO').ok).toBe(false);
+      expect(decide(f({ status }), 'CANCELLED', 'PO')).toMatchObject(denied('INVALID_TRANSITION'));
+    }
+  });
+
+  it('no human path straight to MERGED (Review Focus 5)', () => {
+    expect(decide(f({ status: 'READY' }), 'MERGED', 'PO')).toMatchObject(denied('INVALID_TRANSITION'));
+  });
+
+  it('epics and stories only block, unblock and cancel', () => {
+    expect(decide(f({ kind: 'story' }), 'PLANNING', 'PM')).toMatchObject(denied('INVALID_TRANSITION'));
+    expect(decide(f({ kind: 'epic', status: 'CREATED' }), 'CANCELLED', 'PO').ok).toBe(true);
+    expect(decide(f({ kind: 'story' }), 'BLOCKED', 'PM', 'x').ok).toBe(true);
+  });
+});
