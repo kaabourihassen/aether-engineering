@@ -54,7 +54,7 @@ export class ReaperService implements OnApplicationBootstrap, OnApplicationShutd
 
       for (const run of expired) {
         const actor = { type: 'system', component: 'reaper' } as const;
-        await this.runs.setStatus(tx, run, 'LOST', { finishedAt: new Date(), error: { class: 'TRANSIENT_INFRA', code: 'LEASE_EXPIRED', message: `Worker ${run.workerId} stopped heartbeating` } });
+        const lost = await this.runs.setStatus(tx, run, 'LOST', { finishedAt: new Date(), error: { class: 'TRANSIENT_INFRA', code: 'LEASE_EXPIRED', message: `Worker ${run.workerId} stopped heartbeating` } });
         await this.audit.append(tx, { actor, action: 'run.lost', subject: { type: 'agent_run', id: run.id }, data: { workerId: run.workerId, attempt: run.attempt } });
         result.lost.push(run.id);
 
@@ -90,6 +90,7 @@ export class ReaperService implements OnApplicationBootstrap, OnApplicationShutd
         } else {
           await tx.insert(deadLetters).values({ id: newId(), queue: 'agent-runs', jobId: run.id, payload: { runId: run.id, rootRunId: run.rootRunId }, error: 'Lease expired and attempts exhausted', attempts: run.attempt });
           await this.audit.append(tx, { actor, action: 'run.escalated', subject: { type: 'agent_run', id: run.id }, data: { reason: 'ATTEMPTS_EXHAUSTED', attempts: run.attempt } });
+          await this.runs.notifyCompleted(tx, lost); // no attempt follows: the workflow decides what happens next (review C1)
           result.escalated.push(run.id);
         }
       }

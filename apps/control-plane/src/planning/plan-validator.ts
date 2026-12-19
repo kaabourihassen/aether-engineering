@@ -52,7 +52,14 @@ export function validateProjectPlan(plan: ProjectPlan, requirementRefs: string[]
   const stories = plan.epics.flatMap((e) => e.stories);
   const storyRefs = new Set(stories.map((s) => s.ref));
   const errors = duplicates([...plan.epics.map((e) => e.ref), ...stories.map((s) => s.ref)]);
-  for (const s of stories) if (s.acceptanceCriteria.length === 0) errors.push(`story ${s.ref} has no acceptance criteria`);
+  for (const e of plan.epics) if (!e.title.trim()) errors.push(`epic ${e.ref} has no title`);
+  for (const s of stories) {
+    if (!s.title.trim()) errors.push(`story ${s.ref} has no title`);
+    if (s.acceptanceCriteria.length === 0) errors.push(`story ${s.ref} has no acceptance criteria`);
+    // Review I1: what task creation refuses (tasks.service validate) must fail here, before the PO can approve.
+    if (s.acceptanceCriteria.some((c) => !c.ref.trim() || !c.text.trim())) errors.push(`story ${s.ref} has a blank acceptance criterion`);
+    for (const ref of duplicateValues(s.acceptanceCriteria.map((c) => c.ref))) errors.push(`story ${s.ref} repeats criterion ref "${ref}"`);
+  }
   errors.push(...dependencyErrors('story', stories));
 
   const known = new Set(requirementRefs);
@@ -77,7 +84,16 @@ export function validateTaskBreakdown(breakdown: TaskBreakdown, storyId: string)
   if (breakdown.storyId !== storyId) errors.push(`storyId is not the run's story ${storyId}`);
   if (breakdown.tasks.length === 0) errors.push('the breakdown has no tasks');
   errors.push(...duplicates(breakdown.tasks.map((t) => t.ref)));
-  for (const t of breakdown.tasks) if (t.acceptanceCriteria.length === 0) errors.push(`task ${t.ref} has no acceptance criteria`);
+  for (const t of breakdown.tasks) {
+    if (!t.title.trim()) errors.push(`task ${t.ref} has no title`);
+    if (t.acceptanceCriteria.length === 0) errors.push(`task ${t.ref} has no acceptance criteria`);
+    if (t.acceptanceCriteria.some((c) => !c.trim())) errors.push(`task ${t.ref} has a blank acceptance criterion`);
+  }
   errors.push(...dependencyErrors('task', breakdown.tasks));
   return errors;
+}
+
+function duplicateValues(values: string[]): string[] {
+  const seen = new Set<string>();
+  return [...new Set(values.filter((v) => seen.size === seen.add(v).size))];
 }

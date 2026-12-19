@@ -46,6 +46,13 @@ describe('validateProjectPlan (IN-33)', () => {
     const p = plan({ epics: [{ ...plan().epics[0]!, stories: [story('S1'), story('S2', ['S1'], 0)] }] });
     expect(validateProjectPlan(p, REFS)).toContain('story S2 has no acceptance criteria');
   });
+  it('rejects what task creation would refuse: blank titles, blank or repeated criteria (review I1)', () => {
+    const s1 = { ...story('S1'), title: ' ', acceptanceCriteria: [{ ref: 'AC1', text: 'works' }, { ref: 'AC1', text: '  ' }] };
+    const p = plan({ epics: [{ ...plan().epics[0]!, title: '', stories: [s1, story('S2', ['S1'])] }] });
+    expect(validateProjectPlan(p, REFS)).toEqual(
+      expect.arrayContaining(['epic E1 has no title', 'story S1 has no title', 'story S1 has a blank acceptance criterion', 'story S1 repeats criterion ref "AC1"']),
+    );
+  });
   it('rejects a dependency on an unknown story', () => {
     const p = plan({ epics: [{ ...plan().epics[0]!, stories: [story('S1'), story('S2', ['S9'])] }] });
     expect(validateProjectPlan(p, REFS)).toContain('story S2 depends on unknown story "S9"');
@@ -70,6 +77,10 @@ describe('validateTaskBreakdown (IN-33)', () => {
   it('rejects an empty breakdown', () => expect(validateTaskBreakdown(b([]), STORY)).toContain('the breakdown has no tasks'));
   it('rejects duplicate refs', () => expect(validateTaskBreakdown(b([task('T1'), task('T1')]), STORY)).toContain('duplicate ref "T1"'));
   it('rejects a task without criteria', () => expect(validateTaskBreakdown(b([task('T1', [], [])]), STORY)).toContain('task T1 has no acceptance criteria'));
+  it('rejects blank titles and blank criteria (review I1)', () => {
+    const errors = validateTaskBreakdown(b([{ ...task('T1', [], ['works', ' ']), title: '' }]), STORY);
+    expect(errors).toEqual(expect.arrayContaining(['task T1 has no title', 'task T1 has a blank acceptance criterion']));
+  });
   it('rejects unknown deps and cycles', () => {
     expect(validateTaskBreakdown(b([task('T1', ['T7'])]), STORY)).toContain('task T1 depends on unknown task "T7"');
     expect(validateTaskBreakdown(b([task('T1', ['T2']), task('T2', ['T1'])]), STORY)).toContain('dependency cycle: T1 → T2 → T1');

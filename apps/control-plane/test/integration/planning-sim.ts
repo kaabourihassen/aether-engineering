@@ -2,7 +2,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Infra, TestApp } from './harness.js';
-import type { SimResponse } from './runtime-sim.js';
+import type { ArchitectureProposal, ProjectPlan } from '@aether/contracts';
+import { runToCompletion, type SimResponse } from './runtime-sim.js';
 
 const FIXTURES = join(import.meta.dirname, '..', '..', '..', '..', 'packages', 'contracts', 'fixtures');
 export const SAMPLE_REQUIREMENTS = readFileSync(join(FIXTURES, 'requirements', 'sample-shop.md'), 'utf8');
@@ -53,4 +54,21 @@ export class Po {
     );
     return r.rows as { id: string; kind: string; status: string; summary: string; subject_type: string; subject_id: string; details: Record<string, unknown> }[];
   }
+}
+
+/** A project whose plan is approved and whose architecture (both ADRs) is accepted: the first breakdown run waits. */
+export async function readyForBreakdown(po: Po, opts: { repositories: number }): Promise<{ projectId: string; repoIds: string[] }> {
+  const projectId = await po.project();
+  const repoIds: string[] = [];
+  for (let i = 0; i < opts.repositories; i++) {
+    const r = await po.post(`/api/v1/projects/${projectId}/repositories`, { fullName: `acme/shop-${i}-${projectId.slice(0, 6)}`, defaultBranch: 'main', enabled: true });
+    repoIds.push(r.body.id as string);
+  }
+  await po.submit(projectId);
+  await runToCompletion(po.t, (await po.runs(projectId))[0]!.id, fixture<ProjectPlan>('ProjectPlan.sample-shop') as never, 'outputs/ProjectPlan@1');
+  await po.post(`/api/v1/approvals/${(await po.approvals(projectId, 'plan'))[0]!.id}/approve`);
+  const [architecture] = (await po.runs(projectId, 'tech-lead')).filter((r) => r.purpose === 'architecture');
+  await runToCompletion(po.t, architecture!.id, fixture<ArchitectureProposal>('ArchitectureProposal.sample-shop') as never, 'outputs/ArchitectureProposal@1');
+  for (const a of await po.approvals(projectId, 'architecture')) await po.post(`/api/v1/approvals/${a.id}/approve`);
+  return { projectId, repoIds };
 }

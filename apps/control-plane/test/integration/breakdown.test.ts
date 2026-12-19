@@ -1,4 +1,4 @@
-import type { ArchitectureProposal, ProjectPlan, TaskBreakdown } from '@aether/contracts';
+import type { TaskBreakdown } from '@aether/contracts';
 import { ApprovalsService } from '../../src/approvals/approvals.service.js';
 import { DB, type Db } from '../../src/database/database.module.js';
 import { MemoryService } from '../../src/memory/memory.service.js';
@@ -7,7 +7,7 @@ import { WorkflowHooks } from '../../src/workflow/policy-hooks.js';
 import { tasks } from '../../src/database/schema.js';
 import { eq } from 'drizzle-orm';
 import { createOwner, type Infra, login, startApp, startInfra, type TestApp } from './harness.js';
-import { fixture, Po } from './planning-sim.js';
+import { fixture, Po, readyForBreakdown as sharedReady } from './planning-sim.js';
 import { runToCompletion } from './runtime-sim.js';
 
 let infra: Infra;
@@ -29,22 +29,7 @@ afterAll(async () => {
   await infra?.stop();
 });
 
-/** A project whose plan is approved and whose architecture (both ADRs) is accepted: the first breakdown run waits. */
-async function readyForBreakdown(opts: { repositories: number }) {
-  const projectId = await po.project();
-  const repoIds: string[] = [];
-  for (let i = 0; i < opts.repositories; i++) {
-    const r = await po.post(`/api/v1/projects/${projectId}/repositories`, { fullName: `acme/shop-${i}-${projectId.slice(0, 6)}`, defaultBranch: 'main', enabled: true });
-    repoIds.push(r.body.id as string);
-  }
-  await po.submit(projectId);
-  await runToCompletion(t, (await po.runs(projectId))[0]!.id, fixture<ProjectPlan>('ProjectPlan.sample-shop') as never, 'outputs/ProjectPlan@1');
-  await po.post(`/api/v1/approvals/${(await po.approvals(projectId, 'plan'))[0]!.id}/approve`);
-  const [architecture] = (await po.runs(projectId, 'tech-lead')).filter((r) => r.purpose === 'architecture');
-  await runToCompletion(t, architecture!.id, fixture<ArchitectureProposal>('ArchitectureProposal.sample-shop') as never, 'outputs/ArchitectureProposal@1');
-  for (const a of await po.approvals(projectId, 'architecture')) await po.post(`/api/v1/approvals/${a.id}/approve`);
-  return { projectId, repoIds };
-}
+const readyForBreakdown = (opts: { repositories: number }) => sharedReady(po, opts);
 const breakdowns = async (projectId: string) => (await po.runs(projectId, 'tech-lead')).filter((r) => r.purpose === 'breakdown');
 const storyTasks = (storyId: string) =>
   q<TaskRow>("SELECT id, key, title, status, required_role, repository_id, spec, version FROM tasks WHERE parent_id = $1 ORDER BY spec->>'planRef'", [storyId]);

@@ -9,8 +9,17 @@ import { findCycle } from './plan-validator.js';
 
 export const UNFINISHED_RUN = ['QUEUED', 'CLAIMED', 'RUNNING', 'PAUSED'] as const;
 
-/** Runs whose workflow idempotency key starts with `prefix` (keys are `workflow:<kind>:<subject>:<attempt>`). */
-export const keyPrefix = (prefix: string) => sql`${agentRuns.idempotencyKey} LIKE ${`workflow:${prefix}:%`}`;
+/**
+ * Runs of the workflow subject `prefix` (keys are `workflow:<kind>:<subject>:<n>`), reaper retries included: a retry
+ * has its own key (`<root>:attempt:<k>`) but keeps the root run of the keyed one (review I4).
+ */
+export const keyPrefix = (prefix: string) =>
+  sql`${agentRuns.rootRunId} IN (SELECT keyed.id FROM agent_runs keyed WHERE keyed.idempotency_key LIKE ${`workflow:${prefix}:%`})`;
+
+export async function countRuns(tx: Tx, prefix: string, extra?: ReturnType<typeof sql>): Promise<number> {
+  const [{ n }] = (await tx.select({ n: sql<number>`count(DISTINCT ${agentRuns.rootRunId})::int` }).from(agentRuns).where(and(keyPrefix(prefix), extra))) as [{ n: number }];
+  return n;
+}
 
 /** The stories of a plan in breakdown order: dependencies first, plan order otherwise (the plan is acyclic, IN-33). */
 export function storiesInOrder(plan: ProjectPlan): ProjectPlan['epics'][number]['stories'] {
@@ -37,9 +46,9 @@ export function storiesInOrder(plan: ProjectPlan): ProjectPlan['epics'][number][
 export class PlanRunsService {
   constructor(private readonly runs: RunsService) {}
 
+  /** Distinct workflow runs (root runs) of `prefix` with at least one attempt matching `extra`. */
   async count(tx: Tx, prefix: string, extra?: ReturnType<typeof sql>): Promise<number> {
-    const [{ n }] = (await tx.select({ n: sql<number>`count(*)::int` }).from(agentRuns).where(and(keyPrefix(prefix), extra))) as [{ n: number }];
-    return n;
+    return countRuns(tx, prefix, extra);
   }
 
   async unfinished(tx: Tx, prefix: string, excludeRunId?: string): Promise<number> {

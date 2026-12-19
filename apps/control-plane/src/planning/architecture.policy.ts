@@ -2,6 +2,7 @@ import type { AgentRunResult, ArchitectureProposal, ProjectPlan } from '@aether/
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { ApprovalsService } from '../approvals/approvals.service.js';
+import { problems } from '../common/problem.js';
 import { AuditService } from '../audit/audit.service.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import type { Tx } from '../database/database.module.js';
@@ -13,6 +14,7 @@ import { PlanRunsService } from './plan-runs.service.js';
 import { invalidOutput, outputErrors } from './planning.policy.js';
 import { PLANNING_ACTOR } from './planning.service.js';
 
+const TL_DISABLED = (what: string) => problems.conflict('POLICY_DENIED', `The tech-lead agent is disabled: enable it to ${what}`);
 const list = (items: string[]) => (items.length ? items.map((i) => `- ${i}`).join('\n') : '- none');
 
 export function renderArchitecture(projectName: string, p: ArchitectureProposal): string {
@@ -87,7 +89,8 @@ export class ArchitecturePolicy implements OnModuleInit {
       actor: PLANNING_ACTOR, action: 'plan.approved', projectId: plan.projectId, subject: { type: 'project_plan', id: plan.id },
       data: { approvalId: approval.id, epics: body.epics.length, stories: Object.keys(taskMap).length - body.epics.length },
     });
-    await this.planRuns.startArchitecture(tx, approved!, {}, PLANNING_ACTOR);
+    // Review C1: like a submit with the PM disabled, the decision is refused (and rolled back) rather than stalled.
+    if (!(await this.planRuns.startArchitecture(tx, approved!, {}, PLANNING_ACTOR))) throw TL_DISABLED('approve the plan');
   }
 
   private async onArchitectureCompleting(tx: Tx, run: AgentRunRow, result: AgentRunResult): Promise<{ error?: RunError } | void> {
@@ -148,22 +151,31 @@ export class ArchitecturePolicy implements OnModuleInit {
     await this.whenArchitectureAccepted(tx, plan.id, run.id);
   }
 
+  /**
+   * An ADR decision. Once every ADR of the same proposal is decided and any was rejected, one revision starts with
+   * all the PO's notes (review I5): a revision per rejection would each see half the feedback and discard decisions.
+   */
   private async onAdrDecided(tx: Tx, approval: ApprovalRow): Promise<void> {
     if (approval.kind !== 'architecture' || approval.subjectType !== 'memory_document') return;
-    const planId = (approval.details as { planId?: string }).planId;
-    if (approval.status === 'approved') {
-      await this.memory.setStatus(approval.subjectId, 'active', PLANNING_ACTOR, tx);
-    } else if (approval.status === 'rejected') {
-      await this.memory.setStatus(approval.subjectId, 'archived', PLANNING_ACTOR, tx);
-      const [plan] = planId ? await tx.select().from(projectPlans).where(eq(projectPlans.id, planId)) : [];
-      const adr = (approval.details as { adr?: { title?: string } }).adr;
-      if (plan) {
-        await this.planRuns.startArchitecture(
-          tx, plan, { feedback: `The PO rejected ADR "${adr?.title ?? approval.summary}": ${approval.decisionNote ?? 'no note given'}` }, PLANNING_ACTOR,
-        );
-      }
+    if (approval.status !== 'approved' && approval.status !== 'rejected') return;
+    const { planId, runId } = approval.details as { planId?: string; runId?: string };
+    await this.memory.setStatus(approval.subjectId, approval.status === 'approved' ? 'active' : 'archived', PLANNING_ACTOR, tx);
+    const [plan] = planId ? await tx.select().from(projectPlans).where(eq(projectPlans.id, planId)).for('update') : [];
+    if (!plan) return;
+    const proposal = await tx
+      .select()
+      .from(approvals)
+      .where(and(eq(approvals.kind, 'architecture'), sql`${approvals.details}->>'runId' = ${runId ?? ''}`));
+    const rejected = proposal.filter((a) => a.status === 'rejected');
+    const settled = !proposal.some((a) => a.status === 'pending');
+    if (settled && rejected.length > 0 && (await this.planRuns.unfinished(tx, `architecture:${plan.id}`)) === 0) {
+      const notes = rejected.map((a) => {
+        const adr = (a.details as { adr?: { title?: string } }).adr;
+        return `The PO rejected ADR "${adr?.title ?? a.summary}": ${a.decisionNote ?? 'no note given'}`;
+      });
+      if (!(await this.planRuns.startArchitecture(tx, plan, { feedback: notes.join('\n') }, PLANNING_ACTOR))) throw TL_DISABLED('reject an ADR');
     }
-    if (planId) await this.whenArchitectureAccepted(tx, planId);
+    await this.whenArchitectureAccepted(tx, plan.id);
   }
 
   /** Architecture is accepted when no ADR of the plan is pending and no architecture run of it is unfinished. */

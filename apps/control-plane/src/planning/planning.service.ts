@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, eq, inArray, lt, sql } from 'drizzle-orm';
+import { and, eq, inArray, lt, or } from 'drizzle-orm';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import type { Actor } from '../audit/audit-hash.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -7,10 +7,11 @@ import { problems } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import { type AgentRunRow, agentRuns, projectPlans, projects, type RequirementDocumentRow, requirementDocuments } from '../database/schema.js';
 import { RunsService } from '../runs/runs.service.js';
+import { retryOnConflict } from '../database/tx-retry.js';
+import { countRuns, keyPrefix, UNFINISHED_RUN } from './plan-runs.service.js';
 import { extractRequirementRefs } from './plan-validator.js';
 
 export const PLANNING_ACTOR: Actor = { type: 'system', component: 'planning' };
-const UNFINISHED_RUN = ['QUEUED', 'CLAIMED', 'RUNNING', 'PAUSED'] as const;
 
 /** Extra input a re-plan carries: why the previous attempt was refused, or what the PO asked for. */
 export interface PlanRunExtra {
@@ -31,7 +32,7 @@ export class PlanningService {
 
   /** `POST /projects/{id}/requirements/{rev}/submit`: a draft becomes the requirements the PM plans from. */
   async submit(projectId: string, revision: number, actor: Actor): Promise<RequirementDocumentRow & { runId: string }> {
-    return this.db.transaction(async (tx) => {
+    return retryOnConflict(() => this.db.transaction(async (tx) => {
       const [project] = await tx.select().from(projects).where(eq(projects.id, projectId)).for('update');
       if (!project) throw problems.notFound('Project');
       const [doc] = await tx
@@ -51,6 +52,14 @@ export class PlanningService {
         .select()
         .from(requirementDocuments)
         .where(and(eq(requirementDocuments.projectId, projectId), eq(requirementDocuments.status, 'submitted'), lt(requirementDocuments.revision, revision)));
+      // Lock order (review I2): their PM runs before the documents, as a completing PM run does (run, then document).
+      if (older.length > 0) {
+        await tx
+          .select({ id: agentRuns.id })
+          .from(agentRuns)
+          .where(and(or(...older.map((o) => keyPrefix(`plan:${o.id}`))), inArray(agentRuns.status, [...UNFINISHED_RUN])))
+          .for('update');
+      }
       for (const old of older) await this.supersede(tx, old, actor, `revision ${revision} was submitted`);
 
       const [submitted] = await tx
@@ -65,16 +74,13 @@ export class PlanningService {
         data: { revision, refs, runId: run.id, superseded: older.map((o) => o.revision) },
       });
       return { ...submitted!, runId: run.id };
-    });
+    }));
   }
 
   /** The next PM plan run for a submitted document (attempts are numbered per document). Null = PM disabled. */
   async startPlanRun(tx: Tx, doc: RequirementDocumentRow, extra: PlanRunExtra, actor: Actor): Promise<AgentRunRow | null> {
     const [project] = await tx.select({ name: projects.name, key: projects.key }).from(projects).where(eq(projects.id, doc.projectId));
-    const [{ n }] = (await tx
-      .select({ n: sql<number>`count(*)::int` })
-      .from(agentRuns)
-      .where(sql`${agentRuns.idempotencyKey} LIKE ${`workflow:plan:${doc.id}:%`}`)) as [{ n: number }];
+    const n = await countRuns(tx, `plan:${doc.id}`);
     return this.runs.createForWorkflow(
       tx,
       {
@@ -104,7 +110,7 @@ export class PlanningService {
     const unfinished = await tx
       .select({ id: agentRuns.id })
       .from(agentRuns)
-      .where(and(sql`${agentRuns.idempotencyKey} LIKE ${`workflow:plan:${doc.id}:%`}`, inArray(agentRuns.status, [...UNFINISHED_RUN])));
+      .where(and(keyPrefix(`plan:${doc.id}`), inArray(agentRuns.status, [...UNFINISHED_RUN])));
     for (const r of unfinished) await this.runs.cancelForWorkflow(tx, r.id, actor, reason);
     await this.audit.append(tx, {
       actor, action: 'requirements.superseded', projectId: doc.projectId, subject: { type: 'requirement_document', id: doc.id },

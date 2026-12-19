@@ -8,6 +8,7 @@ import { problems } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { type ApprovalKind, type ApprovalRow, type ApprovalStatus, approvals } from '../database/schema.js';
+import { retryOnConflict } from '../database/tx-retry.js';
 
 /** Decisions that need a fresh TOTP code when the user has TOTP enabled (doc 10 §3, doc 12 T22). */
 export const STEP_UP_KINDS: ReadonlySet<ApprovalKind> = new Set(['merge', 'release', 'deployment', 'sensitive_operation', 'resume_escalated']);
@@ -63,7 +64,7 @@ export class ApprovalsService {
     if (current.status !== 'pending') throw problems.conflict('INVALID_TRANSITION', `Approval is already ${current.status}`);
     const mfaVerified = STEP_UP_KINDS.has(current.kind) ? await this.auth.verifyStepUp(userId, totpCode) : false;
     const status: ApprovalStatus = decision === 'approve' ? 'approved' : 'rejected';
-    return this.db.transaction(async (tx) => {
+    return retryOnConflict(() => this.db.transaction(async (tx) => {
       // The status predicate makes concurrent decisions race-safe: exactly one update matches.
       const [row] = await tx
         .update(approvals)
@@ -77,7 +78,7 @@ export class ApprovalsService {
       });
       await this.hooks.approvalDecided(tx, row);
       return row;
-    });
+    }));
   }
 
   /** A pending approval whose subject was replaced (IN-34); deciding it afterwards is a 409. Returns whether it was pending. */

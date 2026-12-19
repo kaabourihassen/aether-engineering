@@ -81,6 +81,22 @@ export class BreakdownPolicy implements OnModuleInit {
     for (const t of breakdown.tasks) {
       for (const dep of t.dependsOn) await tx.insert(taskDependencies).values({ taskId: ids.get(t.ref)!.id, dependsOnId: ids.get(dep)!.id });
     }
+    // Review I3: the story's first tasks wait for the last tasks of the stories it depends on. Breakdowns run in
+    // dependency order, so those exist unless their breakdown failed (then the PO links them by hand).
+    const roots = breakdown.tasks.filter((t) => t.dependsOn.length === 0).map((t) => ids.get(t.ref)!.id);
+    const storyPlan = (plan.plan as ProjectPlan).epics.flatMap((e) => e.stories).find((s) => s.ref === storyRef)!;
+    for (const depRef of storyPlan.dependsOn) {
+      const depStoryId = plan.taskMap[depRef];
+      if (!depStoryId) continue;
+      const leaves = await tx
+        .select({ id: tasks.id })
+        .from(tasks)
+        .where(and(
+          eq(tasks.parentId, depStoryId), eq(tasks.kind, 'task'),
+          sql`NOT EXISTS (SELECT 1 FROM task_dependencies d JOIN tasks x ON x.id = d.task_id WHERE d.depends_on_id = ${tasks.id} AND x.parent_id = ${depStoryId})`,
+        ));
+      for (const taskId of roots) for (const leaf of leaves) await tx.insert(taskDependencies).values({ taskId, dependsOnId: leaf.id });
+    }
     for (const { id, version } of ids.values()) {
       await this.workflow.transition({ taskId: id, to: 'PLANNING', actor: PLANNING_ACTOR, expectedVersion: version, runId: run.id }, tx);
     }

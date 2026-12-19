@@ -58,6 +58,7 @@ Organization memory is seeded from `agents/policies/*.md` at boot. Without `EMBE
 2. Submit it: `POST /api/v1/projects/{id}/requirements/{revision}/submit`. The Project Manager drafts a plan. The platform checks it (every requirement traced, no dependency cycle, criteria on every story) and re-plans up to 3 times. A valid plan appears in `GET /api/v1/approvals?status=pending`. Submitting a newer revision supersedes the pending plan.
 3. Approve the plan (`POST /api/v1/approvals/{id}/approve`; reject with a `note` to have it re-planned). Epics and stories are created and the Tech Lead proposes an architecture. Each ADR draft becomes its own pending approval; rejecting one sends the Tech Lead back to revise.
 4. Once no ADR is pending, the Tech Lead breaks the stories into tasks one story at a time (criteria, `required_role`, the project's repository when it has exactly one enabled). Tasks whose dependencies are done become READY, and the scheduler assigns them to the matching developer agent (ASSIGNED). Development itself starts in M3.
+5. If a Tech Lead step keeps failing (the LLM is down, the agent is disabled), the platform retries it and then records `architecture.failed` or `breakdown.failed` in the audit log. Once the cause is fixed, `POST /api/v1/projects/{id}/plans/{planId}/resume` restarts the step that stopped.
 
 This needs the LLM key (above) and, for memory in the PM/TL context, the embeddings service.
 

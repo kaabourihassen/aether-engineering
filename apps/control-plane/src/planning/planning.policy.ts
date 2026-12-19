@@ -1,6 +1,6 @@
 import { type AgentRunResult, assertContract, ContractViolationError, type ProjectPlan } from '@aether/contracts';
 import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
-import { and, eq, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import { AuditService } from '../audit/audit.service.js';
 import { newId } from '../common/ids.js';
@@ -9,6 +9,7 @@ import type { Tx } from '../database/database.module.js';
 import { type AgentRunRow, agentRuns, type ApprovalRow, projectPlans, requirementDocuments } from '../database/schema.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
 import { validateProjectPlan } from './plan-validator.js';
+import { countRuns } from './plan-runs.service.js';
 import { PLANNING_ACTOR, PlanningService } from './planning.service.js';
 
 const MESSAGE_MAX = 4000; // RunError.message maxLength (runs.schema.json)
@@ -61,10 +62,7 @@ export class PlanningPolicy implements OnModuleInit {
 
     const { value: plan, errors } = outputErrors<ProjectPlan>('ProjectPlan', result.output, (p) => validateProjectPlan(p, doc.requirementRefs));
     if (!plan || errors.length > 0) {
-      const [{ n }] = (await tx
-        .select({ n: sql<number>`count(*)::int` })
-        .from(agentRuns)
-        .where(and(sql`${agentRuns.idempotencyKey} LIKE ${`workflow:plan:${doc.id}:%`}`, sql`${agentRuns.error}->>'code' = 'PLAN_INVALID'`))) as [{ n: number }];
+      const n = await countRuns(tx, `plan:${doc.id}`, sql`${agentRuns.error}->>'code' = 'PLAN_INVALID'`);
       const attempts = n + 1; // this run's failure is not written yet
       if (attempts < this.config.PLAN_MAX_ATTEMPTS) {
         await this.planning.startPlanRun(tx, doc, { previousErrors: errors }, PLANNING_ACTOR);
