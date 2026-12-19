@@ -19,4 +19,5 @@ export const problem = (status: number, code: string, title: string, detail?: st
 export const loggedIn = http.get(url('/api/v1/auth/me'), () => HttpResponse.json(ME));
 export const loggedOut = http.get(url('/api/v1/auth/me'), () => problem(401, 'UNAUTHENTICATED', 'Authentication required'));
 
-export const defaultHandlers = [loggedIn];
+/** Logged in, with no projects: what the landing page needs. Tests add their own on top. */
+export const defaultHandlers = [loggedIn, http.get(url('/api/v1/projects'), () => HttpResponse.json({ items: [] }))];

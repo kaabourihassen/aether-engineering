@@ -2,6 +2,8 @@ import { Navigate, type RouteObject } from 'react-router';
 import { RequireAuth } from './auth';
 import { Layout, NotFound, Placeholder } from './Layout';
 import { LoginPage } from './LoginPage';
+import { ProjectPage } from '../features/projects/ProjectPage';
+import { ProjectsPage } from '../features/projects/ProjectsPage';
 
 export const routes: RouteObject[] = [
   { path: '/login', element: <LoginPage /> },
@@ -13,8 +15,8 @@ export const routes: RouteObject[] = [
     ),
     children: [
       { index: true, element: <Navigate to="/projects" replace /> },
-      { path: 'projects', element: <Placeholder title="Projects" /> },
-      { path: 'projects/:projectId/:tab?', element: <Placeholder title="Project" /> },
+      { path: 'projects', element: <ProjectsPage /> },
+      { path: 'projects/:projectId/:tab?', element: <ProjectPage /> },
       { path: 'tasks/:taskId', element: <Placeholder title="Task" /> },
       { path: 'approvals', element: <Placeholder title="Approvals" /> },
       { path: 'approvals/:approvalId', element: <Placeholder title="Approval" /> },
