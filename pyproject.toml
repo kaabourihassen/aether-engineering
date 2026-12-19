@@ -20,6 +20,7 @@ dev = [
   "respx>=0.22",
   "ruff>=0.9",
   "mypy>=1.14",
+  "types-jsonschema>=4.26.0.20261006",
 ]
 
 [tool.ruff]

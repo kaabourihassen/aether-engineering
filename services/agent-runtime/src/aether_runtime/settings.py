@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     # Secrets (not from plain env in production; see read_secret).
     redis_password: str | None = None
     service_token: str = ""
+    # doc 13: the LLM key is an agent-runtime Docker secret (ANTHROPIC_API_KEY_FILE). Optional: without it, LLM agents
+    # end needs_human / LLM_NOT_CONFIGURED while the echo agent keeps working.
+    anthropic_api_key: str | None = None
 
     @classmethod
     def load(cls) -> Settings:
@@ -46,4 +49,5 @@ class Settings(BaseSettings):
         if not token:
             raise RuntimeError("RUNTIME_SERVICE_TOKEN_FILE is required")
         s.service_token = token
+        s.anthropic_api_key = read_secret("ANTHROPIC_API_KEY")
         return s

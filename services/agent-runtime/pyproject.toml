@@ -13,6 +13,9 @@ dependencies = [
   "opentelemetry-sdk>=1.46",
   "opentelemetry-exporter-otlp-proto-http>=1.46",
   "opentelemetry-instrumentation-httpx",
+  "anthropic>=1.0",
+  "pyyaml>=6.0.5",
+  "jsonschema>=4.26.0",
 ]
 
 [project.scripts]
