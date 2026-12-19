@@ -500,6 +500,7 @@ export class RunsService {
         subject: { type: 'agent_run', id: runId },
         data: { status: target, costUsd: u.costUsd, durationMs: u.durationMs, error: (error as { code?: string } | null)?.code },
       });
+      await this.hooks.runCompleted(tx, updated);
       return updated;
     });
   }

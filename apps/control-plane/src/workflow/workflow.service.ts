@@ -5,6 +5,7 @@ import { AuditService } from '../audit/audit.service.js';
 import { newId } from '../common/ids.js';
 import { ProblemException, problems } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
+import { WorkflowHooks } from './policy-hooks.js';
 import { type TaskRow, type TaskStatus, type TaskTransitionRow, taskTransitions, tasks } from '../database/schema.js';
 import { OutboxService } from '../outbox/outbox.service.js';
 import { actorClass } from './actor-class.js';
@@ -31,6 +32,7 @@ export class WorkflowService {
     @Inject(DB) private readonly db: Db,
     private readonly audit: AuditService,
     private readonly outbox: OutboxService,
+    private readonly hooks: WorkflowHooks,
   ) {}
 
   /** With `outer`, the transition runs in the caller's transaction (as a savepoint): workflow policies use this. */
@@ -99,6 +101,7 @@ export class WorkflowService {
           payload: { ...effect.payload, taskId: task.id, projectId: task.projectId, transitionId, to: decision.to },
         });
       }
+      await this.hooks.taskTransitioned(tx, updated!, task.status);
       return { task: updated!, transitionId };
     });
   }

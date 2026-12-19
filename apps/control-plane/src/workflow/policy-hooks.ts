@@ -1,7 +1,7 @@
 import { Global, Injectable, Module } from '@nestjs/common';
 import type { AgentRunResult } from '@aether/contracts';
 import type { Tx } from '../database/database.module.js';
-import type { AgentRunRow, ApprovalRow } from '../database/schema.js';
+import type { AgentRunRow, ApprovalRow, TaskRow, TaskStatus } from '../database/schema.js';
 
 export interface RunError {
   class: 'TRANSIENT_INFRA' | 'LIMIT_EXCEEDED' | 'OUTPUT_SCHEMA_VIOLATION' | 'POLICY_DENIED' | 'AGENT_BLOCKED' | 'FATAL';
@@ -13,6 +13,10 @@ export interface RunError {
 export type RunCompletingHook = (tx: Tx, run: AgentRunRow, result: AgentRunResult) => Promise<{ error?: RunError } | void>;
 /** Inside the decision's transaction, after the approval row is updated. A throw rolls the decision back. */
 export type ApprovalDecidedHook = (tx: Tx, approval: ApprovalRow) => Promise<void>;
+/** Inside complete()'s transaction, after the final status is written. */
+export type RunCompletedHook = (tx: Tx, run: AgentRunRow) => Promise<void>;
+/** Inside the transition's transaction, after the task row is updated. */
+export type TaskTransitionedHook = (tx: Tx, task: TaskRow, from: TaskStatus) => Promise<void>;
 
 /**
  * Where workflow policies attach to run completion and approval decisions (doc 03 §3: policies decide).
@@ -22,6 +26,8 @@ export type ApprovalDecidedHook = (tx: Tx, approval: ApprovalRow) => Promise<voi
 export class WorkflowHooks {
   private readonly completing: RunCompletingHook[] = [];
   private readonly decided: ApprovalDecidedHook[] = [];
+  private readonly completed: RunCompletedHook[] = [];
+  private readonly transitioned: TaskTransitionedHook[] = [];
 
   onRunCompleting(hook: RunCompletingHook): () => void {
     this.completing.push(hook);
@@ -31,6 +37,24 @@ export class WorkflowHooks {
   onApprovalDecided(hook: ApprovalDecidedHook): () => void {
     this.decided.push(hook);
     return () => this.decided.splice(this.decided.indexOf(hook), 1);
+  }
+
+  onRunCompleted(hook: RunCompletedHook): () => void {
+    this.completed.push(hook);
+    return () => this.completed.splice(this.completed.indexOf(hook), 1);
+  }
+
+  onTaskTransitioned(hook: TaskTransitionedHook): () => void {
+    this.transitioned.push(hook);
+    return () => this.transitioned.splice(this.transitioned.indexOf(hook), 1);
+  }
+
+  async runCompleted(tx: Tx, run: AgentRunRow): Promise<void> {
+    for (const hook of [...this.completed]) await hook(tx, run);
+  }
+
+  async taskTransitioned(tx: Tx, task: TaskRow, from: TaskStatus): Promise<void> {
+    for (const hook of [...this.transitioned]) await hook(tx, task, from);
   }
 
   /** The first hook error wins; later hooks are not consulted once the run is failing. */

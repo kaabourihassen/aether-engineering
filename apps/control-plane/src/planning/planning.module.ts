@@ -7,6 +7,9 @@ import { MemoryModule } from '../memory/memory.module.js';
 import { RunsModule } from '../runs/runs.module.js';
 import { TasksModule } from '../tasks/tasks.module.js';
 import { ArchitecturePolicy } from './architecture.policy.js';
+import { BreakdownPolicy } from './breakdown.policy.js';
+import { ReadinessService } from './readiness.service.js';
+import { WorkflowModule } from '../workflow/workflow.module.js';
 import { PlanRunsService } from './plan-runs.service.js';
 import { PlanningPolicy } from './planning.policy.js';
 import { PlanningService } from './planning.service.js';
@@ -26,9 +29,9 @@ export class PlanningController {
 }
 
 @Module({
-  imports: [RunsModule, ApprovalsModule, TasksModule, MemoryModule],
+  imports: [RunsModule, ApprovalsModule, TasksModule, MemoryModule, WorkflowModule],
   controllers: [PlanningController],
-  providers: [PlanningService, PlanningPolicy, PlanRunsService, ArchitecturePolicy],
-  exports: [PlanningService],
+  providers: [PlanningService, PlanningPolicy, PlanRunsService, ArchitecturePolicy, ReadinessService, BreakdownPolicy],
+  exports: [PlanningService, ReadinessService],
 })
 export class PlanningModule {}

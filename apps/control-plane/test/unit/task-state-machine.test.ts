@@ -14,6 +14,7 @@ function f(over: Over = {}): TaskFacts {
     repository: { enabled: true },
     dependencyStatuses: [],
     pendingScopeChange: false,
+    pendingArchitecture: false,
     projectPaused: false,
     assignedAuthor: null,
     evidence: null,
@@ -83,6 +84,12 @@ describe('decide — transition table (doc 12 §2)', () => {
     expect(decide(f({ ...p, repository: { enabled: false } }), 'READY', 'TL').ok).toBe(false);
     expect(decide(f({ ...p, pendingScopeChange: true }), 'READY', 'TL').ok).toBe(false);
     expect(decide(f(p), 'READY', 'PM')).toMatchObject(denied('ACTOR_NOT_PERMITTED'));
+    // IN-35: readiness is re-evaluated by the platform, and waits while architecture is undecided (M2 AC 5).
+    expect(decide(f(p), 'READY', 'SYS')).toMatchObject({ ...ok('READY'), transition: 'T2' });
+    expect(decide(f({ ...p, pendingArchitecture: true }), 'READY', 'PO')).toMatchObject({
+      ...denied('GUARD_FAILED'),
+      detail: expect.stringContaining('architecture'),
+    });
   });
 
   it('T3 READY → ASSIGNED needs an assignment and an active project', () => {
