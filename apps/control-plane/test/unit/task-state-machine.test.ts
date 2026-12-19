@@ -185,6 +185,11 @@ describe('decide — transition table (doc 12 §2)', () => {
     expect(decide(f({ ...s, evidence: ev({ merge: { mergedSha: SHA, approvalBoundSha: SHA, approvedByHuman: false } }) }), 'MERGED', 'SYS').ok).toBe(false);
     expect(decide(f(s), 'MERGED', 'SYS').ok).toBe(false);
     expect(decide(f({ ...s, evidence: ev() }), 'MERGED', 'PO')).toMatchObject(denied('ACTOR_NOT_PERMITTED'));
+    // Invariant 2 (property-test counterexample): the review and QA must be on the merged SHA too.
+    expect(decide(f({ ...s, evidence: ev({ review: null, qa: null }) }), 'MERGED', 'SYS')).toMatchObject(denied('GUARD_FAILED'));
+    const otherSha = 'f'.repeat(40);
+    expect(decide(f({ ...s, evidence: ev({ qa: { verdict: 'PASSED', headSha: otherSha, allCriteriaVerified: true, bugCount: 0 } }) }), 'MERGED', 'SYS').ok).toBe(false);
+    expect(decide(f({ ...s, evidence: ev({ review: { outcome: 'APPROVED', headSha: otherSha, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0 } }) }), 'MERGED', 'SYS').ok).toBe(false);
   });
 
   it('T18 AWAITING_HUMAN_APPROVAL → CHANGES_REQUESTED when the PO rejects', () => {
@@ -231,6 +236,16 @@ describe('decide — transition table (doc 12 §2)', () => {
     expect(decide(f({ status: 'BLOCKED', statusBeforeBlock: 'READY', blockedReason: 'waiting', dependencyStatuses: ['IN_PROGRESS'] }), 'READY', 'PM'))
       .toMatchObject(denied('GUARD_FAILED'));
     expect(decide(f({ status: 'BLOCKED', statusBeforeBlock: 'READY', blockedReason: 'waiting' }), 'READY', 'PM').ok).toBe(true);
+  });
+
+  it('T22 cannot restore an evidence-gated state without its evidence (property-test counterexample)', () => {
+    const blocked = (statusBeforeBlock: TaskStatus) => ({ status: 'BLOCKED' as const, statusBeforeBlock, blockedReason: 'waiting', assignedAuthor: 'backend-developer' });
+    for (const s of ['IMPLEMENTATION_COMPLETE', 'PR_OPEN', 'REVIEW_APPROVED', 'QA_PASSED', 'MERGED'] as const) {
+      expect(decide(f(blocked(s)), s, 'PO'), s).toMatchObject(denied('GUARD_FAILED'));
+      expect(decide(f({ ...blocked(s), evidence: ev() }), s, 'PO').ok, s).toBe(true);
+    }
+    const selfReviewed = ev({ review: { outcome: 'APPROVED', headSha: SHA, reviewer: 'backend-developer', author: 'backend-developer', blockingFindings: 0 } });
+    expect(decide(f({ ...blocked('REVIEW_APPROVED'), evidence: selfReviewed }), 'REVIEW_APPROVED', 'PO').ok).toBe(false);
   });
 
   it('T23 any non-terminal → CANCELLED: PO, or PM with approval', () => {

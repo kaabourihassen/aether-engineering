@@ -134,11 +134,15 @@ const qaFailed: Guard = (f) => {
 const mergeApprovalPending: Guard = (f) => need(f.approval?.kind === 'merge' && f.approval.status === 'pending', 'no pending merge approval');
 const mergeApprovalRejected: Guard = (f) =>
   need(f.approval?.kind === 'merge' && f.approval.status === 'rejected' && f.approval.decidedByHuman, 'merge approval was not rejected by the PO');
+/** Invariants 2 and 3: merged SHA = human-approved SHA = reviewed SHA = QA'd SHA. */
 const mergedAsApproved: Guard = (f) => {
-  const m = ev(f)?.merge;
+  const e = ev(f);
+  const m = e?.merge;
   if (!m) return noEvidence;
   if (!m.approvedByHuman) return 'merge approval was not decided by a human';
-  return need(m.mergedSha === m.approvalBoundSha, 'merged SHA differs from the approved SHA');
+  if (m.mergedSha !== m.approvalBoundSha) return 'merged SHA differs from the approved SHA';
+  if (e?.review?.headSha !== m.mergedSha) return 'merged SHA differs from the reviewed SHA';
+  return need(e.qa?.headSha === m.mergedSha, "merged SHA differs from the QA'd SHA");
 };
 const headMoved: Guard = (f) => {
   const e = ev(f);
@@ -151,6 +155,16 @@ const pmNeedsApproval =
   (actor: ActorClass | null): Guard =>
   (f) =>
     actor === 'PM' ? humanApproved(f) : null;
+
+/** Guards a state requires on entry, re-checked when T22 restores it from BLOCKED. */
+const ENTRY_GUARDS: Partial<Record<TaskStatus, readonly Guard[]>> = {
+  READY: READY_GUARDS,
+  IMPLEMENTATION_COMPLETE: [hasEvidence, testsGreen],
+  PR_OPEN: [prOnHead],
+  REVIEW_APPROVED: [reviewApproved],
+  QA_PASSED: [qaPassed],
+  MERGED: [mergedAsApproved],
+};
 
 // ───────────── Transition table (doc 12 §2) ─────────────
 const ACTIVE: readonly TaskStatus[] = ['ASSIGNED', 'IN_PROGRESS', 'IN_REVIEW', 'QA_IN_PROGRESS'];
@@ -210,8 +224,10 @@ function dynamicGuards(def: TransitionDef, f: TaskFacts, actor: ActorClass | nul
     const escalated = f.task.blockedReason === ESCALATED;
     const approvalForResume: Guard = (x) =>
       need(x.approval?.kind === 'resume_escalated' && x.approval.status === 'approved' && x.approval.decidedByHuman, 'resuming an escalation needs an approved resume_escalated approval');
-    // Unblocking re-checks the target state's entry guards instead of restoring it blindly (Review Focus 4).
-    const entry = f.task.statusBeforeBlock === 'READY' && f.task.kind === 'task' ? READY_GUARDS : [];
+    // Unblocking re-checks the restored state's entry guards instead of restoring it blindly (Review Focus 4,
+    // invariants 1–4: an evidence-gated state is never re-entered without its evidence).
+    const before = f.task.statusBeforeBlock;
+    const entry = f.task.kind === 'task' && before ? (ENTRY_GUARDS[before] ?? []) : [];
     return [...(escalated ? [approvalForResume] : []), ...entry];
   }
   if (def.id === 'T23') return [pmNeedsApproval(actor)];
