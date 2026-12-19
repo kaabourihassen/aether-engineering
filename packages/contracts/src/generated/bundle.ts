@@ -286,6 +286,260 @@ export const contractsBundle = {
         }
       }
     },
+    "Embedding": {
+      "type": "array",
+      "description": "One vector of the deployment's embedding model; the dimension is fixed per deployment (U-02, IN-24)",
+      "minItems": 1024,
+      "maxItems": 1024,
+      "items": {
+        "type": "number"
+      }
+    },
+    "MemoryScope": {
+      "type": "string",
+      "enum": [
+        "organization",
+        "project",
+        "task"
+      ]
+    },
+    "ContentSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "MemorySearchRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "query",
+        "queryEmbedding",
+        "embeddingModel"
+      ],
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "queryEmbedding": {
+          "$ref": "#/$defs/Embedding"
+        },
+        "embeddingModel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "kinds": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50
+          }
+        },
+        "k": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      }
+    },
+    "MemoryHit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "chunkId",
+        "documentId",
+        "scope",
+        "kind",
+        "title",
+        "content",
+        "score"
+      ],
+      "properties": {
+        "chunkId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "documentId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "scope": {
+          "$ref": "#/$defs/MemoryScope"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "score": {
+          "type": "number"
+        }
+      }
+    },
+    "MemoryPinned": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "documentId",
+        "scope",
+        "kind",
+        "title",
+        "bodyMd"
+      ],
+      "properties": {
+        "documentId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "scope": {
+          "$ref": "#/$defs/MemoryScope"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "bodyMd": {
+          "type": "string"
+        }
+      }
+    },
+    "MemorySearchResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hits",
+        "pinned"
+      ],
+      "properties": {
+        "hits": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "$ref": "#/$defs/MemoryHit"
+          }
+        },
+        "pinned": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/MemoryPinned"
+          }
+        }
+      }
+    },
+    "MemoryChunk": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ordinal",
+        "content",
+        "tokenCount",
+        "embedding"
+      ],
+      "properties": {
+        "ordinal": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        },
+        "tokenCount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "embedding": {
+          "$ref": "#/$defs/Embedding"
+        }
+      }
+    },
+    "MemoryChunksUpsert": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "documentId",
+        "contentSha256",
+        "embeddingModel",
+        "chunks"
+      ],
+      "properties": {
+        "documentId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "contentSha256": {
+          "$ref": "#/$defs/ContentSha256"
+        },
+        "embeddingModel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "chunks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2000,
+          "items": {
+            "$ref": "#/$defs/MemoryChunk"
+          }
+        }
+      }
+    },
+    "MemoryIndexJob": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemaVersion",
+        "documentId",
+        "contentSha256"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "1"
+        },
+        "documentId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "contentSha256": {
+          "$ref": "#/$defs/ContentSha256"
+        }
+      }
+    },
+    "MemoryDocumentBody": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "bodyMd",
+        "contentSha256"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "bodyMd": {
+          "type": "string"
+        },
+        "contentSha256": {
+          "$ref": "#/$defs/ContentSha256"
+        }
+      }
+    },
     "ProjectPlan": {
       "type": "object",
       "additionalProperties": false,

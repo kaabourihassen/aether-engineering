@@ -23,6 +23,11 @@ export interface ContractTypes {
   WorkerHeartbeat: T.WorkerHeartbeat;
   Usage: T.Usage;
   AgentDefinition: T.AgentDefinition;
+  MemorySearchRequest: T.MemorySearchRequest;
+  MemorySearchResponse: T.MemorySearchResponse;
+  MemoryChunksUpsert: T.MemoryChunksUpsert;
+  MemoryIndexJob: T.MemoryIndexJob;
+  MemoryDocumentBody: T.MemoryDocumentBody;
 }
 
 export class ContractViolationError extends Error {

@@ -112,3 +112,38 @@ describe('audit log (M1 AC: append-only + hash chain)', () => {
     }
   });
 });
+
+describe('memory schema (M2c)', () => {
+  const vecLiteral = (hot: number) => `[${Array.from({ length: 1024 }, (_, i) => (i === hot ? 1 : 0)).join(',')}]`;
+
+  it('a project-scope document needs a project (scope CHECK)', async () => {
+    await expect(
+      infra.ownerPool.query(
+        `INSERT INTO memory_documents (id, scope, kind, title, body_md, source, content_sha256)
+         VALUES (gen_random_uuid(), 'project', 'adr', 't', 'b', '{}', $1)`,
+        ['a'.repeat(64)],
+      ),
+    ).rejects.toThrow(/check/i);
+  });
+
+  it('chunks store 1024-dim vectors and get a generated full-text column', async () => {
+    const { rows: [doc] } = await infra.ownerPool.query(
+      `INSERT INTO memory_documents (id, scope, kind, title, body_md, source, content_sha256)
+       VALUES (gen_random_uuid(), 'organization', 'standard', 'Standards', 'Branches use kebab case', '{}', $1) RETURNING id`,
+      ['b'.repeat(64)],
+    );
+    const { rows: [chunk] } = await infra.ownerPool.query(
+      `INSERT INTO memory_chunks (id, document_id, scope, ordinal, content, token_count, embedding, embedding_model)
+       VALUES (gen_random_uuid(), $1, 'organization', 0, 'Branches use kebab case', 5, $2, 'm') RETURNING tsv::text AS tsv`,
+      [doc.id, vecLiteral(3)],
+    );
+    expect(chunk.tsv).toContain('branch');
+    await expect(
+      infra.ownerPool.query(
+        `INSERT INTO memory_chunks (id, document_id, scope, ordinal, content, token_count, embedding, embedding_model)
+         VALUES (gen_random_uuid(), $1, 'organization', 1, 'x', 1, '[1,2,3]', 'm')`,
+        [doc.id],
+      ),
+    ).rejects.toThrow(/dimensions/i);
+  });
+});
