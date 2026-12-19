@@ -34,6 +34,13 @@ class Settings(BaseSettings):
     otel_endpoint: str | None = Field(default=None, alias="OTEL_EXPORTER_OTLP_ENDPOINT")
     agents_dir: str | None = Field(default=None, alias="AGENTS_DIR")  # default: the source checkout's agents/
     health_file: str = Field(default="/tmp/aether-runtime-healthy", alias="HEALTH_FILE")  # noqa: S108
+    # IN-24: local embeddings (TEI). Unset: no memory indexing and runs get no memory client.
+    embeddings_url: str | None = Field(default=None, alias="EMBEDDINGS_URL")
+    embedding_model: str = Field(default="BAAI/bge-large-en-v1.5", alias="EMBEDDING_MODEL")
+    embedding_query_prefix: str = Field(
+        default="Represent this sentence for searching relevant passages: ", alias="EMBEDDING_QUERY_PREFIX"
+    )
+    memory_index_concurrency: int = Field(default=2, ge=1, le=16, alias="MEMORY_INDEX_CONCURRENCY")
 
     # Secrets (not from plain env in production; see read_secret).
     redis_password: str | None = None
