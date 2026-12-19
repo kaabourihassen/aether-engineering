@@ -11,6 +11,7 @@ import {
   integer,
   jsonb,
   numeric,
+  pgEnum,
   pgSchema,
   pgTable,
   primaryKey,
@@ -159,6 +160,151 @@ export const workerHeartbeats = pgTable('worker_heartbeats', {
   lastSeenAt: tz('last_seen_at').notNull(),
 });
 
+// ───────────── M2a: projects, approvals, requirements, repositories, tasks ─────────────
+
+export const TASK_STATUSES = [
+  'CREATED', 'PLANNING', 'READY', 'ASSIGNED', 'IN_PROGRESS', 'IMPLEMENTATION_COMPLETE', 'PR_OPEN',
+  'IN_REVIEW', 'REVIEW_APPROVED', 'QA_IN_PROGRESS', 'QA_PASSED', 'AWAITING_HUMAN_APPROVAL', 'MERGED', 'DONE',
+  'BLOCKED', 'CHANGES_REQUESTED', 'QA_FAILED', 'REJECTED', 'CANCELLED', 'FAILED',
+] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+export const taskStatusEnum = pgEnum('task_status', TASK_STATUSES);
+
+export type TaskKind = 'epic' | 'story' | 'task';
+export type RequiredRole = 'backend' | 'frontend' | 'ai' | 'devops';
+export type ApprovalKind =
+  | 'requirements' | 'plan' | 'architecture' | 'scope_change' | 'sensitive_operation'
+  | 'merge' | 'release' | 'deployment' | 'resume_escalated';
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'expired' | 'superseded';
+
+export const projects = pgTable('projects', {
+  id: uuid('id').primaryKey(),
+  key: text('key').notNull(),
+  name: text('name').notNull(),
+  description: text('description'),
+  status: text('status').$type<'active' | 'paused' | 'archived'>().notNull().default('active'),
+  taskSeq: integer('task_seq').notNull().default(0),
+  budgetUsdMonthly: numeric('budget_usd_monthly', { precision: 12, scale: 2 }),
+  budgetUsdPerTask: numeric('budget_usd_per_task', { precision: 12, scale: 2 }),
+  settings: jsonb('settings').$type<Record<string, unknown>>().notNull().default({}),
+  createdBy: uuid('created_by').notNull(),
+  createdAt: tz('created_at').notNull().defaultNow(),
+  updatedAt: tz('updated_at').notNull().defaultNow(),
+  version: integer('version').notNull().default(0),
+});
+export type ProjectRow = typeof projects.$inferSelect;
+
+export const approvals = pgTable('approvals', {
+  id: uuid('id').primaryKey(),
+  projectId: uuid('project_id').notNull(),
+  kind: text('kind').$type<ApprovalKind>().notNull(),
+  subjectType: text('subject_type').notNull(),
+  subjectId: uuid('subject_id').notNull(),
+  boundSha: text('bound_sha'),
+  summary: text('summary').notNull(),
+  details: jsonb('details').$type<Record<string, unknown>>().notNull(),
+  evidence: jsonb('evidence').$type<unknown[]>().notNull().default([]),
+  requestedBy: jsonb('requested_by').$type<Record<string, unknown>>().notNull(),
+  status: text('status').$type<ApprovalStatus>().notNull().default('pending'),
+  decidedBy: uuid('decided_by'),
+  decidedAt: tz('decided_at'),
+  decisionNote: text('decision_note'),
+  mfaVerified: boolean('mfa_verified').notNull().default(false),
+  expiresAt: tz('expires_at'),
+  createdAt: tz('created_at').notNull().defaultNow(),
+});
+export type ApprovalRow = typeof approvals.$inferSelect;
+
+export const requirementDocuments = pgTable('requirement_documents', {
+  id: uuid('id').primaryKey(),
+  projectId: uuid('project_id').notNull(),
+  revision: integer('revision').notNull(),
+  title: text('title').notNull(),
+  bodyMd: text('body_md').notNull(),
+  status: text('status').$type<'draft' | 'submitted' | 'approved' | 'superseded'>().notNull(),
+  approvalId: uuid('approval_id'),
+  createdBy: uuid('created_by').notNull(),
+  createdAt: tz('created_at').notNull().defaultNow(),
+});
+export type RequirementDocumentRow = typeof requirementDocuments.$inferSelect;
+
+export const repositories = pgTable('repositories', {
+  id: uuid('id').primaryKey(),
+  projectId: uuid('project_id').notNull(),
+  installationId: uuid('installation_id'),
+  githubRepoId: bigint('github_repo_id', { mode: 'number' }),
+  fullName: text('full_name').notNull(),
+  defaultBranch: text('default_branch').notNull(),
+  enabled: boolean('enabled').notNull().default(false),
+  protectedBranches: text('protected_branches').array().notNull().default([]),
+  branchProtectionVerifiedAt: tz('branch_protection_verified_at'),
+  executionProfile: jsonb('execution_profile').$type<Record<string, unknown>>().notNull().default({}),
+  sensitivePaths: text('sensitive_paths').array().notNull().default([]),
+  createdAt: tz('created_at').notNull().defaultNow(),
+  updatedAt: tz('updated_at').notNull().defaultNow(),
+  version: integer('version').notNull().default(0),
+});
+export type RepositoryRow = typeof repositories.$inferSelect;
+
+export const tasks = pgTable('tasks', {
+  id: uuid('id').primaryKey(),
+  projectId: uuid('project_id').notNull(),
+  key: text('key').notNull(),
+  kind: text('kind').$type<TaskKind>().notNull(),
+  type: text('type').$type<'feature' | 'bugfix' | 'infrastructure'>(),
+  parentId: uuid('parent_id'),
+  title: text('title').notNull(),
+  description: text('description').notNull().default(''),
+  priority: text('priority').$type<'P0' | 'P1' | 'P2' | 'P3'>().notNull().default('P2'),
+  requiredRole: text('required_role').$type<RequiredRole>(),
+  repositoryId: uuid('repository_id'),
+  status: taskStatusEnum('status').notNull().default('CREATED'),
+  statusBeforeBlock: taskStatusEnum('status_before_block'),
+  blockedReason: text('blocked_reason'),
+  reviewCycles: integer('review_cycles').notNull().default(0),
+  qaCycles: integer('qa_cycles').notNull().default(0),
+  spec: jsonb('spec').$type<Record<string, unknown>>().notNull().default({}),
+  planApprovalId: uuid('plan_approval_id'),
+  createdByActor: jsonb('created_by_actor').$type<Record<string, unknown>>().notNull(),
+  createdAt: tz('created_at').notNull().defaultNow(),
+  updatedAt: tz('updated_at').notNull().defaultNow(),
+  version: integer('version').notNull().default(0),
+});
+export type TaskRow = typeof tasks.$inferSelect;
+
+export const acceptanceCriteria = pgTable('acceptance_criteria', {
+  id: uuid('id').primaryKey(),
+  taskId: uuid('task_id').notNull(),
+  ref: text('ref').notNull(),
+  text: text('text').notNull(),
+  position: integer('position').notNull(),
+});
+export type AcceptanceCriterionRow = typeof acceptanceCriteria.$inferSelect;
+
+export const taskDependencies = pgTable(
+  'task_dependencies',
+  {
+    taskId: uuid('task_id').notNull(),
+    dependsOnId: uuid('depends_on_id').notNull(),
+    kind: text('kind').notNull().default('finish_to_start'),
+  },
+  (t) => [primaryKey({ columns: [t.taskId, t.dependsOnId] })],
+);
+
+export const taskTransitions = pgTable('task_transitions', {
+  id: uuid('id').primaryKey(),
+  taskId: uuid('task_id').notNull(),
+  fromStatus: taskStatusEnum('from_status').notNull(),
+  toStatus: taskStatusEnum('to_status').notNull(),
+  actor: jsonb('actor').$type<Record<string, unknown>>().notNull(),
+  reason: text('reason'),
+  evidence: jsonb('evidence').$type<Array<{ type: string; id: string }>>().notNull().default([]),
+  runId: uuid('run_id'),
+  taskVersion: integer('task_version').notNull(),
+  occurredAt: tz('occurred_at').notNull().defaultNow(),
+});
+export type TaskTransitionRow = typeof taskTransitions.$inferSelect;
+
 export const auditSchema = pgSchema('audit');
 export const auditEvents = auditSchema.table('events', {
   seq: bigserial('seq', { mode: 'number' }).primaryKey(),
@@ -175,4 +321,7 @@ export const auditEvents = auditSchema.table('events', {
   hash: bytea('hash').notNull(),
 });
 
-export const schema = { users, userSessions, agentRuns, runEvents, outboxEvents, deadLetters, workerHeartbeats, auditEvents };
+export const schema = {
+  users, userSessions, agentRuns, runEvents, outboxEvents, deadLetters, workerHeartbeats, auditEvents,
+  projects, approvals, requirementDocuments, repositories, tasks, acceptanceCriteria, taskDependencies, taskTransitions,
+};

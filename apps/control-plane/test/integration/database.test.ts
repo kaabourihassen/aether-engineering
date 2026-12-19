@@ -52,6 +52,13 @@ describe('migrations (M1 AC: every migration applies on an empty DB)', () => {
   });
 });
 
+describe('task schema (M2a)', () => {
+  it('task_transitions is append-only for the app role', async () => {
+    await expect(appPool.query(`UPDATE task_transitions SET reason = 'x'`)).rejects.toThrow(/permission denied/);
+    await expect(appPool.query('DELETE FROM task_transitions')).rejects.toThrow(/permission denied/);
+  });
+});
+
 describe('audit log (M1 AC: append-only + hash chain)', () => {
   it('rejects UPDATE, DELETE and TRUNCATE, even for the database owner', async () => {
     const audit = new AuditService(createDb(appPool));
