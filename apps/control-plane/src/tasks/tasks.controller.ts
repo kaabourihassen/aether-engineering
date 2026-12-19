@@ -54,11 +54,11 @@ export class TasksController {
   ) {}
 
   @Get('projects/:id/tasks')
-  @ApiContract({ summary: 'Task board', query: BoardQuery, response: R.Items(R.TaskResponse) })
+  @ApiContract({ summary: 'Task board; epics and stories carry their derived status', query: BoardQuery, response: R.Items(R.BoardItemResponse) })
   async board(@Param('id', uuid) projectId: string, @Query() query: unknown) {
     const { parent, ...filter } = parseBody(BoardQuery, query);
     await this.projects.get(projectId);
-    return { items: await this.tasks.list(projectId, { ...filter, parentId: parent }) };
+    return { items: await this.tasks.board(projectId, { ...filter, parentId: parent }) };
   }
 
   @Roles('owner', 'maintainer')

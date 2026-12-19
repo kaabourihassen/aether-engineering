@@ -2,7 +2,7 @@ import type { ProjectPlan } from '@aether/contracts';
 import { Injectable } from '@nestjs/common';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
-import type { Tx } from '../database/database.module.js';
+import type { DbOrTx, Tx } from '../database/database.module.js';
 import { type AgentRunRow, agentRuns, type ProjectPlanRow, projectPlans, projects, tasks } from '../database/schema.js';
 import { RunsService } from '../runs/runs.service.js';
 import { findCycle } from './plan-validator.js';
@@ -16,7 +16,7 @@ export const UNFINISHED_RUN = ['QUEUED', 'CLAIMED', 'RUNNING', 'PAUSED'] as cons
 export const keyPrefix = (prefix: string) =>
   sql`${agentRuns.rootRunId} IN (SELECT keyed.id FROM agent_runs keyed WHERE keyed.idempotency_key LIKE ${`workflow:${prefix}:%`})`;
 
-export async function countRuns(tx: Tx, prefix: string, extra?: ReturnType<typeof sql>): Promise<number> {
+export async function countRuns(tx: DbOrTx, prefix: string, extra?: ReturnType<typeof sql>): Promise<number> {
   const [{ n }] = (await tx.select({ n: sql<number>`count(DISTINCT ${agentRuns.rootRunId})::int` }).from(agentRuns).where(and(keyPrefix(prefix), extra))) as [{ n: number }];
   return n;
 }

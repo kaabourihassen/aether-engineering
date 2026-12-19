@@ -27,9 +27,9 @@ export class ApprovalsController {
   }
 
   @Get(':id')
-  @ApiContract({ summary: 'Get an approval', response: R.ApprovalResponse })
+  @ApiContract({ summary: 'Get an approval with its subject (plan or document)', response: R.ApprovalDetailResponse })
   get(@Param('id', uuid) id: string) {
-    return this.approvals.get(id);
+    return this.approvals.detail(id);
   }
 
   @Roles('owner') // only the PO decides approvals (doc 13)

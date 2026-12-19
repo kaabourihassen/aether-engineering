@@ -108,3 +108,32 @@ export const AuditEventResponse = z.strictObject({
 });
 export const AuditListResponse = z.strictObject({ items: z.array(AuditEventResponse), nextCursor: z.strictObject({ beforeSeq: z.number().int() }).nullable() });
 export const AuditVerifyResponse = z.strictObject({ ok: z.boolean(), checked: z.number().int(), firstBrokenSeq: z.number().int().optional() });
+
+// ---- Read models for the dashboard (IN-43) ----
+export const DerivedStatus = z.enum(['PLANNED', 'IN_PROGRESS', 'DONE']);
+export const BoardItemResponse = TaskResponse.extend({ derivedStatus: DerivedStatus.nullable() });
+
+export const PlanSummaryResponse = z.strictObject({
+  id, requirementDocumentId: id, status: z.enum(['pending', 'approved', 'rejected', 'superseded']), approvalId: id.nullable(), createdAt: ts,
+  epics: z.number().int(), stories: z.number().int(), storiesBrokenDown: z.number().int(),
+  architecture: z.enum(['none', 'running', 'awaiting_adrs', 'accepted', 'failed']), tlRunning: z.boolean(), pendingAdrs: z.number().int(),
+  lastFailure: z.strictObject({ action: z.enum(['architecture.failed', 'breakdown.failed']), at: ts, storyId: id.optional() }).nullable(),
+  canResume: z.boolean(),
+});
+
+/** The plan is a ProjectPlan@1 document (packages/contracts); the dashboard types it with @aether/contracts. */
+export const ApprovalSubject = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('project_plan'), plan: json, status: z.string() }),
+  z.strictObject({ type: z.literal('memory_document'), kind: z.string(), title: z.string(), status: z.string(), bodyMd: z.string() }),
+]);
+export const ApprovalDetailResponse = ApprovalResponse.extend({ subject: ApprovalSubject.nullable() });
+
+export const LlmCallResponse = z.strictObject({
+  model: z.string(), inputTokens: z.number().int(), outputTokens: z.number().int(), cachedTokens: z.number().int(), costUsd: z.number(),
+  latencyMs: z.number().int(), stopReason: z.string().nullable(), occurredAt: ts,
+});
+export const RunDetailResponse = RunResponse.extend({
+  promptVersion: z.strictObject({ agentVersion: z.string(), promptSha256: z.string() }),
+  /** One row per LLM call; `llmCalls` (inherited) stays the count. */
+  llmCallDetails: z.array(LlmCallResponse),
+});

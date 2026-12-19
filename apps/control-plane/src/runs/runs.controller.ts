@@ -14,7 +14,14 @@ const CreateRunBody = z.object({
   purpose: z.string().min(1).max(200),
   input: z.record(z.string(), z.unknown()).default({}),
 });
-const ListQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50), rootRunId: z.string().uuid().optional() });
+const ListQuery = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  rootRunId: z.string().uuid().optional(),
+  projectId: z.string().uuid().optional(),
+  taskId: z.string().uuid().optional(),
+  agentKey: z.string().max(64).optional(),
+  status: R.RunStatus.optional(),
+}).strict();
 const EventsQuery = z.object({ limit: z.coerce.number().int().min(1).max(1000).default(500) });
 
 const uuid = new ParseUUIDPipe();
@@ -51,9 +58,10 @@ export class RunsController {
   }
 
   @Get(':id')
-  @ApiContract({ summary: 'Get a run', response: R.RunResponse })
+  @ApiContract({ summary: 'Get a run with its prompt version and LLM calls', response: R.RunDetailResponse })
   async get(@Param('id', uuid) id: string) {
-    return toRunDto(await this.runs.get(id));
+    const run = await this.runs.get(id);
+    return { ...toRunDto(run), promptVersion: { agentVersion: run.agentVersion, promptSha256: run.promptSha256 }, llmCallDetails: await this.runs.llmCallsOf(id) };
   }
 
   @Get(':id/events')
