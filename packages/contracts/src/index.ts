@@ -31,6 +31,9 @@ export interface ContractTypes {
   MemoryChunksUpsert: T.MemoryChunksUpsert;
   MemoryIndexJob: T.MemoryIndexJob;
   MemoryDocumentBody: T.MemoryDocumentBody;
+  ExecutionProfile: T.ExecutionProfile;
+  WorkspaceProvisionRequest: T.WorkspaceProvisionRequest;
+  WorkspaceProvisionResult: T.WorkspaceProvisionResult;
 }
 
 export class ContractViolationError extends Error {

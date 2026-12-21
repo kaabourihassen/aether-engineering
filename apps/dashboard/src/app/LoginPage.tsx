@@ -1,12 +1,11 @@
 import { type FormEvent, useState } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router';
+import { Navigate, useLocation } from 'react-router';
 import { ApiError } from '../api/errors';
 import { ErrorAlert } from '../components/ErrorAlert';
 import { useAuth } from './auth';
 
 export function LoginPage() {
   const auth = useAuth();
-  const navigate = useNavigate();
   const from = (useLocation().state as { from?: string } | null)?.from ?? '/projects';
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -22,8 +21,9 @@ export function LoginPage() {
     setBusy(true);
     setError(null);
     try {
+      // No navigate() here: the <Navigate> above takes over once the auth context reports the session. Navigating
+      // before that render lets RequireAuth see the old anonymous state and bounce back to /login.
       await auth.login(email, password, needTotp ? totp : undefined);
-      void navigate(from, { replace: true });
     } catch (err) {
       if (err instanceof ApiError && err.code === 'MFA_REQUIRED' && !needTotp) setNeedTotp(true);
       else setError(err);

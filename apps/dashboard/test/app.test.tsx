@@ -1,4 +1,5 @@
 import { screen, waitFor } from '@testing-library/react';
+import { notifyManager } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { api, unwrap } from '../src/api/client';
 import { ApiError } from '../src/api/errors';
@@ -20,6 +21,28 @@ async function fillLogin(user: ReturnType<typeof renderApp>['user']) {
 }
 
 describe('app shell (Task 4)', () => {
+  it('goes straight back to the page after logging in, never bouncing through /login again', async () => {
+    server.use(loginOk());
+    const { router, user } = renderApp('/approvals');
+    await screen.findByRole('heading', { name: 'Approvals' });
+    server.use(http.get(url('/api/v1/projects'), () => problem(401, 'UNAUTHENTICATED', 'Authentication required'), { once: true }));
+    await unwrap(api.GET('/api/v1/projects')).catch(() => undefined);
+    await screen.findByLabelText('Email');
+    const visited: string[] = [];
+    const stop = router.subscribe((s) => visited.push(s.location.pathname));
+    // A slow device: React Query hands the new session to React a little later than the login request resolves.
+    notifyManager.setScheduler((cb) => setTimeout(cb, 30));
+    try {
+      await fillLogin(user);
+      await screen.findByRole('heading', { name: 'Approvals' });
+      await waitFor(() => expect(router.state.location.pathname).toBe('/approvals'));
+    } finally {
+      notifyManager.setScheduler((cb) => setTimeout(cb, 0));
+      stop();
+    }
+    expect(visited.filter((p) => p === '/login')).toEqual([]);
+  });
+
   it('logs in and returns to the page that asked', async () => {
     server.use(loggedOut, loginOk());
     const { router, user } = renderApp('/approvals');

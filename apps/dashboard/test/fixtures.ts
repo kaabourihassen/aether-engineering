@@ -40,7 +40,7 @@ export const boardItem = (over: Partial<BoardItem> = {}): BoardItem => {
 
 export const taskDetail = (task: BoardItem, over: Partial<TaskDetail> = {}): TaskDetail => {
   const { derivedStatus: _d, ...row } = task;
-  return { task: row, criteria: [], dependsOn: [], dependents: [], ...over };
+  return { task: row, criteria: [], dependsOn: [], dependents: [], workspace: null, ...over };
 };
 
 export const transition = (taskId: string, over: Partial<Transition> = {}): Transition => ({

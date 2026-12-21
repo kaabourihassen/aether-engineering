@@ -270,6 +270,7 @@ export const repositories = pgTable('repositories', {
   branchProtectionVerifiedAt: tz('branch_protection_verified_at'),
   executionProfile: jsonb('execution_profile').$type<Record<string, unknown>>().notNull().default({}),
   sensitivePaths: text('sensitive_paths').array().notNull().default([]),
+  cloneUrl: text('clone_url'),
   createdAt: tz('created_at').notNull().defaultNow(),
   updatedAt: tz('updated_at').notNull().defaultNow(),
   version: integer('version').notNull().default(0),
@@ -467,8 +468,30 @@ export const memoryChunks = pgTable('memory_chunks', {
   tsv: text('tsv').generatedAlwaysAs(sql`to_tsvector('english', content)`),
 });
 
+// ───────────── M3a: workspaces (doc 08, IN-47) ─────────────
+export type WorkspaceStatus = 'PROVISIONING' | 'READY' | 'IN_USE' | 'SUSPENDED' | 'TEARING_DOWN' | 'DELETED' | 'ERROR';
+export const workspaces = pgTable('workspaces', {
+  id: uuid('id').primaryKey(),
+  taskId: uuid('task_id').notNull(),
+  repositoryId: uuid('repository_id').notNull(),
+  mode: text('mode').$type<'write' | 'read_only'>().notNull(),
+  branch: text('branch').notNull(),
+  baseSha: text('base_sha').notNull(),
+  headSha: text('head_sha'),
+  hostPath: text('host_path').notNull(),
+  sandboxImage: text('sandbox_image').notNull(),
+  containerId: text('container_id'),
+  status: text('status').$type<WorkspaceStatus>().notNull(),
+  error: text('error'),
+  lastUsedAt: tz('last_used_at'),
+  createdAt: tz('created_at').notNull().defaultNow(),
+  updatedAt: tz('updated_at').notNull().defaultNow(),
+  version: integer('version').notNull().default(0),
+});
+export type WorkspaceRow = typeof workspaces.$inferSelect;
+
 export const schema = {
   users, userSessions, agentRuns, runEvents, outboxEvents, deadLetters, workerHeartbeats, auditEvents,
   projects, approvals, requirementDocuments, repositories, tasks, acceptanceCriteria, taskDependencies, taskTransitions,
-  agents, promptVersions, agentVersions, assignments, llmCalls, modelPrices, memoryDocuments, memoryChunks,
+  agents, promptVersions, agentVersions, assignments, llmCalls, modelPrices, memoryDocuments, memoryChunks, workspaces,
 };

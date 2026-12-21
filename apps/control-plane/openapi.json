@@ -3036,6 +3036,12 @@
                         "type": "string"
                       }
                     },
+                    "cloneUrl": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
                     "createdAt": {
                       "type": "string",
                       "format": "date-time",
@@ -3064,6 +3070,7 @@
                     "branchProtectionVerifiedAt",
                     "executionProfile",
                     "sensitivePaths",
+                    "cloneUrl",
                     "createdAt",
                     "updatedAt",
                     "version"
@@ -3107,6 +3114,18 @@
                   "enabled": {
                     "default": true,
                     "type": "boolean"
+                  },
+                  "cloneUrl": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2000
+                  },
+                  "executionProfile": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
                   }
                 },
                 "required": [
@@ -7903,13 +7922,66 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "workspace": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "PROVISIONING",
+                                "READY",
+                                "IN_USE",
+                                "SUSPENDED",
+                                "TEARING_DOWN",
+                                "DELETED",
+                                "ERROR"
+                              ]
+                            },
+                            "branch": {
+                              "type": "string"
+                            },
+                            "baseSha": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "error": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "status",
+                            "branch",
+                            "baseSha",
+                            "error"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   },
                   "required": [
                     "task",
                     "criteria",
                     "dependsOn",
-                    "dependents"
+                    "dependents",
+                    "workspace"
                   ],
                   "additionalProperties": false
                 }
