@@ -7100,7 +7100,7 @@
     "/api/v1/stream/runs/{id}": {
       "get": {
         "operationId": "RunStream.run",
-        "summary": "Live run stream (SSE): run.event (id = seq), run.status, run.end; resume with Last-Event-ID",
+        "summary": "Live run stream (SSE): run.event (id = seq), run.status, run.end; resume with Last-Event-ID or ?after=<seq>",
         "responses": {
           "200": {
             "description": "Event stream",
@@ -7124,6 +7124,15 @@
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{1,15}$"
             }
           }
         ],

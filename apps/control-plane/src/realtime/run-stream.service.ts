@@ -7,8 +7,8 @@ import { agentRuns, runEvents } from '../database/schema.js';
 import { TERMINAL_STATUSES } from '../runs/run-state.js';
 
 export interface StreamSink {
-  /** One SSE frame; returns false once the client is gone. */
-  write(frame: string): boolean;
+  /** One SSE frame; resolves false once the client is gone (after waiting for the buffer to drain if full). */
+  write(frame: string): Promise<boolean>;
   end(): void;
 }
 
@@ -55,7 +55,7 @@ export class RunStreamService {
           .orderBy(asc(runEvents.seq))
           .limit(BATCH);
         const terminal = TERMINAL_STATUSES.includes(run.status);
-        const sendStatus = () => {
+        const sendStatus = async () => {
           if (run.version === version) return true;
           version = run.version;
           return send(frame('run.status', {
@@ -64,17 +64,17 @@ export class RunStreamService {
           }));
         };
         // A live run's status leads (the view shows it first); a finished run's status follows its last events.
-        if (!terminal && !sendStatus()) return;
+        if (!terminal && !(await sendStatus())) return;
         for (const e of events) {
-          if (!send(frame('run.event', e, e.seq))) return;
+          if (!(await send(frame('run.event', e, e.seq))) || signal.aborted) return;
           cursor = e.seq;
         }
         if (events.length === BATCH) continue; // more to drain before waiting
         if (terminal) {
-          if (sendStatus()) send(frame('run.end', { status: run.status }));
+          if (await sendStatus()) await send(frame('run.end', { status: run.status }));
           return;
         }
-        if (Date.now() - lastWrite >= KEEPALIVE_MS && !send(': keepalive\n\n')) return;
+        if (Date.now() - lastWrite >= KEEPALIVE_MS && !(await send(': keepalive\n\n'))) return;
         await sleep(this.config.STREAM_POLL_MS, signal);
       }
     } finally {

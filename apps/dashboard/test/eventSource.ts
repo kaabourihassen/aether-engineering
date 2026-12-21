@@ -41,6 +41,11 @@ export class FakeEventSource {
     this.readyState = FakeEventSource.OPEN;
     this.onopen?.(new Event('open'));
   }
+  /** The browser gives up (e.g. nginx answered 502 to its reconnect): CLOSED for good, no automatic retry. */
+  fail(): void {
+    this.readyState = FakeEventSource.CLOSED;
+    this.onerror?.(new Event('error'));
+  }
   drop(): void {
     this.readyState = FakeEventSource.CONNECTING;
     this.onerror?.(new Event('error'));

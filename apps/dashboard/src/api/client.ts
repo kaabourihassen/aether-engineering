@@ -14,10 +14,43 @@ export function setCsrfToken(token: string | null): void {
 }
 
 const SAFE = new Set(['GET', 'HEAD', 'OPTIONS']);
+/** Untouched copies of mutating requests, for the one retry below (a sent request's body is consumed). */
+const pristine = new WeakMap<Request, Request>();
+
+/** The session's current CSRF token, or null when there is no session or it cannot be read. */
+async function freshCsrfToken(): Promise<string | null> {
+  try {
+    const res = await globalThis.fetch(new Request(`${globalThis.location?.origin ?? ''}/api/v1/auth/me`, { credentials: 'same-origin' }));
+    if (!res.ok) return null;
+    const me = (await res.json()) as { csrfToken?: unknown };
+    return typeof me.csrfToken === 'string' ? me.csrfToken : null;
+  } catch {
+    return null;
+  }
+}
+
 api.use({
   onRequest({ request }) {
-    if (!SAFE.has(request.method) && csrfToken) request.headers.set('x-csrf-token', csrfToken);
+    if (SAFE.has(request.method)) return request;
+    if (csrfToken) request.headers.set('x-csrf-token', csrfToken);
+    pristine.set(request, request.clone());
     return request;
+  },
+  /**
+   * A login in another tab replaces the shared session cookie, and with it the CSRF token this tab holds in
+   * memory: every mutation would answer 403 until a reload. On a 403 to a mutation, read the session's current
+   * token once; if it changed, retry the request once with it. Otherwise the 403 stands (a real refusal).
+   */
+  async onResponse({ request, response }) {
+    const copy = pristine.get(request);
+    if (response.status !== 403 || !copy) return response;
+    pristine.delete(request);
+    const sent = request.headers.get('x-csrf-token');
+    const token = await freshCsrfToken();
+    if (!token || token === sent) return response;
+    setCsrfToken(token);
+    copy.headers.set('x-csrf-token', token);
+    return globalThis.fetch(copy);
   },
 });
 

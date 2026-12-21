@@ -561,7 +561,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Live run stream (SSE): run.event (id = seq), run.status, run.end; resume with Last-Event-ID */
+        /** Live run stream (SSE): run.event (id = seq), run.status, run.end; resume with Last-Event-ID or ?after=<seq> */
         get: operations["RunStream.run"];
         put?: never;
         post?: never;
@@ -2671,7 +2671,9 @@ export interface operations {
     };
     "RunStream.run": {
         parameters: {
-            query?: never;
+            query?: {
+                after?: string;
+            };
             header?: never;
             path: {
                 id: string;

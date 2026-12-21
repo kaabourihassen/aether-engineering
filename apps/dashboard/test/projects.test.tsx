@@ -29,6 +29,8 @@ describe('projects and requirements (Task 5)', () => {
     await user.type(screen.getByLabelText('Name'), 'Cart');
     await user.click(screen.getByRole('button', { name: 'Create project' }));
     await screen.findByRole('tab', { name: 'Requirements' });
+    // The new project's page has loaded (no request left in flight to leak into the next test).
+    expect(await screen.findByText(/No requirements yet/)).toBeInTheDocument();
     expect(body).toEqual({ key: 'CART', name: 'Cart' });
     expect(router.state.location.pathname).toBe(`/projects/${P2}`);
   });

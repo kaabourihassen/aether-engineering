@@ -81,7 +81,8 @@ describe('app shell (Task 4)', () => {
     server.use(loginOk());
     const { router, user } = renderApp('/approvals');
     await screen.findByRole('heading', { name: 'Approvals' });
-    server.use(http.get(url('/api/v1/projects'), () => problem(401, 'UNAUTHENTICATED', 'Authentication required')));
+    // The old session is gone once: the next projects request (after the new login) succeeds, as it would.
+    server.use(http.get(url('/api/v1/projects'), () => problem(401, 'UNAUTHENTICATED', 'Authentication required'), { once: true }));
     await unwrap(api.GET('/api/v1/projects')).catch(() => undefined);
     await fillLogin(user);
     await screen.findByRole('heading', { name: 'Approvals' });

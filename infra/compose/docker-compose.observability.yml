@@ -4,7 +4,7 @@
 # Secrets come from `node scripts/init-secrets.mjs`. Langfuse reads its settings from the environment only, so the
 # script also writes the env files below from the individual secret files. Nothing but the web UI is published.
 x-langfuse-env: &langfuse-env
-  NEXTAUTH_URL: http://localhost:3001
+  NEXTAUTH_URL: http://127.0.0.1:3001 # the address the docs give: NextAuth redirects and cookies use this host
   TELEMETRY_ENABLED: "false"
   LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
   CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000

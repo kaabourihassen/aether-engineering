@@ -70,6 +70,16 @@ describe('run live stream (IN-40)', () => {
     expect(again.events.filter((e) => e.event === 'run.event').map((e) => (data(e).payload as { text: string }).text)).toEqual(['c']);
   });
 
+  it('resumes after ?after=<seq> (a new EventSource cannot send Last-Event-ID)', async () => {
+    const run = await claimedRun();
+    await post(run, [message(1, 'a'), message(2, 'b'), message(3, 'c')]);
+    const first = await readSse(await stream(run.id), (ev) => ev.filter((e) => e.event === 'run.event').length >= 3, 2000);
+    const second = first.events.filter((e) => e.event === 'run.event')[1]!;
+    const res = await fetch(`${base}/api/v1/stream/runs/${run.id}?after=${second.id!}`, { headers: { cookie, accept: 'text/event-stream' } });
+    const again = await readSse(res, (ev) => ev.some((e) => e.event === 'run.event'), 2000);
+    expect(again.events.filter((e) => e.event === 'run.event').map((e) => (data(e).payload as { text: string }).text)).toEqual(['c']);
+  });
+
   it('requires a session and hides unknown runs', async () => {
     const run = await claimedRun();
     expect((await fetch(`${base}/api/v1/stream/runs/${run.id}`)).status).toBe(401);

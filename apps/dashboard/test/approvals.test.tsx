@@ -3,7 +3,7 @@ import { http, HttpResponse } from 'msw';
 import type { ApprovalDetail } from '../src/api/types';
 import { axeViolations } from './axe';
 import { A1, adrApproval, approval, planApproval, project } from './fixtures';
-import { problem, url } from './handlers';
+import { ME, problem, url } from './handlers';
 import { renderApp } from './render';
 import { server } from './server';
 
@@ -99,6 +99,28 @@ describe('approval centre (Task 7)', () => {
     await user.click(await screen.findByRole('button', { name: 'Approve' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Only the owner may decide approvals');
     expect(router.state.location.pathname).toBe(`/approvals/${A1}`);
+  });
+
+  it('recovers when another tab logged in again (stale CSRF token): refreshes the token and retries once', async () => {
+    const tokens: (string | null)[] = [];
+    let meCalls = 0;
+    server.use(
+      // The page loads with token 1; by the time the PO decides, another tab's login has rotated it to token 2.
+      http.get(url('/api/v1/auth/me'), () => HttpResponse.json({ ...ME, csrfToken: meCalls++ === 0 ? 'csrf-token-1' : 'csrf-token-2' })),
+    );
+    serve(() => planApproval(), () => HttpResponse.json(approval({ status: 'approved' })));
+    server.use(
+      http.post(url(`/api/v1/approvals/${A1}/approve`), ({ request }) => {
+        const token = request.headers.get('x-csrf-token');
+        tokens.push(token);
+        return token === 'csrf-token-2' ? HttpResponse.json(approval({ status: 'approved' })) : problem(403, 'FORBIDDEN', 'Forbidden', 'Missing or invalid CSRF token');
+      }),
+    );
+    const { router, user } = renderApp(`/approvals/${A1}`);
+    await user.click(await screen.findByRole('button', { name: 'Approve' }));
+    await screen.findByRole('table', { name: 'Approvals' });
+    expect(tokens).toEqual(['csrf-token-1', 'csrf-token-2']);
+    expect(router.state.location.pathname).toBe('/approvals');
   });
 
   it('renders an ADR inert', async () => {
