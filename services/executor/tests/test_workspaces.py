@@ -156,3 +156,62 @@ async def test_rejects_ids_that_are_not_uuids(storage: Storage) -> None:
         storage.workspace("../../etc")
     with pytest.raises(NotFound):
         await Workspaces(storage, Git(storage)).teardown(new_id())
+
+
+async def test_replay_after_failure_between_add_and_checkout_has_the_files(
+    storage: Storage, source_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Final review I-2: `worktree add --no-checkout` succeeded, `reset --hard` did not; the replay must check out."""
+    git_runner = Git(storage)
+    real_run = git_runner.run
+    failed = False
+
+    async def failing_reset(argv: list[str], **kw: object) -> object:
+        nonlocal failed
+        if "reset" in argv and not failed:
+            failed = True
+            raise RuntimeError("executor died before checkout")
+        return await real_run(argv, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(git_runner, "run", failing_reset)
+    ws = Workspaces(storage, git_runner)
+    req = request(source_url)
+    with pytest.raises(RuntimeError):
+        await ws.provision(req)
+    await ws.provision(req)
+    path = storage.workspace(str(req.workspace_id))
+    assert (path / "src" / "index.js").read_text(encoding="utf-8") == "module.exports = 1;\n"
+    status = git(
+        f"--git-dir={storage.mirror(REPO)}/worktrees/{req.workspace_id}", f"--work-tree={path}", "status", "--porcelain"
+    )
+    assert status == ""
+    assert branches(storage) == [f"refs/heads/{req.branch}"]
+
+
+async def test_teardown_waits_for_an_in_flight_provision(
+    storage: Storage, source_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Final review I-4b: a teardown that arrives while the provision is still fetching must not answer 404 and
+    leave the worktree the provision then creates behind."""
+    git_runner = Git(storage)
+    real_fetch = git_runner.mirror_fetch
+    fetching = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_fetch(*args: object, **kw: object) -> Path:
+        fetching.set()
+        await release.wait()
+        return await real_fetch(*args, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(git_runner, "mirror_fetch", slow_fetch)
+    ws = Workspaces(storage, git_runner)
+    req = request(source_url)
+    provision = asyncio.create_task(ws.provision(req))
+    await fetching.wait()
+    teardown = asyncio.create_task(ws.teardown(str(req.workspace_id)))
+    await asyncio.sleep(0.05)
+    release.set()
+    await provision
+    await teardown
+    assert not storage.workspace(str(req.workspace_id)).exists()
+    assert not (storage.mirror(REPO) / "worktrees" / str(req.workspace_id)).exists()

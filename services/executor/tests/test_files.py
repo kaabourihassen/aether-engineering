@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -182,3 +183,108 @@ async def test_patch_applies_and_refuses_escapes(ws: tuple[WorkspaceFiles, str, 
 async def test_unknown_workspace_is_not_found(storage: Storage) -> None:
     with pytest.raises(NotFound):
         await WorkspaceFiles(storage, Git(storage)).read(new_id(), "README.md")
+
+
+async def test_search_skips_files_over_1_mib(ws: tuple[WorkspaceFiles, str, Path]) -> None:
+    """Final review I-3 / Review Focus 5: files over 1 MiB are not searched."""
+    files, wid, path = ws
+    (path / "big.txt").write_bytes(b"needle\n" * 200_000)  # 1.4 MB
+    (path / "small.txt").write_bytes(b"one needle here\n")
+    found = await files.search(wid, "needle", max_results=10)
+    assert [(m.path, m.line) for m in found.matches] == [("small.txt", 1)]
+    assert found.truncated is False
+
+
+async def test_search_never_buffers_the_whole_grep_output(
+    ws: tuple[WorkspaceFiles, str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Final review I-3: git grep's output is read incrementally and the process stopped at maxResults, instead of
+    capturing everything (a broad pattern over a large tree would buffer gigabytes)."""
+    files, wid, path = ws
+    real_run = files.git.run
+
+    async def no_buffered_grep(argv: list[str], **kw: object) -> object:
+        assert "grep" not in argv, "git grep output must be streamed, not captured"
+        return await real_run(argv, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(files.git, "run", no_buffered_grep)
+    (path / "many.txt").write_bytes(b"needle\n" * 100_000)  # 700 KB, 100 000 matches
+    (path / "long.txt").write_bytes(b"needle" + b"x" * 500_000 + b"\n")
+    found = await files.search(wid, "needle", max_results=3)
+    assert len(found.matches) == 3
+    assert found.truncated is True
+    long = await files.search(wid, "needle", glob="long.txt", max_results=3)
+    assert len(long.matches) == 1 and len(long.matches[0].text) <= 2000
+
+
+def _swap_after_confine(monkeypatch: pytest.MonkeyPatch, swap: Callable[[], None], undo: Callable[[], None]) -> None:
+    """Simulates sandbox code racing the file tool: every check sees the clean path, and right after each check the
+    path is replaced, so the swap always lands after the last check, before the use."""
+    import aether_executor.files as files_module
+
+    real = files_module.confine
+    swapped = False
+
+    def racing_confine(root: Path, rel: str) -> Path:
+        nonlocal swapped
+        if swapped:
+            undo()
+        checked = real(root, rel)
+        swap()
+        swapped = True
+        return checked
+
+    monkeypatch.setattr(files_module, "confine", racing_confine)
+
+
+async def test_read_refuses_a_file_swapped_for_a_symlink_after_the_check(
+    ws: tuple[WorkspaceFiles, str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Final review I-1 / Review Focus 1: the check and the open must be one step."""
+    files, wid, path = ws
+    secret = tmp_path / "secret"
+    secret.write_text("executor-admin-token", encoding="utf-8")
+    (path / "notes.txt").write_text("harmless", encoding="utf-8")
+    symlink(secret, tmp_path / "probe")  # skips where symlinks are unavailable
+
+    def swap() -> None:
+        (path / "notes.txt").unlink()
+        os.symlink(secret, path / "notes.txt")
+
+    def undo() -> None:
+        (path / "notes.txt").unlink()
+        (path / "notes.txt").write_text("harmless", encoding="utf-8")
+
+    _swap_after_confine(monkeypatch, swap, undo)
+    with pytest.raises(PolicyDenied):
+        await files.read(wid, "notes.txt")
+
+
+async def test_write_refuses_a_parent_swapped_for_a_symlink_after_the_check(
+    ws: tuple[WorkspaceFiles, str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files, wid, path = ws
+    outside = tmp_path / "other-workspace"
+    outside.mkdir()
+    (path / "sub").mkdir()
+    symlink(outside, tmp_path / "probe")
+
+    def swap() -> None:
+        (path / "sub").rmdir()
+        os.symlink(outside, path / "sub", target_is_directory=True)
+
+    def undo() -> None:
+        (path / "sub").unlink()
+        (path / "sub").mkdir()
+
+    _swap_after_confine(monkeypatch, swap, undo)
+    with pytest.raises(PolicyDenied):
+        await files.write(wid, "sub/planted.txt", "x")
+    assert not (outside / "planted.txt").exists()
+
+
+async def test_write_through_a_file_parent_is_invalid_input(ws: tuple[WorkspaceFiles, str, Path]) -> None:
+    files, wid, path = ws
+    (path / "README.md").write_text("x", encoding="utf-8")
+    with pytest.raises(InvalidInput):
+        await files.write(wid, "README.md/x", "y")

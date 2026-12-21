@@ -179,4 +179,26 @@ describe('capability claims and revocations (IN-48)', () => {
     expect(next.body.items).toEqual([]);
     expect((await t.http.get('/internal/v1/revocations?after=garbage').set(executorAuth)).status).toBe(400);
   });
+
+  it('also revokes the tokens of paused and re-queued runs (doc 13: valid only while CLAIMED/RUNNING)', async () => {
+    const projectId = (await q<{ id: string }>('SELECT id FROM projects LIMIT 1'))[0]!.id;
+    const make = () => t.app.get<Db>(DB).transaction((tx) =>
+      t.app.get(RunsService).createForWorkflow(tx, {
+        agentKey: 'echo', purpose: 'test', input: {}, projectId, idempotencyKey: `revoke:${++seq}`,
+      }, { type: 'system', component: 'test' }));
+    const executorAuth = bearer(t.config.serviceTokens.executor);
+    const start = (await t.http.get('/internal/v1/revocations').set(executorAuth)).body.cursor as string;
+    const [paused, pausing, requeued, fresh] = [await make(), await make(), await make(), await make()];
+    await claim(t, paused!.id);
+    await claim(t, pausing!.id);
+    await claim(t, requeued!.id);
+    // State set directly: this test is about the feed's selection, not about how runs get there.
+    await q(`UPDATE agent_runs SET status = 'PAUSED', updated_at = now() WHERE id = $1`, [paused!.id]);
+    await q(`UPDATE agent_runs SET directive = 'pause', updated_at = now() WHERE id = $1`, [pausing!.id]);
+    await q(`UPDATE agent_runs SET status = 'QUEUED', updated_at = now() WHERE id = $1`, [requeued!.id]);
+    const feed = await t.http.get(`/internal/v1/revocations?after=${encodeURIComponent(start)}`).set(executorAuth);
+    const ids = feed.body.items.map((i: { runId: string }) => i.runId);
+    expect(ids).toEqual(expect.arrayContaining([paused!.id, pausing!.id, requeued!.id]));
+    expect(ids).not.toContain(fresh!.id); // never claimed: no token exists
+  });
 });

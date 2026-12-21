@@ -19,6 +19,9 @@ from .git import Git
 from .storage import Storage, checked_id
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
+# Written in the worktree's admin dir (never in the worktree, which sandbox code can write) once the checkout is done:
+# a worktree without it is the leftover of an interrupted provision.
+READY_MARKER = "aether-ready"
 REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$")
 
 
@@ -36,6 +39,11 @@ class Workspaces:
     def __init__(self, storage: Storage, git: Git) -> None:
         self.storage = storage
         self.git = git
+        self._locks: dict[str, asyncio.Lock] = {}
+
+    def _workspace_lock(self, wid: str) -> asyncio.Lock:
+        """Serialises a workspace's provision and teardown (a teardown during a slow fetch waits for it)."""
+        return self._locks.setdefault(wid, asyncio.Lock())
 
     def source(self, clone_url: str) -> tuple[str, bool]:
         """IN-44: https:// without credentials, or a bare repository directly under <data_root>/sources.
@@ -63,13 +71,13 @@ class Workspaces:
             raise InvalidInput(f"base ref {req.base_ref!r} is not a valid ref")
         source, local = self.source(req.clone_url)
         path = self.storage.workspace(wid)
-        async with self.git.lock(rid):
+        async with self._workspace_lock(wid), self.git.lock(rid):
             mirror = await self.git.mirror_fetch(rid, source, allow_file=local)
             gd = f"--git-dir={mirror}"
             base = await self._resolve_base(gd, req.base_ref)
             await self.git.run([gd, "worktree", "prune"])
             admin = mirror / "worktrees" / wid
-            if path.is_dir() and admin.is_dir() and self._branch_of(admin) == req.branch:
+            if path.is_dir() and (admin / READY_MARKER).is_file() and self._branch_of(admin) == req.branch:
                 return self._result(wid, req.branch, await self._fork_point(gd, req.branch, base), path)
             # Leftovers of an interrupted attempt: start the worktree again (the branch, if any, is kept).
             if admin.is_dir():
@@ -88,10 +96,17 @@ class Workspaces:
                 base_sha = base
             await self.git.run([*self.git.worktree(rid, wid), "reset", "--quiet", "--hard"])
             (path / ".git").chmod(stat.S_IREAD)
+            (admin / READY_MARKER).write_text(base_sha + "\n", encoding="utf-8")
         return self._result(wid, req.branch, base_sha, path)
 
     async def teardown(self, workspace_id: str) -> None:
         wid = checked_id(workspace_id, "workspaceId")
+        async with self._workspace_lock(wid):
+            await self._teardown(wid)
+        # The lock is kept (a few bytes per workspace until restart): dropping it while a provision waits on it
+        # would let a later teardown run beside that provision.
+
+    async def _teardown(self, wid: str) -> None:
         path = self.storage.workspace(wid)
         admins = [p for p in self.storage.mirrors.glob(f"*.git/worktrees/{wid}") if p.is_dir()]
         if not admins and not path.exists():

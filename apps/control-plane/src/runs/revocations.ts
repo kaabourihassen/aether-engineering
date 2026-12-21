@@ -24,8 +24,9 @@ function decode(raw: string): Cursor {
 }
 
 /**
- * IN-48 (doc 07 §4, doc 09 `/revocations`): runs whose capability tokens the executor must stop honouring: runs that
- * ended, and runs with a pending cancel the worker has not acknowledged yet. `at` is when that happened; the executor
+ * IN-48 (doc 07 §4, doc 09 `/revocations`, doc 13: a token is valid only while its run is CLAIMED/RUNNING): runs whose
+ * capability tokens the executor must stop honouring: runs that ended, paused runs, runs with a pending cancel or pause
+ * the worker has not acknowledged yet, and claimed runs put back in the queue. `at` is when that happened; the executor
  * refuses the run's tokens issued at or before `at` (a resumed run gets a fresh token). Without a cursor the feed
  * starts one token lifetime ago: older tokens have expired anyway.
  */
@@ -48,7 +49,9 @@ export class RevocationsController {
     const { rows } = await this.db.execute<{ id: string; status: string; updated_at: string }>(sql`
       SELECT id, status, to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at
       FROM agent_runs
-      WHERE (status IN (${terminal}) OR directive = 'cancel') AND ${position}
+      WHERE (status IN (${terminal}) OR status = 'PAUSED' OR directive IN ('cancel', 'pause')
+             OR (status = 'QUEUED' AND claimed_at IS NOT NULL))
+        AND ${position}
       ORDER BY updated_at, id LIMIT ${PAGE}`);
     const last = rows.at(-1);
     const cursor = last ? encode({ at: last.updated_at, id: last.id }) : (after ?? encode({ at: new Date(Date.now() - 1000 * this.config.CAPABILITY_TOKEN_TTL_SECONDS).toISOString(), id: '00000000-0000-0000-0000-000000000000' }));

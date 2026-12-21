@@ -11,6 +11,8 @@ import asyncio
 import os
 import shutil
 import subprocess
+import tempfile
+import threading
 from collections import defaultdict
 from pathlib import Path
 
@@ -89,6 +91,69 @@ class Git:
         if check and proc.returncode != 0:
             raise Upstream(f"git failed ({proc.returncode}): {proc.stderr.strip()[-500:]}")
         return proc
+
+    async def records(
+        self,
+        argv: list[str],
+        *,
+        cwd: Path,
+        timeout_s: float,
+        max_records: int,
+        max_record_bytes: int,
+    ) -> tuple[list[bytes], bool, int, str]:
+        """Runs git and reads its newline-separated output incrementally, keeping at most `max_records` records of at
+        most `max_record_bytes` each; the process is killed as soon as one more record arrives. Memory stays bounded
+        whatever git prints. Returns (records, more, returncode, stderr tail)."""
+        return await asyncio.to_thread(self._records, argv, cwd, timeout_s, max_records, max_record_bytes)
+
+    def _records(
+        self, argv: list[str], cwd: Path, timeout_s: float, max_records: int, max_record_bytes: int
+    ) -> tuple[list[bytes], bool, int, str]:
+        records: list[bytes] = []
+        current = bytearray()
+        more = False
+        timed_out = threading.Event()
+        with tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(  # noqa: S603 (argv only, never a shell)
+                [self.exe, *HARDENING, *argv], stdout=subprocess.PIPE, stderr=err, env=self.env(), cwd=cwd
+            )
+
+            def kill_on_timeout() -> None:
+                timed_out.set()
+                proc.kill()
+
+            timer = threading.Timer(timeout_s, kill_on_timeout)
+            timer.start()
+            try:
+                assert proc.stdout is not None
+                while not more:
+                    chunk = os.read(proc.stdout.fileno(), 64 * 1024)
+                    if not chunk:
+                        break
+                    for i, piece in enumerate(chunk.split(b"\n")):
+                        if i > 0:  # a newline ended the current record
+                            if len(records) >= max_records:
+                                more = True
+                                break
+                            records.append(bytes(current))
+                            current.clear()
+                        room = max_record_bytes - len(current)
+                        if room > 0:
+                            current += piece[:room]
+                if more:
+                    proc.kill()
+                code = proc.wait()
+            finally:
+                timer.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+            if timed_out.is_set():
+                raise Upstream(f"git {argv[0] if argv else ''} timed out")
+            err.seek(0, os.SEEK_END)
+            err.seek(max(0, err.tell() - 500))
+            tail = err.read().decode("utf-8", "replace")
+        return records, more, (0 if more else code), tail
 
     async def mirror_fetch(self, repository_id: str, source: str, *, allow_file: bool) -> Path:
         """Creates the repository's bare mirror on first use (atomically), then fetches.
