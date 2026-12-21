@@ -1,5 +1,8 @@
 /** Typed fixtures: built from the generated API types, so a contract change breaks them at typecheck. */
-import type { BoardItem, PlanSummary, Project, RequirementDocument, TaskDetail, Transition } from '../src/api/types';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { ProjectPlan } from '@aether/contracts';
+import type { Approval, ApprovalDetail, BoardItem, PlanSummary, Project, RequirementDocument, TaskDetail, Transition } from '../src/api/types';
 
 export const P1 = '00000000-0000-4000-8000-0000000000a1';
 export const P2 = '00000000-0000-4000-8000-0000000000a2';
@@ -43,4 +46,24 @@ export const taskDetail = (task: BoardItem, over: Partial<TaskDetail> = {}): Tas
 export const transition = (taskId: string, over: Partial<Transition> = {}): Transition => ({
   id: '00000000-0000-4000-8000-0000000000f1', taskId, fromStatus: 'CREATED', toStatus: 'PLANNING', actor: { type: 'system', component: 'planning' },
   reason: null, evidence: [], runId: null, taskVersion: 1, occurredAt: AT, ...over,
+});
+
+export const A1 = '00000000-0000-4000-8000-0000000000d1';
+export const samplePlan = (): ProjectPlan =>
+  JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', '..', 'packages', 'contracts', 'fixtures', 'outputs', 'ProjectPlan.sample-shop.json'), 'utf8')) as ProjectPlan;
+
+export const approval = (over: Partial<Approval> = {}): Approval => ({
+  id: A1, projectId: P1, kind: 'plan', subjectType: 'project_plan', subjectId: PLAN1, boundSha: null, summary: 'Plan: 2 epics, 6 stories',
+  details: {}, evidence: [], requestedBy: { type: 'system', component: 'planning' }, status: 'pending', decidedBy: null, decidedAt: null,
+  decisionNote: null, mfaVerified: false, expiresAt: null, createdAt: AT, ...over,
+});
+
+export const planApproval = (over: Partial<ApprovalDetail> = {}): ApprovalDetail => ({
+  ...approval(), subject: { type: 'project_plan', plan: samplePlan() as unknown as Record<string, unknown>, status: 'pending' }, ...over,
+});
+
+export const adrApproval = (bodyMd: string, over: Partial<ApprovalDetail> = {}): ApprovalDetail => ({
+  ...approval({ kind: 'architecture', subjectType: 'memory_document', summary: 'ADR: Use Postgres' }),
+  subject: { type: 'memory_document', kind: 'adr', title: 'ADR: Use Postgres', status: 'proposed', bodyMd },
+  ...over,
 });

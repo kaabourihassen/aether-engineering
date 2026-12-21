@@ -20,4 +20,8 @@ export const loggedIn = http.get(url('/api/v1/auth/me'), () => HttpResponse.json
 export const loggedOut = http.get(url('/api/v1/auth/me'), () => problem(401, 'UNAUTHENTICATED', 'Authentication required'));
 
 /** Logged in, with no projects: what the landing page needs. Tests add their own on top. */
-export const defaultHandlers = [loggedIn, http.get(url('/api/v1/projects'), () => HttpResponse.json({ items: [] }))];
+export const defaultHandlers = [
+  loggedIn,
+  http.get(url('/api/v1/projects'), () => HttpResponse.json({ items: [] })),
+  http.get(url('/api/v1/approvals'), () => HttpResponse.json({ items: [] })), // the nav's pending count
+];

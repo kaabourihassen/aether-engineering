@@ -5,6 +5,8 @@ import { LoginPage } from './LoginPage';
 import { ProjectPage } from '../features/projects/ProjectPage';
 import { ProjectsPage } from '../features/projects/ProjectsPage';
 import { TaskPage } from '../features/tasks/TaskPage';
+import { ApprovalPage } from '../features/approvals/ApprovalPage';
+import { ApprovalsPage } from '../features/approvals/ApprovalsPage';
 
 export const routes: RouteObject[] = [
   { path: '/login', element: <LoginPage /> },
@@ -19,8 +21,8 @@ export const routes: RouteObject[] = [
       { path: 'projects', element: <ProjectsPage /> },
       { path: 'projects/:projectId/:tab?', element: <ProjectPage /> },
       { path: 'tasks/:taskId', element: <TaskPage /> },
-      { path: 'approvals', element: <Placeholder title="Approvals" /> },
-      { path: 'approvals/:approvalId', element: <Placeholder title="Approval" /> },
+      { path: 'approvals', element: <ApprovalsPage /> },
+      { path: 'approvals/:approvalId', element: <ApprovalPage /> },
       { path: 'runs/:runId', element: <Placeholder title="Run" /> },
     ],
   },
