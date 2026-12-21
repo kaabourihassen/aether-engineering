@@ -1,11 +1,12 @@
 import type { ExecutionProfile } from '@aether/contracts';
-import { Inject, Injectable, type OnModuleInit } from '@nestjs/common';
-import { and, eq, ne, sql } from 'drizzle-orm';
+import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
+import { and, desc, eq, ne, sql } from 'drizzle-orm';
 import { newId } from '../common/ids.js';
 import { DB, type Db, type DbOrTx, type Tx } from '../database/database.module.js';
-import { repositories, type TaskRow, type TaskStatus, workspaces, type WorkspaceRow } from '../database/schema.js';
+import { repositories, type TaskRow, tasks, type TaskStatus, workspaces, type WorkspaceRow, type WorkspaceStatus } from '../database/schema.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { workspaceBranch, workspaceHostPath } from './branch.js';
+import { ExecutorClient, ExecutorRejected } from './executor.client.js';
 
 /** What the task detail shows of the task's write workspace. */
 export interface WorkspaceSummary {
@@ -25,9 +26,12 @@ const TEARDOWN_ON: ReadonlySet<TaskStatus> = new Set<TaskStatus>(['MERGED', 'CAN
  */
 @Injectable()
 export class WorkspacesService implements OnModuleInit {
+  private readonly logger = new Logger(WorkspacesService.name);
+
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly hooks: WorkflowHooks,
+    private readonly executor: ExecutorClient,
   ) {}
 
   onModuleInit(): void {
@@ -35,6 +39,56 @@ export class WorkspacesService implements OnModuleInit {
       if (task.status === 'ASSIGNED') await this.requestProvision(tx, task);
       else if (TEARDOWN_ON.has(task.status)) await this.requestTeardown(tx, task.id);
     });
+    // The effects run after commit (outbox relay); a throw makes the relay retry with backoff.
+    this.hooks.onEffect('workspace.provision', (p) => this.provision(String(p.taskId)));
+    this.hooks.onEffect('workspace.teardown', (p) => this.teardown(String(p.taskId)));
+  }
+
+  /**
+   * The `workspace.provision` effect: asks the executor for the worktree of the task's PROVISIONING workspace.
+   * A refusal (4xx) is final and marks the workspace ERROR; an outage throws so the outbox retries.
+   */
+  async provision(taskId: string): Promise<void> {
+    const ws = await this.writeWorkspaceOf(taskId);
+    if (ws?.status !== 'PROVISIONING') return; // none, already READY, or torn down before the effect ran
+    const [row] = await this.db
+      .select({ projectId: tasks.projectId, cloneUrl: repositories.cloneUrl, defaultBranch: repositories.defaultBranch })
+      .from(tasks)
+      .innerJoin(repositories, eq(repositories.id, ws.repositoryId))
+      .where(eq(tasks.id, taskId));
+    if (!row?.cloneUrl) return this.setStatus(ws.id, 'PROVISIONING', 'ERROR', { error: 'repository has no source' });
+    try {
+      const result = await this.executor.provision({
+        workspaceId: ws.id, repositoryId: ws.repositoryId, projectId: row.projectId, cloneUrl: row.cloneUrl,
+        baseRef: row.defaultBranch, branch: ws.branch, mode: ws.mode,
+      });
+      await this.setStatus(ws.id, 'PROVISIONING', 'READY', { baseSha: result.baseSha, headSha: result.baseSha, error: null });
+    } catch (err) {
+      if (!(err instanceof ExecutorRejected)) throw err;
+      this.logger.warn(`workspace ${ws.id} provisioning refused: ${err.detail}`);
+      await this.setStatus(ws.id, 'PROVISIONING', 'ERROR', { error: err.detail });
+    }
+  }
+
+  /** The `workspace.teardown` effect: removes the worktree on the executor, then marks the workspace DELETED. */
+  async teardown(taskId: string): Promise<void> {
+    const [ws] = await this.db
+      .select()
+      .from(workspaces)
+      .where(and(eq(workspaces.taskId, taskId), eq(workspaces.status, 'TEARING_DOWN')))
+      .orderBy(desc(workspaces.createdAt))
+      .limit(1);
+    if (!ws) return;
+    await this.executor.teardown(ws.id);
+    await this.setStatus(ws.id, 'TEARING_DOWN', 'DELETED', { containerId: null });
+  }
+
+  /** Compare-and-set on status, so a late effect never overwrites a newer state (e.g. READY after a teardown). */
+  private async setStatus(id: string, from: WorkspaceStatus, to: WorkspaceStatus, set: Partial<WorkspaceRow> = {}): Promise<void> {
+    await this.db
+      .update(workspaces)
+      .set({ ...set, status: to, updatedAt: new Date(), version: sql`${workspaces.version} + 1` })
+      .where(and(eq(workspaces.id, id), eq(workspaces.status, from)));
   }
 
   /**

@@ -11,7 +11,7 @@ import {
   type RunEventBatch,
   type RunFailureReport,
 } from '@aether/contracts';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { AuditService } from '../audit/audit.service.js';
 import { CapabilityTokensService, type VerifiedCapability } from '../auth/capability-tokens.service.js';
@@ -22,7 +22,7 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import { isUniqueViolation } from '../database/pg-errors.js';
 import { retryOnConflict } from '../database/tx-retry.js';
-import { type AgentRunRow, agentRuns, agents, deadLetters, llmCalls, type RunStatus, runEvents } from '../database/schema.js';
+import { type AgentRunRow, agentRuns, agents, deadLetters, llmCalls, type RunStatus, runEvents, workspaces } from '../database/schema.js';
 import { currentTraceparent, OutboxService } from '../outbox/outbox.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
 import { canTransition, infraRetryDelayMs, isActive, statusFromResult, TERMINAL_STATUSES } from './run-state.js';
@@ -619,15 +619,28 @@ export class RunsService {
     if (cap.runId !== run.id) throw problems.forbidden('Capability token was issued for a different run');
   }
 
-  private issueToken(run: AgentRunRow) {
+  private async issueToken(run: AgentRunRow) {
+    const ws = run.taskId ? await this.usableWorkspaceOf(run.taskId) : undefined;
     return this.tokens.issue({
       sub: `run:${run.id}`,
       agt: `${run.agentKey}@${run.agentVersion}`,
       tools: run.allowedTools,
       ...(run.projectId ? { prj: run.projectId } : {}),
       ...(run.taskId ? { tsk: run.taskId } : {}),
+      // IN-48: the executor serves only the workspace (and repository) named in the token, never one from a request body.
+      ...(ws ? { wsp: ws.id, repo: ws.repositoryId } : {}),
       net: 'none',
     });
+  }
+
+  /** The task's write workspace, when the executor has it ready. */
+  private async usableWorkspaceOf(taskId: string): Promise<{ id: string; repositoryId: string } | undefined> {
+    const [ws] = await this.db
+      .select({ id: workspaces.id, repositoryId: workspaces.repositoryId })
+      .from(workspaces)
+      .where(and(eq(workspaces.taskId, taskId), eq(workspaces.mode, 'write'), inArray(workspaces.status, ['READY', 'IN_USE'])))
+      .limit(1);
+    return ws;
   }
 
   private async findByIdempotencyKey(key: string): Promise<AgentRunRow | undefined> {
