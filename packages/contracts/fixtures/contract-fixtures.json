@@ -48,6 +48,26 @@
     {
       "contract": "WorkerHeartbeat",
       "payload": { "workerId": "runtime-1", "kind": "agent_runtime", "version": "0.1.0", "capacity": 4, "inFlight": 1 }
+    },
+    {
+      "contract": "ExecutionProfile",
+      "payload": { "sandboxImage": "node", "install": { "argv": ["npm", "ci"]}, "suites": { "unit": { "argv": ["npm", "test"], "timeoutSec": 600} }, "egressAllowlist": ["registry.npmjs.org"], "allowShell": false, "limits": { "memoryMb": 2048} }
+    },
+    {
+      "contract": "WorkspaceProvisionRequest",
+      "payload": { "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "repositoryId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "projectId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "cloneUrl": "file:///var/lib/aether/sources/hello-node.git", "baseRef": "main", "branch": "aether/shop-12-0193f2c1", "mode": "write" }
+    },
+    {
+      "contract": "WorkspaceProvisionResult",
+      "payload": { "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "branch": "aether/shop-12-0193f2c1", "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "hostPath": "/var/lib/aether/workspaces/0193f2c1-7b2a-7cc0-8f00-0000000000e1" }
+    },
+    {
+      "contract": "FilesReadResult",
+      "payload": { "content": "hello\n", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "totalLines": 1}
+    },
+    {
+      "contract": "FilesSearchRequest",
+      "payload": { "pattern": "TODO", "glob": "src/**/*.ts", "maxResults": 50}
     }
   ],
   "invalid": [
@@ -62,6 +82,41 @@
     { "contract": "RunEventBatch", "reason": "empty batch", "payload": { "events": [] } },
     { "contract": "AgentRunResult", "reason": "unknown status", "payload": { "schemaVersion": "1", "status": "merged", "handoffs": [], "escalations": [], "usage": { "inputTokens": 0, "outputTokens": 0, "cachedInputTokens": 0, "costUsd": 0, "llmCalls": 0, "toolCalls": 0, "durationMs": 0 } } },
     { "contract": "AgentRunResult", "reason": "negative usage", "payload": { "schemaVersion": "1", "status": "succeeded", "handoffs": [], "escalations": [], "usage": { "inputTokens": -1, "outputTokens": 0, "cachedInputTokens": 0, "costUsd": 0, "llmCalls": 0, "toolCalls": 0, "durationMs": 0 } } },
-    { "contract": "HeartbeatRequest", "reason": "missing usage", "payload": { "step": 1, "status": "running" } }
+    { "contract": "HeartbeatRequest", "reason": "missing usage", "payload": { "step": 1, "status": "running" } },
+    {
+      "contract": "ExecutionProfile",
+      "reason": "unknown sandbox image",
+      "payload": { "sandboxImage": "ubuntu", "install": { "argv": ["npm", "ci"]}, "suites": { "unit": { "argv": ["npm", "test"], "timeoutSec": 600} }, "egressAllowlist": ["registry.npmjs.org"], "allowShell": false, "limits": { "memoryMb": 2048} }
+    },
+    {
+      "contract": "ExecutionProfile",
+      "reason": "suite name not a slug",
+      "payload": { "sandboxImage": "node", "install": { "argv": ["npm", "ci"]}, "suites": { "Unit Tests": { "argv": ["npm", "test"]} }, "egressAllowlist": ["registry.npmjs.org"], "allowShell": false, "limits": { "memoryMb": 2048} }
+    },
+    {
+      "contract": "ExecutionProfile",
+      "reason": "empty argv",
+      "payload": { "sandboxImage": "node", "install": { "argv": ["npm", "ci"]}, "suites": { "unit": { "argv": []} }, "egressAllowlist": ["registry.npmjs.org"], "allowShell": false, "limits": { "memoryMb": 2048} }
+    },
+    {
+      "contract": "WorkspaceProvisionRequest",
+      "reason": "branch outside aether/",
+      "payload": { "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "repositoryId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "projectId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "cloneUrl": "file:///var/lib/aether/sources/hello-node.git", "baseRef": "main", "branch": "main", "mode": "write" }
+    },
+    {
+      "contract": "WorkspaceProvisionRequest",
+      "reason": "extra field",
+      "payload": { "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "repositoryId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "projectId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "cloneUrl": "file:///var/lib/aether/sources/hello-node.git", "baseRef": "main", "branch": "aether/shop-12-0193f2c1", "mode": "write", "force": true}
+    },
+    {
+      "contract": "WorkspaceProvisionResult",
+      "reason": "short sha",
+      "payload": { "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "branch": "aether/x", "baseSha": "abc", "hostPath": "/x" }
+    },
+    {
+      "contract": "FilesSearchRequest",
+      "reason": "maxResults over 500",
+      "payload": { "pattern": "x", "maxResults": 501}
+    }
   ]
 }

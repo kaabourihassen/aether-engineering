@@ -69,7 +69,30 @@ jobs:
             docker run --rm -e LANGFUSE_OTLP_AUTH=ci -v "$PWD/infra/otel-collector:/cfg" otel/opentelemetry-collector-contrib:0.167.0 validate --config=/cfg/$c
           done
       - run: docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.observability.yml config --quiet
-      - run: docker compose -f infra/compose/docker-compose.yml build
+      # --profile build also builds the sandbox images (IN-46).
+      - run: docker compose -f infra/compose/docker-compose.yml --profile build build
+
+  # M3a: the sandbox spec against a real daemon, reached only through docker-socket-proxy (M3 AC 2).
+  executor-docker:
+    needs: [python]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2 # publishes exact tags only
+        with: { version: "0.11.16" }
+      - run: uv sync --all-packages --frozen
+      - run: docker build -t aether/sandbox-node:0.1.0 infra/sandbox/node
+      - name: docker-socket-proxy (same filter as the compose service)
+        run: |
+          docker run -d --name docker-socket-proxy -p 127.0.0.1:23750:2375 \
+            -v /var/run/docker.sock:/var/run/docker.sock:ro \
+            -e CONTAINERS=1 -e EXEC=1 -e IMAGES=1 -e NETWORKS=1 -e VOLUMES=1 -e POST=1 \
+            -e BUILD=0 -e SWARM=0 -e SYSTEM=0 -e PLUGINS=0 -e SECRETS=0 -e AUTH=0 -e INFO=0 \
+            tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:23750/version >/dev/null && break; sleep 1; done
+      - run: uv run pytest -q -m docker services/executor
+        env: { DOCKER_HOST: "tcp://127.0.0.1:23750" }
+
   e2e-smoke:
     needs: [node, python]
     runs-on: ubuntu-latest

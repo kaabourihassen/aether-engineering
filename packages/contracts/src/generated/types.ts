@@ -12,6 +12,36 @@ export type Uuid = string;
  */
 export type IsoDateTime = string;
 /**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "GitSha".
+ */
+export type GitSha = string;
+/**
+ * A path relative to the worktree root, POSIX separators. The executor resolves it and refuses anything outside the worktree.
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "WorkspacePath".
+ */
+export type WorkspacePath = string;
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "SandboxImageName".
+ */
+export type SandboxImageName = 'node' | 'python' | 'polyglot';
+/**
+ * @minItems 1
+ * @maxItems 100
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "Argv".
+ */
+export type Argv = [string, ...string[]];
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "WorkspaceMode".
+ */
+export type WorkspaceMode = 'write' | 'read_only';
+/**
  * One vector of the deployment's embedding model; the dimension is fixed per deployment (U-02, IN-24)
  *
  * @minItems 1024
@@ -1145,6 +1175,164 @@ export interface Problem {
     [k: string]: unknown | undefined;
   }[];
   [k: string]: unknown | undefined;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "ExecutionSuite".
+ *
+ * This interface was referenced by `undefined`'s JSON-Schema definition
+ * via the `patternProperty` "^[a-z][a-z0-9-]{0,31}$".
+ */
+export interface ExecutionSuite {
+  argv: Argv;
+  timeoutSec?: number;
+}
+/**
+ * Per-repository execution profile (doc 08 repositories.execution_profile, doc 11 §4).
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "ExecutionProfile".
+ */
+export interface ExecutionProfile {
+  sandboxImage: SandboxImageName;
+  install?: {
+    argv: Argv;
+  };
+  suites: {
+    [k: string]: ExecutionSuite | undefined;
+  };
+  /**
+   * @maxItems 50
+   */
+  egressAllowlist?: string[];
+  allowShell?: boolean;
+  limits?: {
+    cpus?: number;
+    memoryMb?: number;
+    pidsLimit?: number;
+  };
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "WorkspaceProvisionRequest".
+ */
+export interface WorkspaceProvisionRequest {
+  workspaceId: Uuid;
+  repositoryId: Uuid;
+  projectId: Uuid;
+  cloneUrl: string;
+  baseRef: string;
+  branch: string;
+  mode: WorkspaceMode;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "WorkspaceProvisionResult".
+ */
+export interface WorkspaceProvisionResult {
+  workspaceId: Uuid;
+  branch: string;
+  baseSha: GitSha;
+  hostPath: string;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "FilesReadRequest".
+ */
+export interface FilesReadRequest {
+  path: WorkspacePath;
+  startLine?: number;
+  endLine?: number;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "FilesReadResult".
+ */
+export interface FilesReadResult {
+  content: string;
+  sha256: string;
+  totalLines: number;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "FilesWriteRequest".
+ */
+export interface FilesWriteRequest {
+  path: WorkspacePath;
+  content: string;
+  expectedSha256?: string;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "FilesWriteResult".
+ */
+export interface FilesWriteResult {
+  sha256: string;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "FilesPatchRequest".
+ */
+export interface FilesPatchRequest {
+  unifiedDiff: string;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "FilesPatchResult".
+ */
+export interface FilesPatchResult {
+  filesChanged: string[];
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "FilesListRequest".
+ */
+export interface FilesListRequest {
+  path?: WorkspacePath;
+  recursive?: boolean;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "FileEntry".
+ */
+export interface FileEntry {
+  path: string;
+  type: 'file' | 'dir' | 'symlink';
+  size: number;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "FilesListResult".
+ */
+export interface FilesListResult {
+  entries: FileEntry[];
+  truncated: boolean;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "FilesSearchRequest".
+ */
+export interface FilesSearchRequest {
+  pattern: string;
+  glob?: string;
+  maxResults: number;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "SearchMatch".
+ */
+export interface SearchMatch {
+  path: string;
+  line: number;
+  text: string;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "FilesSearchResult".
+ */
+export interface FilesSearchResult {
+  matches: SearchMatch[];
+  truncated: boolean;
 }
 /**
  * This interface was referenced by `AetherContracts`'s JSON-Schema

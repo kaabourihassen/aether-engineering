@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, eq, ilike, inArray, type SQL, sql } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { AuditService } from '../audit/audit.service.js';
+import { WorkspacesService, type WorkspaceSummary } from '../workspaces/workspaces.service.js';
 import { newId } from '../common/ids.js';
 import { problems } from '../common/problem.js';
 import { DB, type Db, type DbOrTx, type Tx } from '../database/database.module.js';
@@ -38,6 +39,7 @@ export interface TaskDetail {
   criteria: AcceptanceCriterionRow[];
   dependsOn: TaskRow[];
   dependents: TaskRow[];
+  workspace: WorkspaceSummary | null;
 }
 
 export interface TaskFilter {
@@ -81,6 +83,7 @@ export class TasksService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly audit: AuditService,
+    private readonly workspaces: WorkspacesService,
   ) {}
 
   async create(projectId: string, input: CreateTaskInput, actor: Actor, tx?: Tx): Promise<TaskRow> {
@@ -173,12 +176,13 @@ export class TasksService {
 
   async get(id: string): Promise<TaskDetail> {
     const task = await this.load(this.db, id);
-    const [criteria, dependsOn, dependents] = await Promise.all([
+    const [criteria, dependsOn, dependents, workspace] = await Promise.all([
       this.db.select().from(acceptanceCriteria).where(eq(acceptanceCriteria.taskId, id)).orderBy(asc(acceptanceCriteria.position)),
       this.related(sql`SELECT depends_on_id FROM task_dependencies WHERE task_id = ${id}`),
       this.related(sql`SELECT task_id FROM task_dependencies WHERE depends_on_id = ${id}`),
+      this.workspaces.summaryOf(id),
     ]);
-    return { task, criteria, dependsOn, dependents };
+    return { task, criteria, dependsOn, dependents, workspace };
   }
 
   async list(projectId: string, filter: TaskFilter): Promise<TaskRow[]> {

@@ -283,6 +283,420 @@
         }
       }
     },
+    "GitSha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "WorkspacePath": {
+      "type": "string",
+      "description": "A path relative to the worktree root, POSIX separators. The executor resolves it and refuses anything outside the worktree.",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "SandboxImageName": {
+      "type": "string",
+      "enum": [
+        "node",
+        "python",
+        "polyglot"
+      ]
+    },
+    "Argv": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      }
+    },
+    "ExecutionSuite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "argv"
+      ],
+      "properties": {
+        "argv": {
+          "$ref": "#/$defs/Argv"
+        },
+        "timeoutSec": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
+        }
+      }
+    },
+    "ExecutionProfile": {
+      "type": "object",
+      "description": "Per-repository execution profile (doc 08 repositories.execution_profile, doc 11 §4).",
+      "additionalProperties": false,
+      "required": [
+        "sandboxImage",
+        "suites"
+      ],
+      "properties": {
+        "sandboxImage": {
+          "$ref": "#/$defs/SandboxImageName"
+        },
+        "install": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "argv"
+          ],
+          "properties": {
+            "argv": {
+              "$ref": "#/$defs/Argv"
+            }
+          }
+        },
+        "suites": {
+          "type": "object",
+          "maxProperties": 20,
+          "patternProperties": {
+            "^[a-z][a-z0-9-]{0,31}$": {
+              "$ref": "#/$defs/ExecutionSuite"
+            }
+          },
+          "additionalProperties": false
+        },
+        "egressAllowlist": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$",
+            "maxLength": 253
+          }
+        },
+        "allowShell": {
+          "type": "boolean"
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cpus": {
+              "type": "number",
+              "minimum": 0.5,
+              "maximum": 8
+            },
+            "memoryMb": {
+              "type": "integer",
+              "minimum": 512,
+              "maximum": 16384
+            },
+            "pidsLimit": {
+              "type": "integer",
+              "minimum": 64,
+              "maximum": 4096
+            }
+          }
+        }
+      }
+    },
+    "WorkspaceMode": {
+      "type": "string",
+      "enum": [
+        "write",
+        "read_only"
+      ]
+    },
+    "WorkspaceProvisionRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workspaceId",
+        "repositoryId",
+        "projectId",
+        "cloneUrl",
+        "baseRef",
+        "branch",
+        "mode"
+      ],
+      "properties": {
+        "workspaceId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "repositoryId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "projectId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "cloneUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "baseRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "branch": {
+          "type": "string",
+          "pattern": "^aether/[a-z0-9][a-z0-9._-]{0,99}$"
+        },
+        "mode": {
+          "$ref": "#/$defs/WorkspaceMode"
+        }
+      }
+    },
+    "WorkspaceProvisionResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workspaceId",
+        "branch",
+        "baseSha",
+        "hostPath"
+      ],
+      "properties": {
+        "workspaceId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "baseSha": {
+          "$ref": "#/$defs/GitSha"
+        },
+        "hostPath": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "FilesReadRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/WorkspacePath"
+        },
+        "startLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "FilesReadResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "content",
+        "sha256",
+        "totalLines"
+      ],
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "totalLines": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "FilesWriteRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "content"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/WorkspacePath"
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 1048576
+        },
+        "expectedSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "FilesWriteResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sha256"
+      ],
+      "properties": {
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "FilesPatchRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "unifiedDiff"
+      ],
+      "properties": {
+        "unifiedDiff": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2097152
+        }
+      }
+    },
+    "FilesPatchResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "filesChanged"
+      ],
+      "properties": {
+        "filesChanged": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "FilesListRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/WorkspacePath"
+        },
+        "recursive": {
+          "type": "boolean"
+        }
+      }
+    },
+    "FileEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "type",
+        "size"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "file",
+            "dir",
+            "symlink"
+          ]
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "FilesListResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "entries",
+        "truncated"
+      ],
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FileEntry"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "FilesSearchRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pattern",
+        "maxResults"
+      ],
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "glob": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "maxResults": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500
+        }
+      }
+    },
+    "SearchMatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "line",
+        "text"
+      ],
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "FilesSearchResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "matches",
+        "truncated"
+      ],
+      "properties": {
+        "matches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SearchMatch"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      }
+    },
     "Embedding": {
       "type": "array",
       "description": "One vector of the deployment's embedding model; the dimension is fixed per deployment (U-02, IN-24)",

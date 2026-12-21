@@ -41,7 +41,7 @@ export const ProjectResponse = z.strictObject({
 export const RepositoryResponse = z.strictObject({
   id, projectId: id, installationId: id.nullable(), githubRepoId: z.number().nullable(), fullName: z.string(), defaultBranch: z.string(),
   enabled: z.boolean(), protectedBranches: z.array(z.string()), branchProtectionVerifiedAt: ts.nullable(), executionProfile: json,
-  sensitivePaths: z.array(z.string()), createdAt: ts, updatedAt: ts, version: z.number().int(),
+  sensitivePaths: z.array(z.string()), cloneUrl: z.string().nullable(), createdAt: ts, updatedAt: ts, version: z.number().int(),
 });
 export const RequirementDocumentResponse = z.strictObject({
   id, projectId: id, revision: z.number().int(), title: z.string(), bodyMd: z.string(),
@@ -59,8 +59,13 @@ export const TaskResponse = z.strictObject({
   spec: json, planApprovalId: id.nullable(), createdByActor: json, createdAt: ts, updatedAt: ts, version: z.number().int(),
 });
 export const CriterionResponse = z.strictObject({ id, taskId: id, ref: z.string(), text: z.string(), position: z.number().int() });
+export const WorkspaceSummaryResponse = z.strictObject({
+  id, status: z.enum(['PROVISIONING', 'READY', 'IN_USE', 'SUSPENDED', 'TEARING_DOWN', 'DELETED', 'ERROR']), branch: z.string(),
+  baseSha: z.string().nullable(), error: z.string().nullable(),
+});
 export const TaskDetailResponse = z.strictObject({
   task: TaskResponse, criteria: z.array(CriterionResponse), dependsOn: z.array(TaskResponse), dependents: z.array(TaskResponse),
+  workspace: WorkspaceSummaryResponse.nullable(),
 });
 export const TransitionResponse = z.strictObject({
   id, taskId: id, fromStatus: TaskStatus, toStatus: TaskStatus, actor: json, reason: z.string().nullable(),

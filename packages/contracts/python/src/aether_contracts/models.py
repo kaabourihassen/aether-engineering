@@ -5,7 +5,14 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, RootModel
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    RootModel,
+    StringConstraints,
+)
 from typing_extensions import TypeAliasType
 
 
@@ -132,6 +139,228 @@ class Problem(BaseModel):
     code: str
     detail: str | None = None
     errors: list[dict[str, Any]] | None = None
+
+
+class ArgvItem(RootModel[str]):
+    root: Annotated[str, Field(max_length=4096, min_length=1)]
+
+
+class ExecutionSuite(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    argv: Annotated[list[ArgvItem], Field(max_length=100, min_length=1)]
+    timeout_sec: Annotated[int | None, Field(alias="timeoutSec", ge=1, le=3600)] = None
+
+
+class Install(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    argv: Annotated[list[ArgvItem], Field(max_length=100, min_length=1)]
+
+
+class EgressAllowlistItem(RootModel[str]):
+    root: Annotated[
+        str,
+        Field(
+            max_length=253,
+            pattern="^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$",
+        ),
+    ]
+
+
+class Limits1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    cpus: Annotated[float | None, Field(ge=0.5, le=8.0)] = None
+    memory_mb: Annotated[int | None, Field(alias="memoryMb", ge=512, le=16384)] = None
+    pids_limit: Annotated[int | None, Field(alias="pidsLimit", ge=64, le=4096)] = None
+
+
+class ExecutionProfile(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    sandbox_image: Annotated[
+        Literal["node", "python", "polyglot"], Field(alias="sandboxImage")
+    ]
+    install: Install | None = None
+    suites: dict[
+        Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,31}$")],
+        ExecutionSuite,
+    ]
+    egress_allowlist: Annotated[
+        list[EgressAllowlistItem] | None, Field(alias="egressAllowlist", max_length=50)
+    ] = None
+    allow_shell: Annotated[bool | None, Field(alias="allowShell")] = None
+    limits: Limits1 | None = None
+
+
+class WorkspaceProvisionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    workspace_id: Annotated[UUID, Field(alias="workspaceId")]
+    repository_id: Annotated[UUID, Field(alias="repositoryId")]
+    project_id: Annotated[UUID, Field(alias="projectId")]
+    clone_url: Annotated[str, Field(alias="cloneUrl", max_length=2000, min_length=1)]
+    base_ref: Annotated[str, Field(alias="baseRef", max_length=255, min_length=1)]
+    branch: Annotated[str, Field(pattern="^aether/[a-z0-9][a-z0-9._-]{0,99}$")]
+    mode: Literal["write", "read_only"]
+
+
+class WorkspaceProvisionResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    workspace_id: Annotated[UUID, Field(alias="workspaceId")]
+    branch: str
+    base_sha: Annotated[str, Field(alias="baseSha", pattern="^[0-9a-f]{40}$")]
+    host_path: Annotated[str, Field(alias="hostPath", min_length=1)]
+
+
+class FilesReadRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    path: Annotated[
+        str,
+        Field(
+            description="A path relative to the worktree root, POSIX separators. The executor resolves it and refuses anything outside the worktree.",
+            max_length=4096,
+            min_length=1,
+        ),
+    ]
+    start_line: Annotated[int | None, Field(alias="startLine", ge=1)] = None
+    end_line: Annotated[int | None, Field(alias="endLine", ge=1)] = None
+
+
+class FilesReadResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    content: str
+    sha256: Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
+    total_lines: Annotated[int, Field(alias="totalLines", ge=0)]
+
+
+class FilesWriteRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    path: Annotated[
+        str,
+        Field(
+            description="A path relative to the worktree root, POSIX separators. The executor resolves it and refuses anything outside the worktree.",
+            max_length=4096,
+            min_length=1,
+        ),
+    ]
+    content: Annotated[str, Field(max_length=1048576)]
+    expected_sha256: Annotated[
+        str | None, Field(alias="expectedSha256", pattern="^[0-9a-f]{64}$")
+    ] = None
+
+
+class FilesWriteResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    sha256: Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
+
+
+class FilesPatchRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    unified_diff: Annotated[
+        str, Field(alias="unifiedDiff", max_length=2097152, min_length=1)
+    ]
+
+
+class FilesPatchResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    files_changed: Annotated[list[str], Field(alias="filesChanged")]
+
+
+class FilesListRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    path: Annotated[
+        str | None,
+        Field(
+            description="A path relative to the worktree root, POSIX separators. The executor resolves it and refuses anything outside the worktree.",
+            max_length=4096,
+            min_length=1,
+        ),
+    ] = None
+    recursive: bool | None = None
+
+
+class FileEntry(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    path: str
+    type: Literal["file", "dir", "symlink"]
+    size: Annotated[int, Field(ge=0)]
+
+
+class FilesListResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    entries: list[FileEntry]
+    truncated: bool
+
+
+class FilesSearchRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    pattern: Annotated[str, Field(max_length=500, min_length=1)]
+    glob: Annotated[str | None, Field(max_length=500, min_length=1)] = None
+    max_results: Annotated[int, Field(alias="maxResults", ge=1, le=500)]
+
+
+class SearchMatch(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    path: str
+    line: Annotated[int, Field(ge=1)]
+    text: str
+
+
+class FilesSearchResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    matches: list[SearchMatch]
+    truncated: bool
 
 
 class Kind(RootModel[str]):

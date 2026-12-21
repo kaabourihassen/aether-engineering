@@ -15,6 +15,7 @@ export interface CapabilityClaims {
   prj?: string;
   tsk?: string;
   wsp?: string;
+  repo?: string;
   net: 'none' | 'install';
 }
 
@@ -70,6 +71,7 @@ export class CapabilityTokensService {
       prj: payload.prj as string | undefined,
       tsk: payload.tsk as string | undefined,
       wsp: payload.wsp as string | undefined,
+      repo: payload.repo as string | undefined,
       net: payload.net === 'install' ? 'install' : 'none',
     };
   }

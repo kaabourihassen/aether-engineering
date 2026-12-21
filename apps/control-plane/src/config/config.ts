@@ -61,6 +61,8 @@ const EnvSchema = z.object({
   /** IN-40: how often a run live stream polls for new events. */
   STREAM_POLL_MS: z.coerce.number().int().min(50).max(10_000).default(500),
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().url().optional(),
+  /** IN-47: the executor's admin API (provision / teardown workspaces), called with the executor service token. */
+  EXECUTOR_URL: z.string().url().default('http://executor:8000'),
   /** Agent definitions + prompts (IN-18). Default: the repository's agents/ (src/config → repo root). */
   AGENTS_DIR: z.string().default(resolve(import.meta.dirname, '..', '..', '..', '..', 'agents')),
   /** IN-24 (U-02): the embedding model of this deployment. Chunks and queries of any other model are never compared. */

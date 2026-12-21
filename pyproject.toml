@@ -39,6 +39,7 @@ ignore = ["S101"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+markers = ["docker: needs a Docker daemon behind docker-socket-proxy (DOCKER_HOST=tcp://...) and the sandbox images"]
 
 [tool.mypy]
 strict = true
@@ -47,5 +48,5 @@ plugins = ["pydantic.mypy"]
 exclude = ["tests/"]
 
 [[tool.mypy.overrides]]
-module = ["bullmq", "bullmq.*"]
+module = ["bullmq", "bullmq.*", "docker", "docker.*"]
 ignore_missing_imports = true

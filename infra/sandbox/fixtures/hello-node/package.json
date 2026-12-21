@@ -1,0 +1,10 @@
+{
+  "name": "hello-node",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Fixture source repository for the M3 execution engine (seeded with scripts/seed-source-repo.mjs).",
+  "type": "module",
+  "main": "src/greet.js",
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=24" }
+}

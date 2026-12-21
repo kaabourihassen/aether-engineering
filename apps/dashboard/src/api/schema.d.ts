@@ -1676,6 +1676,10 @@ export interface operations {
                     defaultBranch: string;
                     /** @default true */
                     enabled?: boolean;
+                    cloneUrl?: string;
+                    executionProfile?: {
+                        [key: string]: unknown;
+                    };
                 };
             };
         };
@@ -1702,6 +1706,7 @@ export interface operations {
                             [key: string]: unknown;
                         };
                         sensitivePaths: string[];
+                        cloneUrl: string | null;
                         /** Format: date-time */
                         createdAt: string;
                         /** Format: date-time */
@@ -2826,6 +2831,15 @@ export interface operations {
                             updatedAt: string;
                             version: number;
                         }[];
+                        workspace: {
+                            /** Format: uuid */
+                            id: string;
+                            /** @enum {string} */
+                            status: "PROVISIONING" | "READY" | "IN_USE" | "SUSPENDED" | "TEARING_DOWN" | "DELETED" | "ERROR";
+                            branch: string;
+                            baseSha: string | null;
+                            error: string | null;
+                        } | null;
                     };
                 };
             };

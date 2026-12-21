@@ -119,15 +119,23 @@ services:
     build:
       context: ../..
       dockerfile: services/Dockerfile
-      args: { PACKAGE: aether-executor, ENTRYPOINT: aether-executor }
+      args: { PACKAGE: aether-executor, ENTRYPOINT: aether-executor, APT_PACKAGES: git }
     environment:
       <<: *otel-env
       CONTROL_PLANE_URL: http://control-plane:3000
       EXECUTOR_SERVICE_TOKEN_FILE: /run/secrets/executor_service_token
+      # M3a (doc 11 §1-2): Docker only through the filtering proxy; worktrees in the aether-data volume, which
+      # sandboxes mount by subpath (IN-45); only these images are ever started (IN-46).
+      DOCKER_HOST: tcp://docker-socket-proxy:2375
+      DATA_ROOT: /var/lib/aether
+      AETHER_DATA_VOLUME: ${AETHER_DATA_VOLUME:-aether-data}
+      SANDBOX_IMAGES: '{"node":"aether/sandbox-node:0.1.0","python":"aether/sandbox-python:0.1.0","polyglot":"aether/sandbox-polyglot:0.1.0"}'
     secrets: [executor_service_token]
-    networks: [core]
+    volumes: ["aether-data:/var/lib/aether"]
+    networks: [core, docker]
     depends_on:
       control-plane: { condition: service_healthy }
+      docker-socket-proxy: { condition: service_started }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/v1/health').status == 200 else 1)"]
       interval: 15s
@@ -135,6 +143,43 @@ services:
       start_period: 20s
       retries: 3
     restart: unless-stopped
+
+  # doc 11 §1, doc 13 TH4: the only holder of the Docker socket (read-only). It answers the executor alone (the
+  # internal `docker` network) and refuses build, swarm, system, plugins, secrets and auth endpoints.
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:v0.5.0@sha256:1f5038b54f06c3e18422902cf00ba21803d1c97805aae032e5e6673d532d3459
+    environment:
+      CONTAINERS: 1
+      EXEC: 1
+      IMAGES: 1
+      NETWORKS: 1
+      VOLUMES: 1
+      POST: 1
+      BUILD: 0
+      SWARM: 0
+      SYSTEM: 0
+      PLUGINS: 0
+      SECRETS: 0
+      AUTH: 0
+      INFO: 0
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
+    networks: [docker]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  # IN-46: sandbox images, built with `docker compose --profile build build` (never started as services).
+  sandbox-node:
+    image: aether/sandbox-node:0.1.0
+    build: { context: ../sandbox/node }
+    profiles: [build]
+  sandbox-python:
+    image: aether/sandbox-python:0.1.0
+    build: { context: ../sandbox/python }
+    profiles: [build]
+  sandbox-polyglot:
+    image: aether/sandbox-polyglot:0.1.0
+    build: { context: ../sandbox/polyglot }
+    profiles: [build]
 
   # IN-24 (U-02): local embeddings. The model is downloaded once into embeddings-cache (~1.3 GB, needs internet on
   # the first start); afterwards it starts offline. Internal only: no host port, reachable by the runtime on core.
@@ -180,11 +225,15 @@ networks:
   edge: {}
   core:
     internal: false # M1: runtime needs outbound HTTPS to LLM providers from M2; sandboxes get isolated networks in M3
+  docker:
+    internal: true # executor ↔ docker-socket-proxy only
 
 volumes:
   pgdata: {}
   redisdata: {}
   embeddings-cache: {}
+  # Mirrors, worktrees, caches, artifacts (doc 11 §2). A fixed name: sandboxes mount it by subpath (IN-45).
+  aether-data: { name: "${AETHER_DATA_VOLUME:-aether-data}" }
 
 secrets:
   db_owner_password: { file: ./secrets/db_owner_password }
