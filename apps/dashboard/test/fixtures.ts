@@ -2,13 +2,13 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ProjectPlan } from '@aether/contracts';
-import type { Approval, ApprovalDetail, BoardItem, PlanSummary, Project, RequirementDocument, TaskDetail, Transition } from '../src/api/types';
+import type { Approval, ApprovalDetail, BoardItem, PlanSummary, Project, RequirementDocument, Run, RunDetail, TaskDetail, Transition } from '../src/api/types';
 
 export const P1 = '00000000-0000-4000-8000-0000000000a1';
 export const P2 = '00000000-0000-4000-8000-0000000000a2';
 export const PLAN1 = '00000000-0000-4000-8000-0000000000b1';
 export const USER = '00000000-0000-4000-8000-000000000001';
-const AT = '2026-12-20T10:00:00.000Z';
+export const AT = '2026-12-20T10:00:00.000Z';
 
 export const project = (over: Partial<Project> = {}): Project => ({
   id: P1, key: 'SHOP', name: 'Shop', description: null, status: 'active', taskSeq: 0, budgetUsdMonthly: null, budgetUsdPerTask: null,
@@ -67,3 +67,24 @@ export const adrApproval = (bodyMd: string, over: Partial<ApprovalDetail> = {}):
   subject: { type: 'memory_document', kind: 'adr', title: 'ADR: Use Postgres', status: 'proposed', bodyMd },
   ...over,
 });
+
+export const R1 = '00000000-0000-4000-8000-0000000000e1';
+export const run = (over: Partial<Run> = {}): Run => ({
+  id: R1, rootRunId: R1, parentRunId: null, projectId: P1, taskId: null, agentKey: 'product-manager', agentVersion: '1.0.0', agentVersionId: null,
+  promptSha256: 'ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12', outputSchema: 'ProjectPlan@1', modelPolicy: {}, purpose: 'plan',
+  attempt: 1, maxAttempts: 3, resumeFromCheckpoint: false, status: 'RUNNING', directive: 'continue', input: {}, output: null, error: null, handoffs: [],
+  escalations: [], limits: { maxSteps: 50, maxCostUsd: 5, wallClockSec: 1800, maxOutputTokens: 64000 }, allowedTools: [], workerId: null,
+  leaseExpiresAt: null, heartbeatCount: 0, lastStep: 0, infraFailures: 0, inputTokens: 12345, outputTokens: 678, cachedTokens: 9000, costUsd: 0.0123,
+  llmCalls: 1, toolCalls: 0, durationMs: 65000, traceparent: null, createdBy: { type: 'user' }, queuedAt: AT, claimedAt: AT, startedAt: AT,
+  finishedAt: null, updatedAt: AT, version: 3, ...over,
+});
+
+export const runDetail = (over: Partial<RunDetail> = {}): RunDetail => {
+  const r = run(over);
+  return {
+    ...r,
+    promptVersion: { agentVersion: r.agentVersion, promptSha256: r.promptSha256 },
+    llmCallDetails: [{ model: 'claude-opus-5-5', inputTokens: 12345, outputTokens: 678, cachedTokens: 9000, costUsd: 0.0123, latencyMs: 4200, stopReason: 'end_turn', occurredAt: AT }],
+    ...over,
+  };
+};
