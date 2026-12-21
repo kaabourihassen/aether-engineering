@@ -119,7 +119,7 @@ services:
     build:
       context: ../..
       dockerfile: services/Dockerfile
-      args: { PACKAGE: aether-executor, ENTRYPOINT: aether-executor }
+      args: { PACKAGE: aether-executor, ENTRYPOINT: aether-executor, APT_PACKAGES: git }
     environment:
       <<: *otel-env
       CONTROL_PLANE_URL: http://control-plane:3000

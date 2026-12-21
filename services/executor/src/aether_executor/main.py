@@ -10,35 +10,20 @@ import asyncio
 import contextlib
 import logging
 import os
-import socket
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any
 
 import httpx
 from aether_contracts import WorkerHeartbeat, to_wire
 from fastapi import FastAPI
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .settings import Settings, read_secret
+
+__all__ = ["Settings", "create_app", "read_secret", "run"]
 
 __version__ = "0.1.0"
 log = logging.getLogger("aether_executor")
-
-
-def read_secret(name: str) -> str | None:
-    path = os.environ.get(f"{name}_FILE")
-    return (Path(path).read_text(encoding="utf-8").strip() if path else os.environ.get(name)) or None
-
-
-class Settings(BaseSettings):
-    model_config = SettingsConfigDict(extra="ignore")
-
-    control_plane_url: str = Field(default="http://localhost:3000", alias="CONTROL_PLANE_URL")
-    worker_id: str = Field(default_factory=lambda: f"executor-{socket.gethostname()}", alias="WORKER_ID")
-    sandbox_capacity: int = Field(default=4, alias="SANDBOX_CAPACITY")
-    heartbeat_seconds: float = Field(default=15.0, alias="WORKER_HEARTBEAT_SECONDS")
-    otel_endpoint: str | None = Field(default=None, alias="OTEL_EXPORTER_OTLP_ENDPOINT")
 
 
 async def heartbeat_loop(settings: Settings, token: str, client: httpx.AsyncClient) -> None:

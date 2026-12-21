@@ -16,7 +16,13 @@ RUN uv sync --frozen --no-dev --no-editable --package "${PACKAGE}"
 
 FROM python:3.12-slim-bookworm
 ARG ENTRYPOINT
-RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin aether
+# Extra OS packages of one service (the executor needs git for host-side git, doc 11 §5).
+ARG APT_PACKAGES=""
+RUN if [ -n "$APT_PACKAGES" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends $APT_PACKAGES && rm -rf /var/lib/apt/lists/*; \
+    fi
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin aether \
+ && mkdir -p /var/lib/aether && chown 10001:10001 /var/lib/aether
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
 COPY agents /app/agents
