@@ -1,13 +1,12 @@
-"""Aether executor (blueprint 11). M1 scope: health endpoint + worker registration with the control plane.
+"""Aether executor (blueprint 11): trusted workspace and sandbox manager. It has no LLM access and is the only
+component allowed to reach the Docker API (through docker-socket-proxy).
 
-Workspaces, sandboxes, host-side git and evidence capture arrive in M3. This service has no LLM access and, from M3,
-is the only component allowed to reach the Docker API (through docker-socket-proxy).
+M3a: worker registration, per-task worktrees (admin API) and the workspace file tools (capability tokens).
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import os
 from collections.abc import AsyncIterator
@@ -18,7 +17,13 @@ import httpx
 from aether_contracts import WorkerHeartbeat, to_wire
 from fastapi import FastAPI
 
+from .api import ExecutorContext, install
+from .auth import CapabilityVerifier, RevocationList, cancel_task
+from .files import WorkspaceFiles
+from .git import Git
 from .settings import Settings, read_secret
+from .storage import Storage
+from .workspaces import Workspaces
 
 __all__ = ["Settings", "create_app", "read_secret", "run"]
 
@@ -48,31 +53,52 @@ async def heartbeat_loop(settings: Settings, token: str, client: httpx.AsyncClie
         await asyncio.sleep(settings.heartbeat_seconds)
 
 
-def create_app(settings: Settings | None = None, *, start_heartbeats: bool = True) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    start_heartbeats: bool = True,
+    http: httpx.AsyncClient | None = None,
+    service_token: str | None = None,
+) -> FastAPI:
     settings = settings or Settings()
+    client = http or httpx.AsyncClient(base_url=settings.control_plane_url, timeout=10.0)
+    token = service_token or read_secret("EXECUTOR_SERVICE_TOKEN") or ""
+    storage = Storage(settings.data_root)
+    storage.ensure_layout()
+    git = Git(storage)
+    revocations = RevocationList(client, token)
+    ctx = ExecutorContext(
+        storage=storage,
+        workspaces=Workspaces(storage, git),
+        files=WorkspaceFiles(storage, git),
+        verifier=CapabilityVerifier(client),
+        revocations=revocations,
+        service_token=token,
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        task: asyncio.Task[None] | None = None
-        client = httpx.AsyncClient(base_url=settings.control_plane_url, timeout=10.0)
+        tasks: list[asyncio.Task[None]] = []
         if start_heartbeats:
-            token = read_secret("EXECUTOR_SERVICE_TOKEN")
             if not token:
                 raise RuntimeError("EXECUTOR_SERVICE_TOKEN_FILE is required")
-            task = asyncio.create_task(heartbeat_loop(settings, token, client))
+            tasks.append(asyncio.create_task(heartbeat_loop(settings, token, client)))
+            tasks.append(asyncio.create_task(revocations.run_forever(settings.revocation_poll_seconds)))
         yield
-        if task:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        await client.aclose()
+        for task in tasks:
+            await cancel_task(task)
+        if http is None:
+            await client.aclose()
 
-    app = FastAPI(title="Aether Executor", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None)
+    app = FastAPI(
+        title="Aether Executor", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
+    )
 
     @app.get("/v1/health")
     async def health() -> dict[str, Any]:
         return {"status": "ok", "version": __version__, "workerId": settings.worker_id, "sandboxes": "not_implemented"}
 
+    install(app, ctx)
     return app
 
 

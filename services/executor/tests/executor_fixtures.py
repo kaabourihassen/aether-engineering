@@ -31,7 +31,7 @@ def seed_source(storage: Storage, name: str = "hello", files: dict[str, str] | N
     git("init", cwd=work)
     for path, content in (files or {"README.md": "# hello\n", "src/index.js": "module.exports = 1;\n"}).items():
         (work / path).parent.mkdir(parents=True, exist_ok=True)
-        (work / path).write_text(content, encoding="utf-8")
+        (work / path).write_bytes(content.encode("utf-8"))  # LF on every OS
     git("add", ".", cwd=work)
     git("commit", "-m", "init", cwd=work)
     bare = storage.sources / f"{name}.git"
@@ -46,3 +46,45 @@ def source_url(storage: Storage) -> str:
 
 def new_id() -> str:
     return str(uuid.uuid4())
+
+
+# ───────────── capability tokens (doc 07 §4): a throwaway control-plane key and its JWKS ─────────────
+import time  # noqa: E402
+
+import jwt  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
+from jwt.algorithms import OKPAlgorithm  # noqa: E402
+
+SIGNING_KEY = Ed25519PrivateKey.generate()
+KID = "test-kid"
+JWKS = {
+    "keys": [{**OKPAlgorithm.to_jwk(SIGNING_KEY.public_key(), as_dict=True), "kid": KID, "alg": "EdDSA", "use": "sig"}]
+}
+SERVICE_TOKEN = "executor-service-token-for-tests"
+
+
+def capability(
+    run_id: str,
+    *,
+    wsp: str | None,
+    tools: list[str] | None = None,
+    aud: str | list[str] = ("aether-control-plane", "aether-executor"),  # type: ignore[assignment]
+    exp_in: int = 900,
+    iat: int | None = None,
+    kid: str = KID,
+    key: Ed25519PrivateKey = SIGNING_KEY,
+) -> str:
+    now = int(time.time()) if iat is None else iat
+    claims = {
+        "iss": "aether-control-plane",
+        "aud": list(aud) if not isinstance(aud, str) else aud,
+        "sub": f"run:{run_id}",
+        "jti": new_id(),
+        "iat": now,
+        "exp": now + exp_in,
+        "agt": "backend-developer@1.0.0",
+        "tools": tools if tools is not None else ["ws.read", "ws.write"],
+        "net": "none",
+        **({"wsp": wsp} if wsp else {}),
+    }
+    return jwt.encode(claims, key, algorithm="EdDSA", headers={"kid": kid})

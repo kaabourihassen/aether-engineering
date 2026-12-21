@@ -106,6 +106,24 @@ class Workspaces:
                 await self.git.run([f"--git-dir={mirror}", "worktree", "prune"])
         await asyncio.to_thread(remove_tree, path)
 
+    async def inventory(self) -> list[dict[str, str | None]]:
+        """The worktrees on disk (doc 09 reconciliation listing): id, branch, head commit."""
+        items: list[dict[str, str | None]] = []
+        for path in sorted(p for p in self.storage.workspaces.iterdir() if p.is_dir()):
+            admin = self.git.admin_dir(path.name)
+            if admin is None:
+                items.append({"workspaceId": path.name, "branch": None, "headSha": None})
+                continue
+            head = await self.git.run([f"--git-dir={admin}", "rev-parse", "--verify", "--quiet", "HEAD"], check=False)
+            items.append(
+                {
+                    "workspaceId": path.name,
+                    "branch": self._branch_of(admin),
+                    "headSha": head.stdout.strip() if head.returncode == 0 else None,
+                }
+            )
+        return items
+
     async def _resolve_base(self, gd: str, base_ref: str) -> str:
         candidates = [f"refs/remotes/origin/{base_ref}", f"refs/tags/{base_ref}"]
         if SHA.match(base_ref):

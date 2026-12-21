@@ -60,21 +60,32 @@ class Git:
         }
 
     async def run(
-        self, argv: list[str], *, allow_file: bool = False, check: bool = True, timeout_s: float | None = None
+        self,
+        argv: list[str],
+        *,
+        allow_file: bool = False,
+        check: bool = True,
+        timeout_s: float | None = None,
+        cwd: Path | None = None,
+        stdin: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         cmd = [self.exe, *HARDENING, *(["-c", "protocol.file.allow=always"] if allow_file else []), *argv]
         try:
-            proc = await asyncio.to_thread(
-                subprocess.run,  # argv only, never a shell
+            raw = await asyncio.to_thread(
+                subprocess.run,  # argv only, never a shell; bytes in and out, so no newline translation
                 cmd,
                 capture_output=True,
-                text=True,
                 env=self.env(),
                 timeout=timeout_s or self.timeout,
                 check=False,
+                cwd=cwd,
+                input=stdin.encode("utf-8") if stdin is not None else None,
             )
         except subprocess.TimeoutExpired as exc:
             raise Upstream(f"git {argv[0] if argv else ''} timed out") from exc
+        proc = subprocess.CompletedProcess(
+            raw.args, raw.returncode, raw.stdout.decode("utf-8", "replace"), raw.stderr.decode("utf-8", "replace")
+        )
         if check and proc.returncode != 0:
             raise Upstream(f"git failed ({proc.returncode}): {proc.stderr.strip()[-500:]}")
         return proc
@@ -111,6 +122,12 @@ class Git:
             allow_file=allow_file,
             timeout_s=600,
         )
+
+    def admin_dir(self, workspace_id: str) -> Path | None:
+        """The worktree's admin directory inside its mirror (trusted executor state), found without reading the
+        worktree's own .git file."""
+        found = [p for p in self.storage.mirrors.glob(f"*.git/worktrees/{workspace_id}") if p.is_dir()]
+        return found[0] if found else None
 
     def worktree(self, repository_id: str, workspace_id: str) -> list[str]:
         """The argv prefix of a git command on one workspace: its admin dir in the mirror and its work tree."""
