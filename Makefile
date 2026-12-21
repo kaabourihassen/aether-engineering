@@ -1,9 +1,9 @@
 COMPOSE = docker compose -f infra/compose/docker-compose.yml
 
-.PHONY: help install secrets up down logs ps owner test test-integration lint typecheck codegen codegen-check smoke
+.PHONY: help install secrets up down logs ps owner test test-integration lint typecheck codegen codegen-check smoke smoke-ui
 
 help:
-	@echo "install | secrets | up | down | logs | ps | owner EMAIL=.. NAME=.. | test | test-integration | lint | typecheck | codegen | codegen-check | smoke"
+	@echo "install | secrets | up | down | logs | ps | owner EMAIL=.. NAME=.. | test | test-integration | lint | typecheck | codegen | codegen-check | smoke | smoke-ui"
 
 install:
 	pnpm install
@@ -52,3 +52,7 @@ codegen-check:
 
 smoke:
 	node scripts/e2e-smoke.mjs
+
+# Dashboard smoke in a browser (Playwright) against http://127.0.0.1:8080; needs AETHER_OWNER_EMAIL/PASSWORD.
+smoke-ui:
+	pnpm --filter @aether/dashboard exec playwright test

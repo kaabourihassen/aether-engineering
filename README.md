@@ -28,9 +28,14 @@ AETHER_OWNER_EMAIL=... AETHER_OWNER_PASSWORD=... make smoke   # M1 acceptance ch
 ```
 
 - API: http://127.0.0.1:3000/api/v1/health (change the port with `AETHER_HTTP_PORT` in `infra/compose/.env`; see `.env.example`)
+- Dashboard: http://127.0.0.1:8080 (change the port with `AETHER_DASHBOARD_PORT`)
 - Traces (Jaeger): http://127.0.0.1:16686
 
-Both are bound to localhost only.
+All are bound to localhost only.
+
+### Dashboard
+
+`make up` also builds and starts the dashboard (nginx serving the React app, with `/api` proxied to the control plane). Open http://127.0.0.1:8080 and sign in as the owner created with `make owner`. It covers projects, requirements, plans (with resume), the task board, the approval centre (plans and ADRs), and each run's live view with its model, prompt version, tokens, cost estimate and duration. `AETHER_OWNER_EMAIL=... AETHER_OWNER_PASSWORD=... make smoke-ui` runs the browser smoke test (Playwright; run `pnpm --filter @aether/dashboard exec playwright install chromium` once). For LLM traces in Langfuse, see the overlay below; it adds about 2 GB of RAM.
 
 ### LLM agents (API key)
 
