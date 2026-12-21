@@ -75,10 +75,44 @@ docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compo
 1. Create a project and a requirements draft (`POST /api/v1/projects/{id}/requirements`). Tag every requirement `REQ-<n>` (`REQ-1`, `REQ-2`, …): a document without ids is refused, because the plan must trace each one to a story. `packages/contracts/fixtures/requirements/sample-shop.md` is an example.
 2. Submit it: `POST /api/v1/projects/{id}/requirements/{revision}/submit`. The Project Manager drafts a plan. The platform checks it (every requirement traced, no dependency cycle, criteria on every story) and re-plans up to 3 times. A valid plan appears in `GET /api/v1/approvals?status=pending`. Submitting a newer revision supersedes the pending plan.
 3. Approve the plan (`POST /api/v1/approvals/{id}/approve`; reject with a `note` to have it re-planned). Epics and stories are created and the Tech Lead proposes an architecture. Each ADR draft becomes its own pending approval; rejecting one sends the Tech Lead back to revise.
-4. Once no ADR is pending, the Tech Lead breaks the stories into tasks one story at a time (criteria, `required_role`, the project's repository when it has exactly one enabled). Tasks whose dependencies are done become READY, and the scheduler assigns them to the matching developer agent (ASSIGNED). Development itself starts in M3.
+4. Once no ADR is pending, the Tech Lead breaks the stories into tasks one story at a time (criteria, `required_role`, the project's repository when it has exactly one enabled). Tasks whose dependencies are done become READY, and the scheduler assigns them to the matching developer agent (ASSIGNED), which provisions the task's workspace (below). Developer agents start working in it in M3e.
 5. If a Tech Lead step keeps failing (the LLM is down, the agent is disabled), the platform retries it and then records `architecture.failed` or `breakdown.failed` in the audit log. Once the cause is fixed, `POST /api/v1/projects/{id}/plans/{planId}/resume` restarts the step that stopped.
 
 This needs the LLM key (above) and, for memory in the PM/TL context, the embeddings service.
+
+### Execution engine (M3)
+
+An assigned task gets its own git worktree, prepared by the executor. Agents never run git themselves; the executor does it for them. Code runs in hardened sandbox containers, which reach Docker only through `docker-socket-proxy`.
+
+1. Build the sandbox images once: `docker compose -f infra/compose/docker-compose.yml --profile build build` (`aether/sandbox-{node,python,polyglot}:0.1.0`).
+2. Seed a source repository into the data volume. A local directory becomes one commit on `main`:
+
+   ```sh
+   node scripts/seed-source-repo.mjs infra/sandbox/fixtures/hello-node hello-node
+   ```
+
+3. Register it on a project with its source and execution profile:
+
+   ```json
+   POST /api/v1/projects/{id}/repositories
+   { "fullName": "acme/hello-node", "defaultBranch": "main",
+     "cloneUrl": "file:///var/lib/aether/sources/hello-node.git",
+     "executionProfile": { "sandboxImage": "node", "install": { "argv": ["npm", "ci"] }, "suites": { "unit": { "argv": ["npm", "test"] } } } }
+   ```
+
+   A public `https://` URL without credentials also works. Until the GitHub App arrives (M4), nothing else is accepted.
+4. When a task of that repository is assigned, `GET /api/v1/tasks/{id}` shows its `workspace`: PROVISIONING, then READY with its branch (`aether/<task key>-<8 hex>`) and base SHA, or ERROR with the reason. Merging or cancelling the task deletes the workspace.
+
+Everything lives in the `aether-data` volume, mounted in the executor at `/var/lib/aether`:
+
+| Path | Contents |
+|---|---|
+| `sources/` | Seeded source repositories |
+| `mirrors/<repository id>.git` | One bare mirror per repository |
+| `workspaces/<workspace id>` | One worktree per task |
+| `caches/`, `artifacts/` | Used from M3b on |
+
+To look inside, run `docker compose -f infra/compose/docker-compose.yml exec executor ls /var/lib/aether/workspaces`. A sandbox mounts only its own worktree (a volume subpath) at `/workspace`. It runs as uid 10001 with a read-only root filesystem, no capabilities, no network, and limits of 4 GiB, 2 CPUs and 512 processes.
 
 ## Test
 
@@ -86,4 +120,6 @@ This needs the LLM key (above) and, for memory in the PM/TL context, the embeddi
 make test               # unit tests: TS + Python
 make test-integration   # Testcontainers (Postgres + Redis) + the real Python runtime; needs Docker
 make lint typecheck codegen-check
+# sandbox checks against a real daemon, through a docker-socket-proxy published on 127.0.0.1:23750 (see the CI job executor-docker)
+DOCKER_HOST=tcp://127.0.0.1:23750 uv run pytest -m docker services/executor
 ```
