@@ -1,0 +1,143 @@
+# Optional self-hosted Langfuse (IN-41, U-04): LLM generations with model, prompt version, tokens, cost and latency.
+#   docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.observability.yml up -d
+#   UI: http://127.0.0.1:3001 (admin@aether.local, password in infra/compose/secrets/langfuse_admin_password)
+# Secrets come from `node scripts/init-secrets.mjs`. Langfuse reads its settings from the environment only, so the
+# script also writes the env files below from the individual secret files. Nothing but the web UI is published.
+x-langfuse-env: &langfuse-env
+  NEXTAUTH_URL: http://localhost:3001
+  TELEMETRY_ENABLED: "false"
+  LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
+  CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
+  CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+  CLICKHOUSE_USER: clickhouse
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+  LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+  LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+  LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+  REDIS_HOST: langfuse-redis
+  REDIS_PORT: "6379"
+
+x-langfuse-depends: &langfuse-depends
+  langfuse-postgres: { condition: service_healthy }
+  langfuse-clickhouse: { condition: service_healthy }
+  langfuse-minio: { condition: service_healthy }
+  langfuse-redis: { condition: service_healthy }
+
+services:
+  langfuse-web:
+    image: langfuse/langfuse:4.101.0
+    depends_on: *langfuse-depends
+    environment:
+      <<: *langfuse-env
+      LANGFUSE_INIT_ORG_ID: aether
+      LANGFUSE_INIT_ORG_NAME: Aether
+      LANGFUSE_INIT_PROJECT_ID: aether
+      LANGFUSE_INIT_PROJECT_NAME: Aether
+      LANGFUSE_INIT_USER_EMAIL: admin@aether.local
+      LANGFUSE_INIT_USER_NAME: Aether admin
+    env_file: [secrets/langfuse.env]
+    ports: ["127.0.0.1:3001:3000"]
+    networks: [observability]
+    restart: unless-stopped
+
+  langfuse-worker:
+    image: langfuse/langfuse-worker:4.101.0
+    depends_on: *langfuse-depends
+    environment: *langfuse-env
+    env_file: [secrets/langfuse.env]
+    networks: [observability]
+    restart: unless-stopped
+
+  langfuse-postgres:
+    image: postgres:17.12-alpine
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_DB: langfuse
+      POSTGRES_PASSWORD_FILE: /run/secrets/langfuse_db_password
+    secrets: [langfuse_db_password]
+    volumes: [langfuse_pgdata:/var/lib/postgresql/data]
+    networks: [observability]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  langfuse-clickhouse:
+    image: clickhouse/clickhouse-server:26.3.82.2
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: clickhouse
+    env_file: [secrets/langfuse-clickhouse.env]
+    volumes:
+      - langfuse_clickhouse_data:/var/lib/clickhouse
+      - langfuse_clickhouse_logs:/var/log/clickhouse-server
+    networks: [observability]
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  langfuse-minio:
+    image: cgr.dev/chainguard/minio@sha256:c20251e189233dc49ed79646784d8ffa01ce5571f9a77754d2a53af0447ab904
+    entrypoint: sh
+    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    environment:
+      MINIO_ROOT_USER: minio
+    env_file: [secrets/langfuse-minio.env]
+    volumes: [langfuse_minio:/data]
+    networks: [observability]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  langfuse-redis:
+    image: redis:7.4.12
+    command: ["sh", "-c", "exec redis-server --maxmemory-policy noeviction --requirepass \"$$(cat /run/secrets/langfuse_redis_password)\""]
+    secrets: [langfuse_redis_password]
+    volumes: [langfuse_redis:/data]
+    networks: [observability]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$(cat /run/secrets/langfuse_redis_password)\" --no-auth-warning ping | grep PONG"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  # The collector gains the Langfuse pipeline: same target path, so this mount replaces config.yaml.
+  otel-collector:
+    volumes: ["../otel-collector/config.langfuse.yaml:/etc/otelcol/config.yaml:ro"]
+    env_file: [secrets/langfuse-collector.env]
+    networks: [core, observability]
+
+networks:
+  observability: {}
+
+secrets:
+  langfuse_db_password:
+    file: ./secrets/langfuse_db_password
+  langfuse_redis_password:
+    file: ./secrets/langfuse_redis_password
+
+volumes:
+  langfuse_pgdata: {}
+  langfuse_clickhouse_data: {}
+  langfuse_clickhouse_logs: {}
+  langfuse_minio: {}
+  langfuse_redis: {}

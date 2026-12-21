@@ -63,4 +63,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: node scripts/init-secrets.mjs
+      - name: Validate collector configs
+        run: |
+          for c in config.yaml config.langfuse.yaml; do
+            docker run --rm -e LANGFUSE_OTLP_AUTH=ci -v "$PWD/infra/otel-collector:/cfg" otel/opentelemetry-collector-contrib:0.167.0 validate --config=/cfg/$c
+          done
+      - run: docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.observability.yml config --quiet
       - run: docker compose -f infra/compose/docker-compose.yml build

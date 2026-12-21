@@ -52,6 +52,19 @@ Project memory is searched with local embeddings: the `embeddings` service runs 
 
 Organization memory is seeded from `agents/policies/*.md` at boot. Without `EMBEDDINGS_URL` (for example a runtime started outside compose), memory is not indexed and a run that searches memory fails as `MEMORY_UNAVAILABLE` (and is retried). Organization memory follows `agents/policies/`: deleting a file there archives its document at the next boot. At every boot, active documents not indexed with the configured model are queued again, so changing `EMBEDDING_MODEL` re-indexes memory by itself. `EMBEDDINGS_URL=... uv run pytest services/agent-runtime/tests/test_tei_live.py` checks a live server. Without it the test is skipped.
 
+### LLM traces (Langfuse, optional)
+
+Each model call is also a Langfuse *generation*: model, prompt version (agent version and prompt SHA-256), tokens, cost estimate and latency. Only usage metadata is exported, never prompt or completion text. Langfuse v4 is self-hosted in an optional overlay with its own Postgres, ClickHouse, Redis and MinIO:
+
+```sh
+node scripts/init-secrets.mjs   # also writes the Langfuse keys and env files
+docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.observability.yml up -d --wait
+```
+
+- UI: http://127.0.0.1:3001. Sign in as `admin@aether.local` with the password in `infra/compose/secrets/langfuse_admin_password`. The project is `Aether`.
+- With the overlay, the collector loads `infra/otel-collector/config.langfuse.yaml`. Jaeger still gets every span; Langfuse gets the runtime's `agent_run` and `llm.generation` spans only.
+- The stack adds about 2 GB of RAM (1.8 GB measured at idle). Without the overlay nothing changes.
+
 ### From requirements to tasks
 
 1. Create a project and a requirements draft (`POST /api/v1/projects/{id}/requirements`). Tag every requirement `REQ-<n>` (`REQ-1`, `REQ-2`, …): a document without ids is refused, because the plan must trace each one to a story. `packages/contracts/fixtures/requirements/sample-shop.md` is an example.
