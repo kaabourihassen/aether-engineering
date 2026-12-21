@@ -7,7 +7,7 @@
  * host permissions and the containers run as non-root users.
  */
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -22,6 +22,17 @@ const generators = {
   token_signing_key: () => generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
   runtime_service_token: () => randomBytes(32).toString('base64url'),
   executor_service_token: () => randomBytes(32).toString('base64url'),
+  // Optional Langfuse overlay (IN-41): infra/compose/docker-compose.observability.yml.
+  langfuse_public_key: () => `pk-lf-${randomBytes(16).toString('hex')}`,
+  langfuse_secret_key: () => `sk-lf-${randomBytes(24).toString('hex')}`,
+  langfuse_nextauth_secret: () => randomBytes(32).toString('base64url'),
+  langfuse_salt: () => randomBytes(32).toString('base64url'),
+  langfuse_encryption_key: () => randomBytes(32).toString('hex'), // 64 hex characters, as Langfuse requires
+  langfuse_db_password: () => randomBytes(24).toString('hex'),
+  langfuse_clickhouse_password: () => randomBytes(24).toString('hex'),
+  langfuse_minio_password: () => randomBytes(24).toString('hex'),
+  langfuse_redis_password: () => randomBytes(24).toString('hex'),
+  langfuse_admin_password: () => randomBytes(18).toString('base64url'),
 };
 
 // Provided by the operator, never generated: created empty if missing and never overwritten, not even with --force.
@@ -46,4 +57,32 @@ for (const name of placeholders) {
   }
   writeFileSync(file, '', { mode: 0o644 });
   console.log(`created   ${name} (empty: paste your API key into ${file} to enable LLM agents)`);
+}
+
+// Langfuse and its stores read settings from the environment only: env files derived from the secrets above,
+// rewritten on every run so they always match them.
+const read = (name) => readFileSync(join(dir, name), 'utf8').trim();
+const envFiles = {
+  'langfuse.env': {
+    DATABASE_URL: `postgresql://langfuse:${read('langfuse_db_password')}@langfuse-postgres:5432/langfuse`,
+    SALT: read('langfuse_salt'),
+    ENCRYPTION_KEY: read('langfuse_encryption_key'),
+    NEXTAUTH_SECRET: read('langfuse_nextauth_secret'),
+    CLICKHOUSE_PASSWORD: read('langfuse_clickhouse_password'),
+    REDIS_AUTH: read('langfuse_redis_password'),
+    LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: read('langfuse_minio_password'),
+    LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: read('langfuse_minio_password'),
+    LANGFUSE_INIT_PROJECT_PUBLIC_KEY: read('langfuse_public_key'),
+    LANGFUSE_INIT_PROJECT_SECRET_KEY: read('langfuse_secret_key'),
+    LANGFUSE_INIT_USER_PASSWORD: read('langfuse_admin_password'),
+  },
+  'langfuse-clickhouse.env': { CLICKHOUSE_PASSWORD: read('langfuse_clickhouse_password') },
+  'langfuse-minio.env': { MINIO_ROOT_PASSWORD: read('langfuse_minio_password') },
+  'langfuse-collector.env': {
+    LANGFUSE_OTLP_AUTH: Buffer.from(`${read('langfuse_public_key')}:${read('langfuse_secret_key')}`).toString('base64'),
+  },
+};
+for (const [name, vars] of Object.entries(envFiles)) {
+  writeFileSync(join(dir, name), Object.entries(vars).map(([k, v]) => `${k}=${v}\n`).join(''), { mode: 0o644 });
+  console.log(`wrote     ${name}`);
 }

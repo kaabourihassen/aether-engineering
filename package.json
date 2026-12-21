@@ -1,7 +1,7 @@
 {
   "name": "aether-engineering",
   "private": true,
-  "description": "Aether Engineering — local-first autonomous multi-agent software engineering organization",
+  "description": "Aether Engineering \u2014 local-first autonomous multi-agent software engineering organization",
   "packageManager": "pnpm@10.34.10",
   "engines": {
     "node": ">=22.11"
@@ -12,14 +12,15 @@
     "lint": "pnpm --filter @aether/contracts build && eslint . --max-warnings 0",
     "test": "turbo run test",
     "test:integration": "turbo run test:integration --concurrency=1",
-    "codegen": "pnpm --filter @aether/contracts codegen",
-    "codegen:check": "pnpm --filter @aether/contracts codegen:check",
+    "codegen": "pnpm --filter @aether/contracts codegen && pnpm --filter @aether/control-plane openapi && pnpm --filter @aether/dashboard api",
+    "codegen:check": "pnpm --filter @aether/contracts codegen:check && pnpm --filter @aether/control-plane openapi:check && pnpm --filter @aether/dashboard api:check",
     "secrets:init": "node scripts/init-secrets.mjs",
     "smoke": "node scripts/e2e-smoke.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.15.0",
     "turbo": "^2.11.17",
     "typescript-eslint": "^8.76.0"

@@ -1,0 +1,139 @@
+import { z } from 'zod';
+import { TASK_STATUSES } from '../database/schema.js';
+
+/**
+ * Response shapes of the public API as they travel (JSON): timestamps are ISO strings, numeric columns that
+ * the API converts are numbers, Postgres numeric columns it does not convert stay strings (IN-39).
+ * Objects are strict so a field that leaks into a response (a hash, a secret) fails the contract test.
+ */
+const ts = z.iso.datetime({ offset: true });
+const json = z.record(z.string(), z.unknown());
+const id = z.uuid();
+export const Items = <T extends z.ZodType>(item: T) => z.strictObject({ items: z.array(item) });
+
+export const TaskStatus = z.enum(TASK_STATUSES);
+export const ApprovalStatus = z.enum(['pending', 'approved', 'rejected', 'expired', 'superseded']);
+export const ApprovalKind = z.enum([
+  'requirements', 'plan', 'architecture', 'scope_change', 'sensitive_operation', 'merge', 'release', 'deployment', 'resume_escalated',
+]);
+export const RunStatus = z.enum(['QUEUED', 'CLAIMED', 'RUNNING', 'PAUSED', 'SUCCEEDED', 'FAILED', 'NEEDS_HUMAN', 'BLOCKED', 'CANCELLED', 'LOST']);
+
+export const SessionUser = z.strictObject({
+  id, email: z.string(), displayName: z.string(), role: z.enum(['owner', 'maintainer', 'viewer']), mfaEnabled: z.boolean(),
+});
+export const LoginResponse = z.strictObject({ user: SessionUser, csrfToken: z.string() });
+export const MeResponse = z.strictObject({ user: SessionUser, csrfToken: z.string(), mfaVerified: z.boolean() });
+export const TotpEnrollResponse = z.strictObject({ secret: z.string(), otpauthUri: z.string() });
+
+export const HealthResponse = z.strictObject({
+  status: z.enum(['ok', 'degraded', 'down']),
+  checks: z.strictObject({
+    database: z.enum(['up', 'down']), redis: z.enum(['up', 'down']),
+    workers: z.strictObject({ agent_runtime: z.number().int(), executor: z.number().int() }),
+  }),
+});
+
+export const ProjectResponse = z.strictObject({
+  id, key: z.string(), name: z.string(), description: z.string().nullable(), status: z.enum(['active', 'paused', 'archived']),
+  taskSeq: z.number().int(), budgetUsdMonthly: z.string().nullable(), budgetUsdPerTask: z.string().nullable(), settings: json,
+  createdBy: id, createdAt: ts, updatedAt: ts, version: z.number().int(),
+});
+export const RepositoryResponse = z.strictObject({
+  id, projectId: id, installationId: id.nullable(), githubRepoId: z.number().nullable(), fullName: z.string(), defaultBranch: z.string(),
+  enabled: z.boolean(), protectedBranches: z.array(z.string()), branchProtectionVerifiedAt: ts.nullable(), executionProfile: json,
+  sensitivePaths: z.array(z.string()), createdAt: ts, updatedAt: ts, version: z.number().int(),
+});
+export const RequirementDocumentResponse = z.strictObject({
+  id, projectId: id, revision: z.number().int(), title: z.string(), bodyMd: z.string(),
+  status: z.enum(['draft', 'submitted', 'approved', 'superseded']), approvalId: id.nullable(), requirementRefs: z.array(z.string()),
+  createdBy: id, createdAt: ts,
+});
+export const SubmitResponse = RequirementDocumentResponse.extend({ runId: id });
+export const ResumeResponse = z.strictObject({ planId: id, step: z.enum(['architecture', 'breakdown']), runId: id });
+
+export const TaskResponse = z.strictObject({
+  id, projectId: id, key: z.string(), kind: z.enum(['epic', 'story', 'task']), type: z.enum(['feature', 'bugfix', 'infrastructure']).nullable(),
+  parentId: id.nullable(), title: z.string(), description: z.string(), priority: z.enum(['P0', 'P1', 'P2', 'P3']),
+  requiredRole: z.enum(['backend', 'frontend', 'ai', 'devops']).nullable(), repositoryId: id.nullable(), status: TaskStatus,
+  statusBeforeBlock: TaskStatus.nullable(), blockedReason: z.string().nullable(), reviewCycles: z.number().int(), qaCycles: z.number().int(),
+  spec: json, planApprovalId: id.nullable(), createdByActor: json, createdAt: ts, updatedAt: ts, version: z.number().int(),
+});
+export const CriterionResponse = z.strictObject({ id, taskId: id, ref: z.string(), text: z.string(), position: z.number().int() });
+export const TaskDetailResponse = z.strictObject({
+  task: TaskResponse, criteria: z.array(CriterionResponse), dependsOn: z.array(TaskResponse), dependents: z.array(TaskResponse),
+});
+export const TransitionResponse = z.strictObject({
+  id, taskId: id, fromStatus: TaskStatus, toStatus: TaskStatus, actor: json, reason: z.string().nullable(),
+  evidence: z.array(z.strictObject({ type: z.string(), id: z.string() })), runId: id.nullable(), taskVersion: z.number().int(), occurredAt: ts,
+});
+
+export const ApprovalResponse = z.strictObject({
+  id, projectId: id, kind: ApprovalKind, subjectType: z.string(), subjectId: id, boundSha: z.string().nullable(), summary: z.string(),
+  details: json, evidence: z.array(z.unknown()), requestedBy: json, status: ApprovalStatus, decidedBy: id.nullable(), decidedAt: ts.nullable(),
+  decisionNote: z.string().nullable(), mfaVerified: z.boolean(), expiresAt: ts.nullable(), createdAt: ts,
+});
+
+export const RunResponse = z.strictObject({
+  id, rootRunId: id, parentRunId: id.nullable(), projectId: id.nullable(), taskId: id.nullable(), agentKey: z.string(), agentVersion: z.string(),
+  agentVersionId: id.nullable(), promptSha256: z.string(), outputSchema: z.string(), modelPolicy: json, purpose: z.string(),
+  attempt: z.number().int(), maxAttempts: z.number().int(), resumeFromCheckpoint: z.boolean(), status: RunStatus,
+  directive: z.enum(['continue', 'pause', 'cancel']), input: json, output: json.nullable(), error: json.nullable(),
+  handoffs: z.array(z.unknown()), escalations: z.array(z.unknown()),
+  limits: z.strictObject({ maxSteps: z.number(), maxCostUsd: z.number(), wallClockSec: z.number(), maxOutputTokens: z.number() }),
+  allowedTools: z.array(z.string()), workerId: z.string().nullable(), leaseExpiresAt: ts.nullable(), heartbeatCount: z.number().int(),
+  lastStep: z.number().int(), infraFailures: z.number().int(), inputTokens: z.number(), outputTokens: z.number(), cachedTokens: z.number(),
+  costUsd: z.number(), llmCalls: z.number().int(), toolCalls: z.number().int(), durationMs: z.number(), traceparent: z.string().nullable(),
+  createdBy: json, queuedAt: ts, claimedAt: ts.nullable(), startedAt: ts.nullable(), finishedAt: ts.nullable(), updatedAt: ts, version: z.number().int(),
+});
+export const RunEventResponse = z.strictObject({
+  runId: id, id, step: z.number().int(), type: z.string(), payload: json, occurredAt: ts, receivedAt: ts, seq: z.number().int(),
+});
+
+export const AgentSummaryResponse = z.strictObject({
+  key: z.string(), displayName: z.string(), roleClass: z.string(), enabled: z.boolean(), activeVersion: z.string(), promptSha256: z.string(),
+  outputSchema: z.string(), modelPolicy: json, runs7d: z.number().int(), successRate7d: z.number().nullable(),
+});
+export const AgentDetailResponse = z.strictObject({
+  key: z.string(), displayName: z.string(), roleClass: z.string(), enabled: z.boolean(), activeVersion: z.string(), promptSha256: z.string(),
+  definition: json, prompt: z.string(),
+  versions: z.array(z.strictObject({ version: z.string(), publishedAt: ts, active: z.boolean() })),
+});
+export const ModelPriceResponse = z.strictObject({
+  provider: z.string(), model: z.string(), effectiveFrom: z.string(), inputPerMtok: z.number(), outputPerMtok: z.number(),
+  cachedInputPerMtok: z.number(), cachedInputPerMtokSet: z.boolean(),
+});
+export const AuditEventResponse = z.strictObject({
+  seq: z.number().int(), id, occurredAt: ts, actor: json, action: z.string(), projectId: id.nullable(), subjectType: z.string().nullable(),
+  subjectId: z.string().nullable(), data: json, traceId: z.string().nullable(), prevHash: z.string(), hash: z.string(),
+});
+export const AuditListResponse = z.strictObject({ items: z.array(AuditEventResponse), nextCursor: z.strictObject({ beforeSeq: z.number().int() }).nullable() });
+export const AuditVerifyResponse = z.strictObject({ ok: z.boolean(), checked: z.number().int(), firstBrokenSeq: z.number().int().optional() });
+
+// ---- Read models for the dashboard (IN-43) ----
+export const DerivedStatus = z.enum(['PLANNED', 'IN_PROGRESS', 'DONE']);
+export const BoardItemResponse = TaskResponse.extend({ derivedStatus: DerivedStatus.nullable() });
+
+export const PlanSummaryResponse = z.strictObject({
+  id, requirementDocumentId: id, status: z.enum(['pending', 'approved', 'rejected', 'superseded']), approvalId: id.nullable(), createdAt: ts,
+  epics: z.number().int(), stories: z.number().int(), storiesBrokenDown: z.number().int(),
+  architecture: z.enum(['none', 'running', 'awaiting_adrs', 'accepted', 'failed']), tlRunning: z.boolean(), pendingAdrs: z.number().int(),
+  lastFailure: z.strictObject({ action: z.enum(['architecture.failed', 'breakdown.failed']), at: ts, storyId: id.optional() }).nullable(),
+  canResume: z.boolean(),
+});
+
+/** The plan is a ProjectPlan@1 document (packages/contracts); the dashboard types it with @aether/contracts. */
+export const ApprovalSubject = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('project_plan'), plan: json, status: z.string() }),
+  z.strictObject({ type: z.literal('memory_document'), kind: z.string(), title: z.string(), status: z.string(), bodyMd: z.string() }),
+]);
+export const ApprovalDetailResponse = ApprovalResponse.extend({ subject: ApprovalSubject.nullable() });
+
+export const LlmCallResponse = z.strictObject({
+  model: z.string(), inputTokens: z.number().int(), outputTokens: z.number().int(), cachedTokens: z.number().int(), costUsd: z.number(),
+  latencyMs: z.number().int(), stopReason: z.string().nullable(), occurredAt: ts,
+});
+export const RunDetailResponse = RunResponse.extend({
+  promptVersion: z.strictObject({ agentVersion: z.string(), promptSha256: z.string() }),
+  /** One row per LLM call; `llmCalls` (inherited) stays the count. */
+  llmCallDetails: z.array(LlmCallResponse),
+});

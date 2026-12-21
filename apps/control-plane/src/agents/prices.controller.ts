@@ -5,6 +5,8 @@ import { Auth, Roles } from '../auth/auth.types.js';
 import { parseBody } from '../common/problem.js';
 import { sessionActor } from '../common/session.js';
 import { PricingService } from './pricing.service.js';
+import { ApiContract } from '../openapi/api-contract.decorator.js';
+import * as R from '../openapi/responses.js';
 
 const PriceBody = z
   .object({
@@ -24,12 +26,14 @@ export class PricesController {
   constructor(private readonly pricing: PricingService) {}
 
   @Get()
+  @ApiContract({ summary: 'Model prices', response: R.Items(R.ModelPriceResponse) })
   async list() {
     return { items: (await this.pricing.list()).map((r) => PricingService.toDto(r)) };
   }
 
   @Roles('owner')
   @Put()
+  @ApiContract({ summary: 'Set a model price', body: PriceBody, response: R.ModelPriceResponse })
   async set(@Req() req: Request, @Body() body: unknown) {
     return PricingService.toDto(await this.pricing.set(parseBody(PriceBody, body), sessionActor(req)));
   }

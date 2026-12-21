@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { Roles } from '../auth/auth.types.js';
 import { parseBody } from '../common/problem.js';
 import { AuditService } from './audit.service.js';
+import { ApiContract } from '../openapi/api-contract.decorator.js';
+import * as R from '../openapi/responses.js';
 
 const ListQuery = z.object({
   beforeSeq: z.coerce.number().int().positive().optional(),
@@ -16,6 +18,7 @@ export class AuditController {
   constructor(private readonly audit: AuditService) {}
 
   @Get()
+  @ApiContract({ summary: 'Audit events, newest first', query: ListQuery, response: R.AuditListResponse })
   async list(@Query() query: unknown) {
     const q = parseBody(ListQuery, query);
     const items = await this.audit.list(q);
@@ -25,6 +28,7 @@ export class AuditController {
 
   @Get('verify')
   @Roles('owner')
+  @ApiContract({ summary: 'Verify the audit hash chain', response: R.AuditVerifyResponse })
   verify() {
     return this.audit.verify();
   }

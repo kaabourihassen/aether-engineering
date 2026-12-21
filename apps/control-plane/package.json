@@ -11,7 +11,9 @@
     "cli": "node --enable-source-maps dist/cli.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --project unit",
-    "test:integration": "vitest run --project integration --no-file-parallelism"
+    "test:integration": "vitest run --project integration --no-file-parallelism",
+    "openapi": "tsc -p tsconfig.build.json && node scripts/openapi.mjs",
+    "openapi:check": "tsc -p tsconfig.build.json && node scripts/openapi.mjs --check"
   },
   "dependencies": {
     "@aether/contracts": "workspace:*",

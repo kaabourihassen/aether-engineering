@@ -7,7 +7,7 @@ import { newId } from '../common/ids.js';
 import { problems } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
-import { type ApprovalKind, type ApprovalRow, type ApprovalStatus, approvals } from '../database/schema.js';
+import { type ApprovalKind, type ApprovalRow, type ApprovalStatus, approvals, memoryDocuments, projectPlans } from '../database/schema.js';
 import { retryOnConflict } from '../database/tx-retry.js';
 
 /** Decisions that need a fresh TOTP code when the user has TOTP enabled (doc 10 §3, doc 12 T22). */
@@ -28,6 +28,11 @@ export interface ApprovalRequest {
  * Minimal approvals (M2a). A decision only records the human's answer: it never transitions a task itself. Callers
  * pass the approval id to a transition and the workflow guard reads it back from the database.
  */
+export type ApprovalSubject =
+  | { type: 'project_plan'; plan: Record<string, unknown>; status: string }
+  | { type: 'memory_document'; kind: string; title: string; status: string; bodyMd: string }
+  | null;
+
 @Injectable()
 export class ApprovalsService {
   constructor(
@@ -86,6 +91,23 @@ export class ApprovalsService {
     const [row] = await tx.update(approvals).set({ status: 'superseded' }).where(and(eq(approvals.id, id), eq(approvals.status, 'pending'))).returning();
     if (row) await this.audit.append(tx, { actor, action: 'approval.superseded', projectId: row.projectId, subject: { type: 'approval', id }, data: { kind: row.kind, reason } });
     return !!row;
+  }
+
+  /** `GET /approvals/{id}`: the approval and what it decides on — the plan, or the ADR document (IN-43). */
+  async detail(id: string): Promise<ApprovalRow & { subject: ApprovalSubject }> {
+    const approval = await this.get(id);
+    if (approval.subjectType === 'project_plan') {
+      const [plan] = await this.db.select({ plan: projectPlans.plan, status: projectPlans.status }).from(projectPlans).where(eq(projectPlans.id, approval.subjectId));
+      return { ...approval, subject: plan ? { type: 'project_plan', plan: plan.plan as Record<string, unknown>, status: plan.status } : null };
+    }
+    if (approval.subjectType === 'memory_document') {
+      const [doc] = await this.db
+        .select({ kind: memoryDocuments.kind, title: memoryDocuments.title, status: memoryDocuments.status, bodyMd: memoryDocuments.bodyMd })
+        .from(memoryDocuments)
+        .where(eq(memoryDocuments.id, approval.subjectId));
+      return { ...approval, subject: doc ? { type: 'memory_document', ...doc } : null };
+    }
+    return { ...approval, subject: null };
   }
 
   async get(id: string): Promise<ApprovalRow> {

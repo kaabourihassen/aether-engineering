@@ -9,6 +9,8 @@ import { problems } from '../common/problem.js';
 import { DB, type Db } from '../database/database.module.js';
 import { workerHeartbeats } from '../database/schema.js';
 import { AGENT_RUNS_QUEUE } from '../queue/queue.module.js';
+import { ApiContract } from '../openapi/api-contract.decorator.js';
+import * as R from '../openapi/responses.js';
 
 const WORKER_STALE_MS = 60_000;
 
@@ -45,6 +47,7 @@ export class HealthController {
   /** Aggregate health. Unauthenticated (used by Compose healthchecks); reveals only up/down status. */
   @Get('api/v1/health')
   @Auth('public')
+  @ApiContract({ summary: 'Health', response: R.HealthResponse })
   async health(@Res({ passthrough: true }) res: Response) {
     const check = async (fn: () => Promise<unknown>) => {
       try {

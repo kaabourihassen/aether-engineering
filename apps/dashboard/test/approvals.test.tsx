@@ -1,0 +1,139 @@
+import { screen, within } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import type { ApprovalDetail } from '../src/api/types';
+import { axeViolations } from './axe';
+import { A1, adrApproval, approval, planApproval, project } from './fixtures';
+import { ME, problem, url } from './handlers';
+import { renderApp } from './render';
+import { server } from './server';
+
+/** Serves one approval; `decide` answers approve/reject and records each request body. */
+function serve(detail: () => ApprovalDetail, decide: (kind: 'approve' | 'reject', body: Record<string, unknown>) => Response | Promise<Response>) {
+  const bodies: { kind: string; body: Record<string, unknown> }[] = [];
+  server.use(
+    http.get(url('/api/v1/projects'), () => HttpResponse.json({ items: [project()] })),
+    http.get(url(`/api/v1/approvals/${A1}`), () => HttpResponse.json(detail())),
+    ...(['approve', 'reject'] as const).map((kind) =>
+      http.post(url(`/api/v1/approvals/${A1}/${kind}`), async ({ request }) => {
+        const text = await request.text();
+        const body = (text ? JSON.parse(text) : {}) as Record<string, unknown>;
+        bodies.push({ kind, body });
+        return decide(kind, body);
+      }),
+    ),
+  );
+  return bodies;
+}
+
+describe('approval centre (Task 7)', () => {
+  it('lists pending approvals with project and kind', async () => {
+    server.use(
+      http.get(url('/api/v1/projects'), () => HttpResponse.json({ items: [project()] })),
+      http.get(url('/api/v1/approvals'), () => HttpResponse.json({ items: [approval(), approval({ id: '00000000-0000-4000-8000-0000000000d2', kind: 'architecture', summary: 'ADR: Use Postgres' })] })),
+    );
+    renderApp('/approvals');
+    const table = await screen.findByRole('table', { name: 'Approvals' });
+    expect(await within(table).findByRole('link', { name: 'ADR: Use Postgres' })).toHaveAttribute('href', '/approvals/00000000-0000-4000-8000-0000000000d2');
+    expect(table).toHaveTextContent('Plan');
+    expect(table).toHaveTextContent('ADR');
+    expect(table).toHaveTextContent('SHOP');
+    expect(screen.getByRole('link', { name: /Approvals 2/ })).toBeInTheDocument(); // the nav's pending count
+  });
+
+  it('reviews a plan and approves it once', async () => {
+    let current = planApproval();
+    const bodies = serve(() => current, () => {
+      current = { ...current, status: 'approved' };
+      return HttpResponse.json(approval({ status: 'approved' }));
+    });
+    const { router, user } = renderApp(`/approvals/${A1}`);
+    expect(await screen.findByText('Manage products')).toBeInTheDocument();
+    expect(within(screen.getByRole('table', { name: 'Traceability' })).getByText('REQ-1')).toBeInTheDocument();
+    expect(screen.getByText('Which email provider should send the confirmations?')).toBeInTheDocument();
+    await user.dblClick(screen.getByRole('button', { name: 'Approve' }));
+    await screen.findByRole('table', { name: 'Approvals' });
+    expect(bodies).toEqual([{ kind: 'approve', body: {} }]);
+    expect(router.state.location.pathname).toBe('/approvals');
+  });
+
+  it('requires a note to reject', async () => {
+    const bodies = serve(() => planApproval(), () => HttpResponse.json(approval({ status: 'rejected' })));
+    const { user } = renderApp(`/approvals/${A1}`);
+    await user.click(await screen.findByRole('button', { name: 'Reject' }));
+    expect(await screen.findByText(/write a note/i)).toBeInTheDocument();
+    expect(bodies).toEqual([]);
+    await user.type(screen.getByLabelText(/Note/), 'Split S4 into two stories');
+    await user.click(screen.getByRole('button', { name: 'Reject' }));
+    await screen.findByRole('table', { name: 'Approvals' });
+    expect(bodies).toEqual([{ kind: 'reject', body: { note: 'Split S4 into two stories' } }]);
+  });
+
+  it('shows the current state when the approval was already decided', async () => {
+    let current = planApproval();
+    serve(() => current, () => {
+      current = { ...current, status: 'superseded' };
+      return problem(409, 'INVALID_TRANSITION', 'Conflict', 'Approval is already superseded');
+    });
+    const { user } = renderApp(`/approvals/${A1}`);
+    await user.click(await screen.findByRole('button', { name: 'Approve' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Approval is already superseded');
+    expect(await screen.findByText('Superseded')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+  });
+
+  it('asks for a TOTP code on MFA_REQUIRED and retries with it', async () => {
+    const bodies = serve(() => planApproval({ kind: 'merge' }), (_k, body) =>
+      body.totpCode ? HttpResponse.json(approval({ status: 'approved' })) : problem(401, 'MFA_REQUIRED', 'TOTP required', 'TOTP code required for this decision'),
+    );
+    const { user } = renderApp(`/approvals/${A1}`);
+    await user.click(await screen.findByRole('button', { name: 'Approve' }));
+    await user.type(await screen.findByLabelText('Authenticator code'), '123456');
+    await user.click(screen.getByRole('button', { name: 'Approve' }));
+    await screen.findByRole('table', { name: 'Approvals' });
+    expect(bodies.map((b) => b.body)).toEqual([{}, { totpCode: '123456' }]);
+  });
+
+  it('shows the reason when the user may not decide', async () => {
+    serve(() => planApproval(), () => problem(403, 'FORBIDDEN', 'Forbidden', 'Only the owner may decide approvals'));
+    const { router, user } = renderApp(`/approvals/${A1}`);
+    await user.click(await screen.findByRole('button', { name: 'Approve' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Only the owner may decide approvals');
+    expect(router.state.location.pathname).toBe(`/approvals/${A1}`);
+  });
+
+  it('recovers when another tab logged in again (stale CSRF token): refreshes the token and retries once', async () => {
+    const tokens: (string | null)[] = [];
+    let meCalls = 0;
+    server.use(
+      // The page loads with token 1; by the time the PO decides, another tab's login has rotated it to token 2.
+      http.get(url('/api/v1/auth/me'), () => HttpResponse.json({ ...ME, csrfToken: meCalls++ === 0 ? 'csrf-token-1' : 'csrf-token-2' })),
+    );
+    serve(() => planApproval(), () => HttpResponse.json(approval({ status: 'approved' })));
+    server.use(
+      http.post(url(`/api/v1/approvals/${A1}/approve`), ({ request }) => {
+        const token = request.headers.get('x-csrf-token');
+        tokens.push(token);
+        return token === 'csrf-token-2' ? HttpResponse.json(approval({ status: 'approved' })) : problem(403, 'FORBIDDEN', 'Forbidden', 'Missing or invalid CSRF token');
+      }),
+    );
+    const { router, user } = renderApp(`/approvals/${A1}`);
+    await user.click(await screen.findByRole('button', { name: 'Approve' }));
+    await screen.findByRole('table', { name: 'Approvals' });
+    expect(tokens).toEqual(['csrf-token-1', 'csrf-token-2']);
+    expect(router.state.location.pathname).toBe('/approvals');
+  });
+
+  it('renders an ADR inert', async () => {
+    serve(() => adrApproval('# ADR: Use Postgres\n\n<script>alert(1)</script>\n\n## Decision\n\nPostgres.'), () => HttpResponse.json(approval()));
+    const { container } = renderApp(`/approvals/${A1}`);
+    expect(await screen.findByRole('heading', { name: 'Decision' })).toBeInTheDocument();
+    expect(container.querySelector('script')).toBeNull();
+  });
+
+  it('has no axe violations on the approval page', async () => {
+    serve(() => planApproval(), () => HttpResponse.json(approval()));
+    const { container } = renderApp(`/approvals/${A1}`);
+    await screen.findByText('Manage products');
+    expect(await axeViolations(container)).toEqual([]);
+  });
+});

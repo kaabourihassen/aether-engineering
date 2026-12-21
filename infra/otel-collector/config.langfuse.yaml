@@ -1,0 +1,57 @@
+# OpenTelemetry Collector with Langfuse (IN-41, U-04): loaded only by infra/compose/docker-compose.observability.yml.
+# The Jaeger pipeline is unchanged; a second pipeline sends the agent runtime's spans (agent_run, llm.generation:
+# usage metadata only, never prompt or completion text) to the self-hosted Langfuse.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  batch: {}
+  # Defence in depth: drop attributes that could carry credentials even if a service mis-instruments.
+  attributes/redact:
+    actions:
+      - key: http.request.header.authorization
+        action: delete
+      - key: http.request.header.cookie
+        action: delete
+      - key: db.statement
+        action: delete
+  # Langfuse gets the runtime's run and generation spans only: the control plane's spans and the runtime's own
+  # HTTP polling stay in Jaeger. A span matching any condition is dropped.
+  filter/llm-only:
+    error_mode: ignore
+    traces:
+      span:
+        - resource.attributes["service.name"] != "aether-agent-runtime"
+        - name != "agent_run" and name != "llm.generation"
+
+exporters:
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+  # Langfuse accepts OTLP over HTTP only. LANGFUSE_OTLP_AUTH = base64("<public key>:<secret key>"), written by
+  # scripts/init-secrets.mjs into secrets/langfuse-collector.env.
+  otlp_http/langfuse:
+    endpoint: http://langfuse-web:3000/api/public/otel
+    headers:
+      Authorization: Basic ${env:LANGFUSE_OTLP_AUTH}
+      x-langfuse-ingestion-version: "4"
+
+service:
+  telemetry:
+    logs:
+      level: warn
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [attributes/redact, batch]
+      exporters: [otlp/jaeger]
+    traces/langfuse:
+      receivers: [otlp]
+      processors: [filter/llm-only, attributes/redact, batch]
+      exporters: [otlp_http/langfuse]

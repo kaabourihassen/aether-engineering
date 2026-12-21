@@ -53,6 +53,29 @@ const PARENT_KIND: Record<TaskKind, TaskKind | null> = { epic: null, story: 'epi
 const FINISHED: readonly TaskStatus[] = ['DONE', 'CANCELLED', 'REJECTED'];
 const NOT_STARTED: readonly TaskStatus[] = ['CREATED', 'PLANNING', 'READY'];
 
+export type DerivedStatus = 'PLANNED' | 'IN_PROGRESS' | 'DONE';
+
+/**
+ * Doc 12: an epic or story is DONE when every child is finished (and it has one), IN_PROGRESS once any child has
+ * started, PLANNED otherwise. A task child counts by its status; a story child of an epic by its own derived status.
+ */
+export function deriveStatuses(nodes: Array<{ id: string; parentId: string | null; kind: TaskKind; status: TaskStatus }>): Map<string, DerivedStatus> {
+  const children = new Map<string, typeof nodes>();
+  for (const n of nodes) if (n.parentId) children.set(n.parentId, [...(children.get(n.parentId) ?? []), n]);
+  const out = new Map<string, DerivedStatus>();
+  const progress = (n: (typeof nodes)[number]): DerivedStatus => {
+    if (n.kind === 'task') return FINISHED.includes(n.status) ? 'DONE' : NOT_STARTED.includes(n.status) ? 'PLANNED' : 'IN_PROGRESS';
+    const cached = out.get(n.id);
+    if (cached) return cached;
+    const kids = (children.get(n.id) ?? []).map(progress);
+    const status: DerivedStatus = kids.length > 0 && kids.every((k) => k === 'DONE') ? 'DONE' : kids.some((k) => k !== 'PLANNED') ? 'IN_PROGRESS' : 'PLANNED';
+    out.set(n.id, status);
+    return status;
+  };
+  for (const n of nodes) if (n.kind !== 'task') progress(n);
+  return out;
+}
+
 @Injectable()
 export class TasksService {
   constructor(
@@ -169,13 +192,22 @@ export class TasksService {
   }
 
   /** Epics and stories have no state machine: their status is derived from their children (doc 12). */
-  async derivedStatus(id: string): Promise<'PLANNED' | 'IN_PROGRESS' | 'DONE'> {
+  async derivedStatus(id: string): Promise<DerivedStatus> {
     const parent = await this.load(this.db, id);
     if (parent.kind === 'task') throw problems.validation([{ path: 'id', message: 'only epics and stories have a derived status' }]);
-    const children = await this.db.select({ status: tasks.status }).from(tasks).where(eq(tasks.parentId, id));
-    if (children.length > 0 && children.every((c) => FINISHED.includes(c.status))) return 'DONE';
-    if (children.some((c) => !NOT_STARTED.includes(c.status))) return 'IN_PROGRESS';
-    return 'PLANNED';
+    return (await this.derivedStatuses(parent.projectId)).get(id)!;
+  }
+
+  /** The board (IN-43): every listed epic and story carries its derived status, computed in one query. */
+  async board(projectId: string, filter: TaskFilter): Promise<Array<TaskRow & { derivedStatus: DerivedStatus | null }>> {
+    const rows = await this.list(projectId, filter);
+    const derived = rows.some((r) => r.kind !== 'task') ? await this.derivedStatuses(projectId) : new Map<string, DerivedStatus>();
+    return rows.map((r) => ({ ...r, derivedStatus: r.kind === 'task' ? null : (derived.get(r.id) ?? 'PLANNED') }));
+  }
+
+  private async derivedStatuses(projectId: string): Promise<Map<string, DerivedStatus>> {
+    const nodes = await this.db.select({ id: tasks.id, parentId: tasks.parentId, kind: tasks.kind, status: tasks.status }).from(tasks).where(eq(tasks.projectId, projectId));
+    return deriveStatuses(nodes);
   }
 
   private async related(ids: SQL): Promise<TaskRow[]> {

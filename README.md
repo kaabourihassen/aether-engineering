@@ -28,9 +28,14 @@ AETHER_OWNER_EMAIL=... AETHER_OWNER_PASSWORD=... make smoke   # M1 acceptance ch
 ```
 
 - API: http://127.0.0.1:3000/api/v1/health (change the port with `AETHER_HTTP_PORT` in `infra/compose/.env`; see `.env.example`)
+- Dashboard: http://127.0.0.1:8080 (change the port with `AETHER_DASHBOARD_PORT`)
 - Traces (Jaeger): http://127.0.0.1:16686
 
-Both are bound to localhost only.
+All are bound to localhost only.
+
+### Dashboard
+
+`make up` also builds and starts the dashboard (nginx serving the React app, with `/api` proxied to the control plane). Open http://127.0.0.1:8080 and sign in as the owner created with `make owner`. It covers projects, requirements, plans (with resume), the task board, the approval centre (plans and ADRs), and each run's live view with its model, prompt version, tokens, cost estimate and duration. `AETHER_OWNER_EMAIL=... AETHER_OWNER_PASSWORD=... make smoke-ui` runs the browser smoke test (Playwright; run `pnpm --filter @aether/dashboard exec playwright install chromium` once). For LLM traces in Langfuse, see the overlay below; it adds about 2 GB of RAM.
 
 ### LLM agents (API key)
 
@@ -51,6 +56,19 @@ Project memory is searched with local embeddings: the `embeddings` service runs 
 - **Changing the model:** set `EMBEDDING_MODEL` in `infra/compose/.env` (one variable for the control plane and the runtime). Chunks of the old model are ignored, and every document is re-indexed with the new model at the next control-plane boot.
 
 Organization memory is seeded from `agents/policies/*.md` at boot. Without `EMBEDDINGS_URL` (for example a runtime started outside compose), memory is not indexed and a run that searches memory fails as `MEMORY_UNAVAILABLE` (and is retried). Organization memory follows `agents/policies/`: deleting a file there archives its document at the next boot. At every boot, active documents not indexed with the configured model are queued again, so changing `EMBEDDING_MODEL` re-indexes memory by itself. `EMBEDDINGS_URL=... uv run pytest services/agent-runtime/tests/test_tei_live.py` checks a live server. Without it the test is skipped.
+
+### LLM traces (Langfuse, optional)
+
+Each model call is also a Langfuse *generation*: model, prompt version (agent version and prompt SHA-256), tokens, cost estimate and latency. Only usage metadata is exported, never prompt or completion text. Langfuse v4 is self-hosted in an optional overlay with its own Postgres, ClickHouse, Redis and MinIO:
+
+```sh
+node scripts/init-secrets.mjs   # also writes the Langfuse keys and env files
+docker compose -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.observability.yml up -d --wait
+```
+
+- UI: http://127.0.0.1:3001. Sign in as `admin@aether.local` with the password in `infra/compose/secrets/langfuse_admin_password`. The project is `Aether`.
+- With the overlay, the collector loads `infra/otel-collector/config.langfuse.yaml`. Jaeger still gets every span; Langfuse gets the runtime's `agent_run` and `llm.generation` spans only.
+- The stack adds about 2 GB of RAM (1.8 GB measured at idle). Without the overlay nothing changes.
 
 ### From requirements to tasks
 

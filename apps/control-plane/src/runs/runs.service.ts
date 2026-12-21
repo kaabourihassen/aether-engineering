@@ -164,13 +164,30 @@ export class RunsService {
     return run;
   }
 
-  list(opts: { limit: number; rootRunId?: string; agentKey?: string }): Promise<AgentRunRow[]> {
+  list(opts: { limit: number; rootRunId?: string; agentKey?: string; projectId?: string; taskId?: string; status?: RunStatus }): Promise<AgentRunRow[]> {
     return this.db
       .select()
       .from(agentRuns)
-      .where(and(opts.rootRunId ? eq(agentRuns.rootRunId, opts.rootRunId) : undefined, opts.agentKey ? eq(agentRuns.agentKey, opts.agentKey) : undefined))
+      .where(
+        and(
+          opts.rootRunId ? eq(agentRuns.rootRunId, opts.rootRunId) : undefined,
+          opts.agentKey ? eq(agentRuns.agentKey, opts.agentKey) : undefined,
+          opts.projectId ? eq(agentRuns.projectId, opts.projectId) : undefined,
+          opts.taskId ? eq(agentRuns.taskId, opts.taskId) : undefined,
+          opts.status ? eq(agentRuns.status, opts.status) : undefined,
+        ),
+      )
       .orderBy(opts.rootRunId ? asc(agentRuns.attempt) : desc(agentRuns.queuedAt))
       .limit(opts.limit);
+  }
+
+  /** The LLM calls of a run, oldest first, with their metered cost (IN-19) — the run view's accounting (M2 AC 7). */
+  async llmCallsOf(runId: string) {
+    const rows = await this.db.select().from(llmCalls).where(eq(llmCalls.runId, runId)).orderBy(asc(llmCalls.occurredAt), asc(llmCalls.id));
+    return rows.map((c) => ({
+      model: c.model, inputTokens: c.inputTokens, outputTokens: c.outputTokens, cachedTokens: c.cachedTokens, costUsd: Number(c.costUsd),
+      latencyMs: c.latencyMs, stopReason: c.stopReason, occurredAt: c.occurredAt,
+    }));
   }
 
   async listEvents(runId: string, limit: number) {

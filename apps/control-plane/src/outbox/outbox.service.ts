@@ -33,7 +33,9 @@ export class OutboxService {
       type: msg.type,
       destination: msg.destination,
       payload: traceparent ? { ...msg.payload, traceparent } : msg.payload,
-      availableAt: msg.availableAt ?? new Date(),
+      // Due now = the database's now(), the clock the relay compares with: an app clock running ahead of the
+      // database's would otherwise hold an immediate effect back until the clocks meet.
+      ...(msg.availableAt ? { availableAt: msg.availableAt } : {}),
     });
     return id;
   }

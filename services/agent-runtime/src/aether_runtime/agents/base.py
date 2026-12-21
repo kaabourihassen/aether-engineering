@@ -151,9 +151,22 @@ class RunContext:
     async def record_llm_call(self, resp: ModelResponse) -> None:
         """Meter one model call, emit its llm_call event, then enforce the cost and output-token limits."""
         from aether_runtime.llm.pricing import estimate_cost
+        from aether_runtime.telemetry import record_generation
 
         price = self._price(resp.model)
         cost = estimate_cost(resp, price) if price else 0.0
+        agent = self.spec.agent
+        models = agent.model_policy.models
+        record_generation(
+            run_id=str(self.spec.run_id),
+            agent_key=agent.key,
+            agent_version=agent.version,
+            prompt_sha256=agent.prompt_sha256,
+            purpose=self.spec.purpose,
+            requested_model=models.primary if models else None,
+            resp=resp,
+            cost_usd=cost,
+        )
         u = self.usage
         u.input_tokens += resp.input_tokens
         u.output_tokens += resp.output_tokens
