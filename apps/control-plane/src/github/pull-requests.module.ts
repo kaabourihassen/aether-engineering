@@ -5,6 +5,7 @@ import { GithubModule } from './github.module.js';
 import { PullRequestsController } from './pull-requests.controller.js';
 import { GithubSyncQueue } from './github-sync.queue.js';
 import { GithubSyncWorker } from './github-sync.worker.js';
+import { PrPoller } from './pr-poller.js';
 import { PullRequestSyncService } from './pull-request-sync.service.js';
 import { PullRequestsService } from './pull-requests.service.js';
 
@@ -12,7 +13,7 @@ import { PullRequestsService } from './pull-requests.service.js';
 @Module({
   imports: [GithubModule, WorkspacesModule, WorkflowModule],
   controllers: [PullRequestsController],
-  providers: [PullRequestsService, PullRequestSyncService, GithubSyncQueue, GithubSyncWorker],
+  providers: [PullRequestsService, PullRequestSyncService, GithubSyncQueue, GithubSyncWorker, PrPoller],
   exports: [PullRequestsService, PullRequestSyncService, GithubSyncQueue],
 })
 export class PullRequestsModule {}

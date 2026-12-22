@@ -1,13 +1,37 @@
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
-import { and, desc, eq, inArray, ne, notInArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service.js';
 import { ProblemException, problems } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
-import { approvals, prCommits, pullRequests, type PullRequestRow, type PullRequestState, type TaskRow, type TaskStatus, tasks } from '../database/schema.js';
+import { approvals, githubInstallations, prCheckSuites, prCommits, pullRequests, repositories, type PullRequestRow, type PullRequestState, type TaskRow, type TaskStatus, tasks } from '../database/schema.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { REVIEWED, TERMINAL } from '../workflow/task-state-machine.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
+import { newId } from '../common/ids.js';
+import { GithubApp } from './github-app.js';
+import { GithubError } from './github.client.js';
 import { GITHUB_SYNC } from './pull-requests.service.js';
+
+/** The fields of GitHub's pull request object the sync reads. */
+interface GithubPull {
+  state: 'open' | 'closed';
+  merged: boolean;
+  merge_commit_sha: string | null;
+  merged_by?: { login: string } | null;
+  head: { sha: string };
+  draft?: boolean;
+  updated_at?: string;
+}
+interface GithubCheckSuites {
+  check_suites: { id: number; head_sha: string; status: string; conclusion: string | null; app?: { slug?: string } | null }[];
+}
+
+export function snapshotOf(p: GithubPull, closedBy: string | null = null): PrSnapshot {
+  return {
+    state: p.state, merged: p.merged, mergedSha: p.merged ? p.merge_commit_sha : null, mergedBy: p.merged_by?.login ?? null,
+    headSha: p.head.sha, draft: p.draft ?? false, closedBy: closedBy ?? p.merged_by?.login ?? null, githubUpdatedAt: p.updated_at ?? null,
+  };
+}
 
 /** IN-83: what GitHub says about a pull request, from a poll or a webhook payload. */
 export interface PrSnapshot {
@@ -40,6 +64,7 @@ export class PullRequestSyncService implements OnModuleInit {
     private readonly workflow: WorkflowService,
     private readonly audit: AuditService,
     private readonly hooks: WorkflowHooks,
+    private readonly github: GithubApp,
   ) {}
 
   onModuleInit(): void {
@@ -79,6 +104,77 @@ export class PullRequestSyncService implements OnModuleInit {
       else if (state === 'closed' && stateChanged) await this.block(tx, task, `PR_CLOSED: closed on GitHub by ${s.closedBy ?? 'someone'}`);
       else if (headChanged && REVIEWED.includes(task.status)) await this.stale(tx, task);
       return 'updated';
+    });
+  }
+
+  /** Open pull requests on enabled repositories of live installations: what the poller syncs (IN-84). */
+  async pollable(): Promise<string[]> {
+    const rows = await this.db
+      .select({ id: pullRequests.id })
+      .from(pullRequests)
+      .innerJoin(repositories, eq(repositories.id, pullRequests.repositoryId))
+      .innerJoin(githubInstallations, eq(githubInstallations.id, repositories.installationId))
+      .where(and(eq(pullRequests.state, 'open'), eq(repositories.enabled, true), isNull(githubInstallations.suspendedAt), isNull(githubInstallations.deletedAt)));
+    return rows.map((r) => r.id);
+  }
+
+  /**
+   * IN-84: one conditional GET of the pull request (its ETag; a 304 only stamps `last_synced_at`), then of its head's
+   * check suites. A 404 (the PR or the repository is gone for the App) closes the row and blocks the task.
+   */
+  async poll(pullRequestId: string): Promise<void> {
+    const [row] = await this.db
+      .select({ pr: pullRequests, full: repositories.fullName, repoId: repositories.githubRepoId, installationId: githubInstallations.installationId })
+      .from(pullRequests)
+      .innerJoin(repositories, eq(repositories.id, pullRequests.repositoryId))
+      .innerJoin(githubInstallations, eq(githubInstallations.id, repositories.installationId))
+      .where(eq(pullRequests.id, pullRequestId));
+    if (!row || row.pr.state !== 'open' || row.repoId === null) return;
+    const { client, broker } = this.github.require();
+    const token = await broker.token({ installationId: row.installationId, repositoryIds: [row.repoId], permissions: { pull_requests: 'read', checks: 'read' } });
+    const auth = { auth: { token }, installationId: row.installationId };
+    let res;
+    try {
+      res = await client.request<GithubPull>('GET', `/repos/${row.full}/pulls/${row.pr.number}`, { ...auth, ...(row.pr.etag ? { etag: row.pr.etag } : {}) });
+    } catch (err) {
+      if (err instanceof GithubError && err.status === 404) return this.gone(row.pr, `${row.full}#${row.pr.number}`);
+      throw err;
+    }
+    let head = row.pr.headSha;
+    if (res.status === 304) {
+      await this.db.update(pullRequests).set({ lastSyncedAt: new Date() }).where(eq(pullRequests.id, row.pr.id));
+    } else {
+      await this.apply(row.pr.id, snapshotOf(res.data));
+      await this.db.update(pullRequests).set({ etag: res.etag ?? null }).where(eq(pullRequests.id, row.pr.id));
+      head = res.data.head.sha;
+    }
+    const sameHead = head === row.pr.headSha;
+    const checks = await client.request<GithubCheckSuites>('GET', `/repos/${row.full}/commits/${head}/check-suites`, {
+      ...auth, ...(sameHead && row.pr.checksEtag ? { etag: row.pr.checksEtag } : {}),
+    });
+    if (checks.status === 304) return;
+    await this.recordChecks(row.pr.id, checks.data.check_suites);
+    await this.db.update(pullRequests).set({ checksEtag: checks.etag ?? null }).where(eq(pullRequests.id, row.pr.id));
+  }
+
+  /** IN-85: upserts GitHub check suites seen on a pull request's head. */
+  async recordChecks(pullRequestId: string, suites: GithubCheckSuites['check_suites']): Promise<void> {
+    for (const s of suites) {
+      await this.db
+        .insert(prCheckSuites)
+        .values({ id: newId(), pullRequestId, headSha: s.head_sha, githubSuiteId: s.id, appSlug: s.app?.slug ?? 'unknown', status: s.status, conclusion: s.conclusion })
+        .onConflictDoUpdate({
+          target: [prCheckSuites.pullRequestId, prCheckSuites.githubSuiteId],
+          set: { headSha: s.head_sha, status: s.status, conclusion: s.conclusion, updatedAt: sql`now()` },
+        });
+    }
+  }
+
+  private async gone(pr: PullRequestRow, name: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.update(pullRequests).set({ state: 'closed', lastSyncedAt: new Date(), updatedAt: new Date() }).where(eq(pullRequests.id, pr.id));
+      const [task] = await tx.select().from(tasks).where(eq(tasks.id, pr.taskId)).for('update');
+      if (task && !SETTLED.includes(task.status)) await this.block(tx, task, `PR_GONE: ${name} is no longer visible to the App`);
     });
   }
 

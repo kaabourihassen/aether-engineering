@@ -4,6 +4,7 @@ import { scrub } from '../common/redaction.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { createRedis, QUEUES } from '../queue/queue.module.js';
 import type { GithubSyncJob } from './github-sync.queue.js';
+import { PullRequestSyncService } from './pull-request-sync.service.js';
 import { PullRequestsService } from './pull-requests.service.js';
 
 export type { GithubSyncJob } from './github-sync.queue.js';
@@ -20,6 +21,7 @@ export class GithubSyncWorker implements OnModuleInit, OnApplicationShutdown {
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly prs: PullRequestsService,
+    private readonly sync: PullRequestSyncService,
   ) {}
 
   onModuleInit(): void {
@@ -37,7 +39,7 @@ export class GithubSyncWorker implements OnModuleInit, OnApplicationShutdown {
       case 'ensure':
         return this.prs.ensure(job.taskId);
       case 'sync':
-        return; // M4c Task 3
+        return this.sync.poll(job.pullRequestId);
     }
   }
 }

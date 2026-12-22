@@ -73,6 +73,7 @@ const EnvSchema = z.object({
   GITHUB_APP_SLUG: z.preprocess(emptyAsUnset, z.string().min(1).optional()),
   GITHUB_API_URL: z.string().url().default('https://api.github.com'),
   GITHUB_VERIFY_INTERVAL_MS: z.coerce.number().int().min(1000).default(86_400_000), // IN-75: daily re-verify
+  GITHUB_SYNC_INTERVAL_MS: z.coerce.number().int().min(1000).default(60_000), // IN-84: open pull request poll
   /** Agent definitions + prompts (IN-18). Default: the repository's agents/ (src/config → repo root). */
   AGENTS_DIR: z.string().default(resolve(import.meta.dirname, '..', '..', '..', '..', 'agents')),
   /** IN-24 (U-02): the embedding model of this deployment. Chunks and queries of any other model are never compared. */
