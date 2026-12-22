@@ -250,7 +250,7 @@ describe('developer runs (IN-64)', () => {
     gitState[workspaceId] = 'down';
     const refused = await finish(run!.id, token, 'succeeded', report(task.id, H));
     expect(refused.status).toBe(503);
-    expect(refused.body).toMatchObject({ code: 'UPSTREAM_UNAVAILABLE' });
+    expect(refused.body).toMatchObject({ code: 'UPSTREAM_EXECUTOR' });
     expect((await implementationRuns(task.id))[0]!.status).toBe('CLAIMED'); // unchanged: still active
     expect((await taskRow(task.id)).status).toBe('IN_PROGRESS');
     gitState[workspaceId] = { headSha: H, ahead: 1, dirty: false };

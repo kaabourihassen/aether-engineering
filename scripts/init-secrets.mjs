@@ -25,6 +25,8 @@ const generators = {
   // M3c (doc 07 §6): the executor signs test-run evidence with it; the control plane verifies.
   evidence_signing_key: () => randomBytes(32).toString('base64url'),
   egress_admin_token: () => randomBytes(32).toString('base64url'),
+  // M4a (IN-72): GitHub signs webhook deliveries with it; copy it into the GitHub App's webhook settings.
+  github_webhook_secret: () => randomBytes(32).toString('hex'),
   // Optional Langfuse overlay (IN-41): infra/compose/docker-compose.observability.yml.
   langfuse_public_key: () => `pk-lf-${randomBytes(16).toString('hex')}`,
   langfuse_secret_key: () => `sk-lf-${randomBytes(24).toString('hex')}`,
@@ -42,6 +44,7 @@ const generators = {
 const placeholders = {
   anthropic_api_key: 'paste your Anthropic API key into it to enable LLM agents',
   claude_code_oauth_token: 'paste the token from `claude setup-token` into it and set LLM_PROVIDER=claude-code',
+  github_app_private_key: 'save your GitHub App private key (.pem) as this file and set GITHUB_APP_ID (docs/github-app.md)',
 };
 
 mkdirSync(dir, { recursive: true });

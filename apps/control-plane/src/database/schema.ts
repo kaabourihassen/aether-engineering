@@ -271,6 +271,10 @@ export const repositories = pgTable('repositories', {
   executionProfile: jsonb('execution_profile').$type<Record<string, unknown>>().notNull().default({}),
   sensitivePaths: text('sensitive_paths').array().notNull().default([]),
   cloneUrl: text('clone_url'),
+  // M4a (IN-74, IN-75): where the repository comes from, the last protection check, an approved override.
+  source: text('source').$type<'local' | 'github'>().notNull().default('local'),
+  protection: jsonb('protection').$type<{ protected: boolean; findings: string[]; checkedAt: string } | null>(),
+  protectionOverrideApprovalId: uuid('protection_override_approval_id'),
   createdAt: tz('created_at').notNull().defaultNow(),
   updatedAt: tz('updated_at').notNull().defaultNow(),
   version: integer('version').notNull().default(0),
@@ -533,9 +537,40 @@ export const testRuns = pgTable('test_runs', {
 });
 export type TestRunRow = typeof testRuns.$inferSelect;
 
+// ───────────── M4a: GitHub App (IN-74, IN-76) ─────────────
+export const githubInstallations = pgTable('github_installations', {
+  id: uuid('id').primaryKey(),
+  installationId: bigint('installation_id', { mode: 'number' }).notNull(),
+  accountLogin: text('account_login').notNull(),
+  accountType: text('account_type').notNull(),
+  permissions: jsonb('permissions').$type<Record<string, string>>().notNull().default({}),
+  events: text('events').array().notNull().default([]),
+  repositorySelection: text('repository_selection'),
+  suspendedAt: tz('suspended_at'),
+  deletedAt: tz('deleted_at'),
+  createdAt: tz('created_at').notNull().defaultNow(),
+  updatedAt: tz('updated_at').notNull().defaultNow(),
+});
+export type GithubInstallationRow = typeof githubInstallations.$inferSelect;
+
+export type WebhookStatus = 'received' | 'processed' | 'ignored' | 'failed';
+export const webhookDeliveries = pgTable('webhook_deliveries', {
+  deliveryId: text('delivery_id').primaryKey(),
+  event: text('event').notNull(),
+  action: text('action'),
+  installationId: bigint('installation_id', { mode: 'number' }),
+  payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
+  signatureValid: boolean('signature_valid').notNull(),
+  status: text('status').$type<WebhookStatus>().notNull(),
+  receivedAt: tz('received_at').notNull().defaultNow(),
+  processedAt: tz('processed_at'),
+  error: text('error'),
+});
+export type WebhookDeliveryRow = typeof webhookDeliveries.$inferSelect;
+
 export const schema = {
   users, userSessions, agentRuns, runEvents, outboxEvents, deadLetters, workerHeartbeats, auditEvents,
   projects, approvals, requirementDocuments, repositories, tasks, acceptanceCriteria, taskDependencies, taskTransitions,
   agents, promptVersions, agentVersions, assignments, llmCalls, modelPrices, memoryDocuments, memoryChunks, workspaces,
-  artifacts, testRuns,
+  artifacts, testRuns, githubInstallations, webhookDeliveries,
 };
