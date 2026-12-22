@@ -643,6 +643,37 @@ export const reviewFindings = pgTable('review_findings', {
 });
 export type ReviewFindingRow = typeof reviewFindings.$inferSelect;
 
+// ───────────── M5b: QA (IN-94) ─────────────
+export const qaReports = pgTable('qa_reports', {
+  id: uuid('id').primaryKey(),
+  taskId: uuid('task_id').notNull(),
+  pullRequestId: uuid('pull_request_id').notNull(),
+  runId: uuid('run_id').notNull(),
+  headSha: text('head_sha').notNull(),
+  verdict: text('verdict').$type<'PASSED' | 'FAILED'>().notNull(),
+  report: jsonb('report').$type<Record<string, unknown>>().notNull(),
+  allCriteriaVerified: boolean('all_criteria_verified').notNull(),
+  stale: boolean('stale').notNull().default(false),
+  createdAt: tz('created_at').notNull().defaultNow(),
+});
+export type QaReportRow = typeof qaReports.$inferSelect;
+
+export const bugReports = pgTable('bug_reports', {
+  id: uuid('id').primaryKey(),
+  qaReportId: uuid('qa_report_id').notNull(),
+  taskId: uuid('task_id').notNull(),
+  title: text('title').notNull(),
+  severity: text('severity').notNull(),
+  body: jsonb('body').$type<Record<string, unknown>>().notNull(),
+  testRunId: uuid('test_run_id'),
+  status: text('status').notNull().default('open'),
+  reproductionRunId: uuid('reproduction_run_id'),
+  reproductionTestRunId: uuid('reproduction_test_run_id'),
+  reproduced: boolean('reproduced'),
+  createdAt: tz('created_at').notNull().defaultNow(),
+});
+export type BugReportRow = typeof bugReports.$inferSelect;
+
 /** IN-85: the CI check suites GitHub reports on a pull request's head. */
 export const prCheckSuites = pgTable('pr_check_suites', {
   id: uuid('id').primaryKey(),
@@ -659,5 +690,5 @@ export const schema = {
   users, userSessions, agentRuns, runEvents, outboxEvents, deadLetters, workerHeartbeats, auditEvents,
   projects, approvals, requirementDocuments, repositories, tasks, acceptanceCriteria, taskDependencies, taskTransitions,
   agents, promptVersions, agentVersions, assignments, llmCalls, modelPrices, memoryDocuments, memoryChunks, workspaces,
-  artifacts, testRuns, githubInstallations, webhookDeliveries, pullRequests, prCommits, prCheckSuites, reviews, reviewFindings,
+  artifacts, testRuns, githubInstallations, webhookDeliveries, pullRequests, prCommits, prCheckSuites, reviews, reviewFindings, qaReports, bugReports,
 };

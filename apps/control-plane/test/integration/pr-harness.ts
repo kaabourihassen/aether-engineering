@@ -161,16 +161,17 @@ async function completedTask(opts: { local?: boolean } = {}) {
   return { task, repo, workspace: ws!, runId: run!.id };
 }
 
-async function testRun(workspaceId: string, suite: string, headSha: string) {
+/** A signed test run record on a head; returns its id. `exitCode` other than 0 is a failing run (M5b). */
+async function testRun(workspaceId: string, suite: string, headSha: string, exitCode = 0): Promise<string> {
   const [ws] = await q<{ task_id: string; project_id: string }>('SELECT w.task_id, t.project_id FROM workspaces w JOIN tasks t ON t.id = w.task_id WHERE w.id = $1', [workspaceId]);
   const run = await t.app.get<Db>(DB).transaction((tx) => t.app.get(RunsService).createForWorkflow(tx, {
     agentKey: 'echo', purpose: 'test', input: {}, projectId: ws!.project_id, taskId: ws!.task_id, idempotencyKey: `pr-evidence:${++seq}`,
   }, { type: 'system', component: 'test' }));
-  await q(
+  return q(
     `INSERT INTO test_runs (id, workspace_id, run_id, head_sha, suite, argv, sandbox_image, exit_code, passed, failed, skipped, duration_ms, executor_signature, started_at, timed_out, dirty, scripts_changed, fresh_install, record)
-     VALUES (gen_random_uuid(), $1, $4, $2, $3, ARRAY['npm','test'], 'aether/sandbox-node:0.1.0', 0, 12, 0, 0, 10, 'sig', now(), false, false, false, true, '{}')`,
-    [workspaceId, headSha, suite, run!.id],
-  );
+     VALUES (gen_random_uuid(), $1, $4, $2, $3, ARRAY['npm','test'], 'aether/sandbox-node:0.1.0', $5, 12, $6, 0, 10, 'sig', now(), false, false, false, true, '{}') RETURNING id`,
+    [workspaceId, headSha, suite, run!.id, exitCode, exitCode === 0 ? 0 : 1],
+  ).then((rows) => (rows[0] as { id: string }).id);
 }
 
 
