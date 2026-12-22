@@ -30,6 +30,9 @@ export interface ContractTypes {
   TaskBreakdown: T.TaskBreakdown;
   ImplementationReport: T.ImplementationReport;
   ReviewReport: T.ReviewReport;
+  QAReport: T.QAReport;
+  BugReport: T.BugReport;
+  BugReproductionReport: T.BugReproductionReport;
   Finding: T.Finding;
   MemoryChunksUpsert: T.MemoryChunksUpsert;
   MemoryIndexJob: T.MemoryIndexJob;

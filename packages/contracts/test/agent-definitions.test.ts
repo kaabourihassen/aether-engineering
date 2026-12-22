@@ -31,7 +31,7 @@ const TOOL_CATALOGUE = new Set([
 
 const OUTPUT_TYPES = [
   'ProjectPlan', 'ArchitectureProposal', 'TaskBreakdown', 'ImplementationReport', 'ReviewReport', 'QAReport',
-  'SecurityReport', 'ReleaseReadinessReport', 'EchoOutput',
+  'SecurityReport', 'ReleaseReadinessReport', 'EchoOutput', 'BugReproductionReport',
 ];
 
 interface Def {

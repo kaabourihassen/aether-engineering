@@ -2744,6 +2744,42 @@ export const contractsBundle = {
         }
       }
     },
+    "BugReproductionReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "qaReportId",
+        "results"
+      ],
+      "description": "M5b (IN-97): the scripted re-run of each bug report's failing suite; the platform judges reproduction from the signed test runs",
+      "properties": {
+        "qaReportId": {
+          "type": "string",
+          "description": "UUID"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "bugId",
+              "testRunId"
+            ],
+            "properties": {
+              "bugId": {
+                "type": "string",
+                "description": "UUID"
+              },
+              "testRunId": {
+                "type": "string",
+                "description": "UUID"
+              }
+            }
+          }
+        }
+      }
+    },
     "AgentRunJob": {
       "description": "BullMQ job payload on queue agent-runs. Identifiers only: no prompts, no secrets.",
       "type": "object",

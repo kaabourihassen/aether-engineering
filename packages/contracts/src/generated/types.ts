@@ -2407,6 +2407,28 @@ export interface EchoOutput {
   steps: number;
 }
 /**
+ * M5b (IN-97): the scripted re-run of each bug report's failing suite; the platform judges reproduction from the signed test runs
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "BugReproductionReport".
+ */
+export interface BugReproductionReport {
+  /**
+   * UUID
+   */
+  qaReportId: string;
+  results: {
+    /**
+     * UUID
+     */
+    bugId: string;
+    /**
+     * UUID
+     */
+    testRunId: string;
+  }[];
+}
+/**
  * BullMQ job payload on queue agent-runs. Identifiers only: no prompts, no secrets.
  *
  * This interface was referenced by `AetherContracts`'s JSON-Schema
