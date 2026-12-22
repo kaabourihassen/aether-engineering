@@ -58,6 +58,22 @@ def seed_workspace(client: docker.DockerClient, volume: str, workspace_id: str) 
     )
 
 
+def seed_caches(client: docker.DockerClient, volume: str, project_id: str) -> None:
+    """Test setup only: the per-project cache directories the executor creates before an install."""
+    client.containers.run(
+        IMAGE,
+        [
+            "sh",
+            "-c",
+            f"mkdir -p /d/caches/{project_id}/npm /d/caches/{project_id}/pip /d/caches/{project_id}/uv"
+            " && chown -R 10001:10001 /d/caches",
+        ],
+        user="0",
+        volumes={volume: {"bind": "/d", "mode": "rw"}},
+        remove=True,
+    )
+
+
 def read_volume(client: docker.DockerClient, volume: str, command: str) -> str:
     out = client.containers.run(
         IMAGE, ["sh", "-c", command], user="0", volumes={volume: {"bind": "/d", "mode": "ro"}}, remove=True
@@ -150,3 +166,96 @@ def test_proxy_denies_build_and_system(client: docker.DockerClient) -> None:
         with pytest.raises(APIError) as exc:
             call()
         assert exc.value.status_code == 403
+
+
+# --- M3b primitives: exec streaming, pause, the internal install network ---
+
+
+def long_running(volume: str, wid: str, *, install: bool = False, project: str | None = None) -> dict[str, object]:
+    return build_spec(
+        image_ref=IMAGE,
+        workspace_id=wid,
+        run_id=new_id(),
+        project_id=project or new_id(),
+        profile=ExecutionProfile.model_validate({"sandboxImage": "node", "suites": {}}),
+        data_volume=volume,
+        install=install,
+        command=["sleep", "infinity"],
+    )
+
+
+def drain(stream: Iterator[tuple[bytes | None, bytes | None]]) -> tuple[bytes, bytes]:
+    out, err = b"", b""
+    for o, e in stream:
+        out += o or b""
+        err += e or b""
+    return out, err
+
+
+def test_exec_stream_returns_output_and_exit_code(client: docker.DockerClient, volume: str) -> None:
+    sd = SandboxDocker(client, allowed_images={IMAGE}, data_volume=volume)
+    wid = new_id()
+    seed_workspace(client, volume, wid)
+    cid = sd.create(long_running(volume, wid))
+    try:
+        sd.start(cid)
+        exec_id, stream = sd.exec_stream(
+            cid,
+            ["node", "-e", "process.stdout.write('hi');process.stderr.write('oops');process.exit(3)"],
+            workdir="/workspace",
+        )
+        assert drain(stream) == (b"hi", b"oops")
+        assert sd.exec_exit_code(exec_id) == 3
+        exec_id, stream = sd.exec_stream(cid, ["id", "-u"], workdir="/workspace")
+        assert drain(stream)[0].strip() == b"10001"
+        assert sd.state(cid) == "running"
+    finally:
+        sd.remove(cid)
+    assert sd.state(cid) is None
+
+
+def test_pause_unpause(client: docker.DockerClient, volume: str) -> None:
+    sd = SandboxDocker(client, allowed_images={IMAGE}, data_volume=volume)
+    wid = new_id()
+    seed_workspace(client, volume, wid)
+    cid = sd.create(long_running(volume, wid))
+    try:
+        sd.start(cid)
+        sd.pause(cid)
+        assert sd.state(cid) == "paused"
+        sd.unpause(cid)
+        assert sd.state(cid) == "running"
+        assert [c["Id"] for c in sd.list_managed({"aether.workspace": wid})] == [cid]
+    finally:
+        sd.remove(cid)
+
+
+def test_internal_network_has_no_route(client: docker.DockerClient, volume: str) -> None:
+    from aether_executor.sandbox_spec import build_network_spec
+
+    sd = SandboxDocker(client, allowed_images={IMAGE}, data_volume=volume)
+    wid = new_id()
+    seed_workspace(client, volume, wid)
+    project = new_id()
+    seed_caches(client, volume, project)
+    net = build_network_spec(wid)
+    sd.create_network(net)
+    try:
+        assert sd.network_subnet(net["name"])
+        assert [n["Name"] for n in sd.list_networks({"aether.workspace": wid})] == [net["name"]]
+        cid = sd.create(long_running(volume, wid, install=True, project=project))
+        try:
+            sd.start(cid)
+            probe = (
+                "require('dns').lookup('registry.npmjs.org',e=>{"
+                "require('net').connect({host:'1.1.1.1',port:443,timeout:3000})"
+                ".on('connect',()=>process.exit(0)).on('error',()=>process.exit(e?7:8)).on('timeout',()=>process.exit(9))})"
+            )
+            exec_id, stream = sd.exec_stream(cid, ["node", "-e", probe], workdir="/workspace")
+            drain(stream)
+            assert sd.exec_exit_code(exec_id) in (7, 8, 9)  # no name resolution and no route: never 0
+        finally:
+            sd.remove(cid)
+    finally:
+        sd.remove_network(net["name"])
+    assert sd.list_networks({"aether.workspace": wid}) == []
