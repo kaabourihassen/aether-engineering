@@ -483,6 +483,121 @@ export const contractsBundle = {
         }
       }
     },
+    "WorkspaceStatus": {
+      "type": "string",
+      "enum": [
+        "PROVISIONING",
+        "READY",
+        "IN_USE",
+        "SUSPENDED",
+        "TEARING_DOWN",
+        "DELETED",
+        "ERROR"
+      ]
+    },
+    "WorkspaceStateList": {
+      "type": "object",
+      "description": "GET /internal/v1/workspaces (executor only): every workspace that is not DELETED, for reconciliation (doc 11 §9).",
+      "additionalProperties": false,
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "workspaceId",
+              "status"
+            ],
+            "properties": {
+              "workspaceId": {
+                "$ref": "#/$defs/Uuid"
+              },
+              "status": {
+                "$ref": "#/$defs/WorkspaceStatus"
+              }
+            }
+          }
+        }
+      }
+    },
+    "ReconciliationReport": {
+      "type": "object",
+      "description": "POST /internal/v1/workspaces/reconciliation: what an executor pass found (doc 11 §9). Orphan worktrees with unpushed commits or uncommitted changes are kept.",
+      "additionalProperties": false,
+      "required": [
+        "workerId",
+        "startup",
+        "containersRemoved",
+        "missing",
+        "orphans"
+      ],
+      "properties": {
+        "workerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "startup": {
+          "type": "boolean"
+        },
+        "containersRemoved": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "$ref": "#/$defs/Uuid"
+          }
+        },
+        "orphans": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "workspaceId",
+              "unpushedCommits",
+              "dirty",
+              "action"
+            ],
+            "properties": {
+              "workspaceId": {
+                "$ref": "#/$defs/Uuid"
+              },
+              "branch": {
+                "type": "string",
+                "maxLength": 255
+              },
+              "headSha": {
+                "$ref": "#/$defs/GitSha"
+              },
+              "unpushedCommits": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "dirty": {
+                "type": "boolean"
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "removed",
+                  "kept"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "FilesReadRequest": {
       "type": "object",
       "additionalProperties": false,
@@ -999,6 +1114,10 @@ export const contractsBundle = {
         "suite": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9-]{0,31}$"
+        },
+        "fresh": {
+          "type": "boolean",
+          "description": "Remove the gitignored files and run the profile's install before the suite (M3d, I3); absent means true. false skips both; the record then says freshInstall=false."
         }
       }
     },
@@ -1043,6 +1162,7 @@ export const contractsBundle = {
         "timedOut",
         "dirty",
         "scriptsChanged",
+        "freshInstall",
         "artifacts",
         "executorSignature"
       ],
@@ -1092,6 +1212,10 @@ export const contractsBundle = {
         "scriptsChanged": {
           "type": "boolean",
           "description": "package.json scripts differ from the workspace's base: the suite's command may not be what it was."
+        },
+        "freshInstall": {
+          "type": "boolean",
+          "description": "The gitignored files were removed and the profile's install exited 0 in this call, before the suite: a tampered node_modules (or any ignored file) cannot have shaped the result."
         },
         "artifacts": {
           "type": "object",

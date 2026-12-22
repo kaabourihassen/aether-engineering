@@ -1,6 +1,8 @@
-import type { ExecutionProfile } from '@aether/contracts';
-import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
-import { and, desc, eq, ne, sql } from 'drizzle-orm';
+import type { ExecutionProfile, ReconciliationReport } from '@aether/contracts';
+import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { AuditService } from '../audit/audit.service.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { newId } from '../common/ids.js';
 import { DB, type Db, type DbOrTx, type Tx } from '../database/database.module.js';
 import { repositories, type TaskRow, tasks, type TaskStatus, workspaces, type WorkspaceRow, type WorkspaceStatus } from '../database/schema.js';
@@ -17,22 +19,97 @@ export interface WorkspaceSummary {
   error: string | null;
 }
 
-/** Task statuses whose transition carries the `workspace.teardown` effect (doc 12 T17, T23). */
-const TEARDOWN_ON: ReadonlySet<TaskStatus> = new Set<TaskStatus>(['MERGED', 'CANCELLED']);
+/** Task statuses whose transition carries the `workspace.teardown` effect (doc 12 T10, T17, T23; doc 11 §3). */
+const TEARDOWN_ON: ReadonlySet<TaskStatus> = new Set<TaskStatus>(['MERGED', 'CANCELLED', 'REJECTED']);
+
+/** PROVISIONING workspaces re-submitted per reconcile tick (I-4a), oldest first. */
+const RECONCILE_BATCH = 20;
 
 /**
  * Workspace records (doc 08, IN-47). The rows are written inside the task transition's transaction; the executor is
  * called later by the `workspace.provision` / `workspace.teardown` effects the same transition put in the outbox.
  */
 @Injectable()
-export class WorkspacesService implements OnModuleInit {
+export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(WorkspacesService.name);
+  private timer?: NodeJS.Timeout;
+  private reconciling = false;
 
   constructor(
     @Inject(DB) private readonly db: Db,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly hooks: WorkflowHooks,
     private readonly executor: ExecutorClient,
+    private readonly audit: AuditService,
   ) {}
+
+  /** Every workspace that is not DELETED, for the executor's reconciliation (doc 11 §9). */
+  async states(): Promise<{ workspaceId: string; status: WorkspaceStatus }[]> {
+    const rows = await this.db
+      .select({ workspaceId: workspaces.id, status: workspaces.status })
+      .from(workspaces)
+      .where(ne(workspaces.status, 'DELETED'))
+      .orderBy(asc(workspaces.createdAt))
+      .limit(10_000);
+    return rows;
+  }
+
+  /**
+   * An executor's reconciliation report: READY or SUSPENDED workspaces whose worktree is missing go back to
+   * PROVISIONING (the reconcile tick provisions them again; an existing branch is reused), and a report that found
+   * something, or a startup pass, is audited so the PO sees orphan worktrees kept for confirmation.
+   */
+  async applyReport(report: ReconciliationReport): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      if (report.missing.length > 0) {
+        const repaired = await tx
+          .update(workspaces)
+          .set({ status: 'PROVISIONING', error: 'worktree missing on the executor', updatedAt: new Date(), version: sql`${workspaces.version} + 1` })
+          .where(and(inArray(workspaces.id, report.missing), inArray(workspaces.status, ['READY', 'SUSPENDED'])))
+          .returning({ id: workspaces.id });
+        if (repaired.length > 0) this.logger.warn(`re-provisioning ${repaired.length} workspace(s) missing on ${report.workerId}`);
+      }
+      const found = report.containersRemoved > 0 || report.missing.length > 0 || report.orphans.length > 0;
+      if (!found && !report.startup) return;
+      await this.audit.append(tx, {
+        actor: { type: 'service', service: 'executor' },
+        action: 'workspace.reconciled',
+        subject: { type: 'executor', id: report.workerId },
+        data: { ...report },
+      });
+    });
+  }
+
+  onModuleDestroy(): void {
+    if (this.timer) clearInterval(this.timer);
+  }
+
+  /**
+   * I-4a: the executor provisions in the background and answers 202 until the worktree is ready, so PROVISIONING
+   * workspaces are submitted again on a tick (idempotent: the executor returns the job's state). The same tick
+   * re-provisions READY workspaces that reconciliation found missing on the executor.
+   */
+  async reconcileProvisioning(): Promise<void> {
+    if (this.reconciling) return;
+    this.reconciling = true;
+    try {
+      const rows = await this.db
+        .select({ taskId: workspaces.taskId })
+        .from(workspaces)
+        .where(and(eq(workspaces.status, 'PROVISIONING'), eq(workspaces.mode, 'write')))
+        .orderBy(asc(workspaces.updatedAt))
+        .limit(RECONCILE_BATCH);
+      for (const { taskId } of rows) {
+        try {
+          await this.provision(taskId);
+        } catch (err) {
+          this.logger.warn(`re-provisioning the workspace of task ${taskId} failed: ${String(err)}`);
+        }
+      }
+    } finally {
+      this.reconciling = false;
+    }
+  }
 
   onModuleInit(): void {
     this.hooks.onTaskTransitioned(async (tx, task) => {
@@ -42,6 +119,10 @@ export class WorkspacesService implements OnModuleInit {
     // The effects run after commit (outbox relay); a throw makes the relay retry with backoff.
     this.hooks.onEffect('workspace.provision', (p) => this.provision(String(p.taskId)));
     this.hooks.onEffect('workspace.teardown', (p) => this.teardown(String(p.taskId)));
+    if (!this.config.BACKGROUND_JOBS) return;
+    this.timer = setInterval(() => {
+      this.reconcileProvisioning().catch((e: unknown) => this.logger.error(`workspace reconcile failed: ${String(e)}`));
+    }, this.config.WORKSPACE_RECONCILE_INTERVAL_MS);
   }
 
   /**
@@ -68,6 +149,7 @@ export class WorkspacesService implements OnModuleInit {
         executionProfile: row.executionProfile as unknown as ExecutionProfile,
         taskKey: row.taskKey, // the Aether-Task commit trailer (M3c)
       });
+      if (result === null) return; // still running on the executor: the reconcile tick submits it again
       await this.setStatus(ws.id, 'PROVISIONING', 'READY', { baseSha: result.baseSha, headSha: result.baseSha, error: null });
     } catch (err) {
       if (!(err instanceof ExecutorRejected)) throw err;

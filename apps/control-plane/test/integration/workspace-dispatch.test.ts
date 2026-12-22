@@ -9,7 +9,9 @@ import { ProjectsService } from '../../src/projects/projects.service.js';
 import { RunsService } from '../../src/runs/runs.service.js';
 import { SchedulerService } from '../../src/scheduler/scheduler.service.js';
 import { TasksService } from '../../src/tasks/tasks.service.js';
+import { WorkflowHooks } from '../../src/workflow/policy-hooks.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
+import { WorkspacesService } from '../../src/workspaces/workspaces.service.js';
 import { bearer, createOwner, type Infra, OWNER, startApp, startInfra, type TestApp } from './harness.js';
 import { claim, claimClaims } from './runtime-sim.js';
 
@@ -138,12 +140,82 @@ describe('workspace provisioning dispatch (IN-47)', () => {
     }
   });
 
+  it('leaves the workspace PROVISIONING on 202, and a later reconcile tick marks it READY (I-4a)', async () => {
+    const task = await assignedTask();
+    replies.push((s) => ({ status: 202, body: { workspaceId: (s.body as { workspaceId: string }).workspaceId, status: 'PROVISIONING' } }));
+    await relay();
+    expect((await workspaceOf(task.id)).status).toBe('PROVISIONING');
+    expect(await q(`SELECT 1 FROM outbox_events WHERE type = 'workspace.provision' AND dispatched_at IS NULL AND payload->>'taskId' = $1`, [task.id])).toHaveLength(0);
+    replies.push((s) => ({ status: 202, body: { workspaceId: (s.body as { workspaceId: string }).workspaceId, status: 'PROVISIONING' } }));
+    await t.app.get(WorkspacesService).reconcileProvisioning();
+    expect((await workspaceOf(task.id)).status).toBe('PROVISIONING');
+    await t.app.get(WorkspacesService).reconcileProvisioning();
+    expect(await workspaceOf(task.id)).toMatchObject({ status: 'READY', base_sha: SHA });
+    expect(provisionCalls().length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('tears down the workspace of a REJECTED task (doc 11 §3)', async () => {
+    const task = await assignedTask();
+    await relay();
+    await t.app.get<Db>(DB).transaction(async (tx) => {
+      await t.app.get(WorkflowHooks).taskTransitioned(tx, { ...task, status: 'REJECTED' }, 'IN_REVIEW');
+    });
+    expect((await workspaceOf(task.id)).status).toBe('TEARING_DOWN');
+    await t.app.get(WorkspacesService).teardown(task.id);
+    expect((await workspaceOf(task.id)).status).toBe('DELETED');
+  });
+
   it('never provisions a workspace whose task was cancelled before the effect ran', async () => {
     const task = await assignedTask();
     await t.app.get(WorkflowService).transition({ taskId: task.id, to: 'CANCELLED', actor: po, expectedVersion: task.version });
     await relay();
     expect(provisionCalls()).toHaveLength(0);
     expect((await workspaceOf(task.id)).status).toBe('DELETED');
+  });
+});
+
+describe('reconciliation with the executor (doc 11 §9)', () => {
+  const executorAuth = () => bearer(t.config.serviceTokens.executor);
+  const report = (body: Record<string, unknown>) =>
+    t.http.post('/internal/v1/workspaces/reconciliation').set(executorAuth()).send({
+      workerId: 'executor-rec', startup: false, containersRemoved: 0, missing: [], orphans: [], ...body,
+    });
+
+  it('lists the workspace states to the executor only', async () => {
+    const task = await assignedTask();
+    await relay();
+    const ws = await workspaceOf(task.id);
+    const resp = await t.http.get('/internal/v1/workspaces').set(executorAuth());
+    expect(resp.status).toBe(200);
+    expect(assertContract('WorkspaceStateList', resp.body).items).toContainEqual({ workspaceId: ws.id, status: 'READY' });
+    expect([401, 403]).toContain((await t.http.get('/internal/v1/workspaces').set(bearer(t.config.serviceTokens.agentRuntime))).status);
+    await t.app.get(WorkflowService).transition({ taskId: task.id, to: 'CANCELLED', actor: po, expectedVersion: task.version });
+    await relay();
+    const after = await t.http.get('/internal/v1/workspaces').set(executorAuth());
+    expect(after.body.items.map((i: { workspaceId: string }) => i.workspaceId)).not.toContain(ws.id); // DELETED
+  });
+
+  it('re-provisions a READY workspace the executor reports missing', async () => {
+    const task = await assignedTask();
+    await relay();
+    const ws = await workspaceOf(task.id);
+    expect((await report({ missing: [ws.id] })).status).toBe(204);
+    expect((await workspaceOf(task.id)).status).toBe('PROVISIONING');
+    await t.app.get(WorkspacesService).reconcileProvisioning();
+    expect((await workspaceOf(task.id)).status).toBe('READY');
+  });
+
+  it('audits a non-empty or startup report, and refuses a malformed one', async () => {
+    const workerId = `executor-rec-${++seq}`;
+    const events = () => q<{ action: string; data: Record<string, unknown> }>(
+      `SELECT action, data FROM audit.events WHERE subject_type = 'executor' AND subject_id = $1 ORDER BY seq`, [workerId]);
+    expect((await report({ workerId })).status).toBe(204);
+    expect(await events()).toHaveLength(0); // a quiet periodic pass leaves no trace
+    const orphan = { workspaceId: '0193f2c1-7b2a-7cc0-8f00-0000000000e9', branch: 'aether/x', unpushedCommits: 2, dirty: false, action: 'kept' };
+    expect((await report({ workerId, startup: true, containersRemoved: 3, orphans: [orphan] })).status).toBe(204);
+    const [ev] = await events();
+    expect(ev).toMatchObject({ action: 'workspace.reconciled', data: { startup: true, containersRemoved: 3, orphans: [orphan] } });
+    expect((await report({ workerId, orphans: [{ ...orphan, action: 'deleted' }] })).status).toBe(422);
   });
 });
 
@@ -202,5 +274,22 @@ describe('capability claims and revocations (IN-48)', () => {
     const ids = feed.body.items.map((i: { runId: string }) => i.runId);
     expect(ids).toEqual(expect.arrayContaining([paused!.id, pausing!.id, requeued!.id]));
     expect(ids).not.toContain(fresh!.id); // never claimed: no token exists
+  });
+
+  it('audits the executor disk watermark once when it is crossed, and its recovery (doc 11 §9)', async () => {
+    const workerId = `executor-disk-${++seq}`;
+    const beat = (diskUsedPct: number) =>
+      t.http.post('/internal/v1/workers/heartbeat').set(bearer(t.config.serviceTokens.executor)).send({
+        workerId, kind: 'executor', version: '0.1.0', capacity: 4, inFlight: 0, meta: { docker: 'up', diskUsedPct },
+      });
+    const events = () => q<{ action: string; data: { diskUsedPct: number } }>(
+      `SELECT action, data FROM audit.events WHERE subject_type = 'executor' AND subject_id = $1 ORDER BY seq`, [workerId]);
+    expect((await beat(50)).status).toBe(204);
+    await beat(90);
+    await beat(91);
+    expect((await events()).map((e) => e.action)).toEqual(['executor.disk_watermark']);
+    expect((await events())[0]!.data.diskUsedPct).toBe(90);
+    await beat(60);
+    expect((await events()).map((e) => e.action)).toEqual(['executor.disk_watermark', 'executor.disk_recovered']);
   });
 });

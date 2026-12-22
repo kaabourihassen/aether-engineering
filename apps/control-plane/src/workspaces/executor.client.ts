@@ -22,8 +22,13 @@ const TIMEOUT_MS = 30_000;
 export class ExecutorClient {
   constructor(@Inject(APP_CONFIG) private readonly config: AppConfig) {}
 
-  async provision(req: WorkspaceProvisionRequest): Promise<WorkspaceProvisionResult> {
+  /** The worktree, or null while the executor's provisioning job still runs (202, I-4a: submit again later). */
+  async provision(req: WorkspaceProvisionRequest): Promise<WorkspaceProvisionResult | null> {
     const res = await this.call('POST', '/v1/admin/workspaces', assertContract('WorkspaceProvisionRequest', req));
+    if (res.status === 202) {
+      await res.body?.cancel();
+      return null;
+    }
     return assertContract('WorkspaceProvisionResult', await res.json());
   }
 

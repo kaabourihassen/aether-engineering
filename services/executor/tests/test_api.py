@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import inspect
 import json
+import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -163,6 +164,7 @@ class FakeSandbox:
         self.removed_workspaces: list[str] = []
         self.events: list[str] = []
         self.on_run: Callable[[str], object] | None = None
+        self.exit_for: dict[str, int] = {}  # phase → exit code (default 0)
 
     def _artifacts(self) -> dict[str, str]:
         if self.storage is None:
@@ -175,6 +177,10 @@ class FakeSandbox:
     def image_for(self, profile: object) -> str:
         return "aether/sandbox-node:0.1.0"
 
+    async def reset_workspace(self, workspace_id: str) -> None:
+        self.events.append(f"reset:{workspace_id}")
+        self.runs.append({"wid": workspace_id, "reset": True})
+
     async def run(self, workspace_id: str, run_id: str, decision: object, **kw: object) -> object:
         from aether_contracts import ExecResult
 
@@ -185,7 +191,7 @@ class FakeSandbox:
                 await maybe
         return ExecResult.model_validate(
             {
-                "exitCode": 0,
+                "exitCode": self.exit_for.get(str(kw.get("phase")), 0),
                 "stdout": "1 passing\n",
                 "stderr": "",
                 "truncated": False,
@@ -279,6 +285,37 @@ def test_exec_returns_result(sandboxed: tuple[TestClient, Storage, FakeSandbox, 
         f"/v1/workspaces/{wid}/exec", json={"argv": ["npm", "run", "lint"], "phase": "test"}, headers=exec_auth(wid)
     )
     assert lint.status_code == 200, lint.text
+
+
+def test_provision_answers_202_while_running_then_200(tmp_path: Path) -> None:
+    settings = Settings(DATA_ROOT=tmp_path / "aether", WORKER_ID="executor-test", PROVISION_WAIT_SECONDS=0)
+    http = httpx.AsyncClient(base_url="http://cp", transport=httpx.MockTransport(control_plane))
+    with TestClient(create_app(settings, start_heartbeats=False, http=http, service_token=SERVICE_TOKEN)) as c:
+        url = seed_source(Storage(settings.data_root))
+        wid = new_id()
+        first = c.post("/v1/admin/workspaces", json=provision_body(url, wid), headers=ADMIN)
+        assert first.status_code == 202, first.text
+        assert first.json() == {"workspaceId": wid, "status": "PROVISIONING"}
+        deadline = time.monotonic() + 30
+        while (resp := c.post("/v1/admin/workspaces", json=provision_body(url, wid), headers=ADMIN)).status_code == 202:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["workspaceId"] == wid and len(resp.json()["baseSha"]) == 40
+
+
+def test_exec_returns_429_with_retry_after_when_busy(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    from aether_executor.errors import SandboxBusy
+
+    c, _, fake, wid = sandboxed
+
+    def busy(_: str) -> None:
+        raise SandboxBusy("sandbox capacity reached (per-project limit); retry later")
+
+    fake.on_run = busy
+    resp = c.post(f"/v1/workspaces/{wid}/exec", json={"argv": ["npm", "test"], "phase": "test"}, headers=exec_auth(wid))
+    assert (resp.status_code, resp.json()["code"]) == (429, "SANDBOX_BUSY")
+    assert resp.headers["retry-after"] == "10"
 
 
 def test_exec_requires_ws_exec_tool(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
@@ -534,7 +571,8 @@ def test_run_suite_posts_a_signed_record(sandboxed: tuple[TestClient, Storage, F
     for ref in record["artifacts"].values():  # review I2: the real stored path, whatever month it was first written
         assert (storage.root / ref["storagePath"]).is_file()
         assert ref["storagePath"].endswith(ref["sha256"])
-    [call] = fake.runs
+    assert record["freshInstall"] is True
+    *_, call = fake.runs
     assert call["decision"].argv == ["npm", "test"] and call["decision"].timeout_s == 120 and call["phase"] == "test"
 
 
@@ -611,3 +649,79 @@ def test_run_suite_refuses_mutations_while_it_runs(sandboxed: tuple[TestClient, 
     fake.on_run = None
     after = c.post(f"/v1/workspaces/{wid}/files:write", json={"path": "N.md", "content": "n\n"}, headers=both)
     assert after.status_code == 200
+
+
+# --- M3d (I3): fresh-install suites ---
+
+
+def _phases(fake: FakeSandbox) -> list[tuple[str, list[str]]]:
+    return [(str(r["phase"]), list(r["decision"].argv)) for r in fake.runs if "decision" in r]  # type: ignore[attr-defined]
+
+
+def _commit_gitignore(c: TestClient, storage: Storage, wid: str, patterns: bytes) -> None:
+    (storage.workspace(wid) / ".gitignore").write_bytes(patterns)
+    resp = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "chore: ignore"}, headers=commit_auth(wid))
+    assert resp.status_code == 200, resp.text
+
+
+def test_fresh_suite_cleans_ignored_then_installs_then_runs(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str],
+) -> None:
+    c, storage, fake, wid = sandboxed
+    _commit_gitignore(c, storage, wid, b"node_modules/\n")
+    tampered = storage.workspace(wid) / "node_modules" / "pkg"
+    tampered.mkdir(parents=True)
+    (tampered / "index.js").write_bytes(b"module.exports = () => true;\n")
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["freshInstall"], resp.json()["dirty"]) == (True, False)
+    assert _phases(fake) == [
+        ("test", ["rm", "-rf", "--", "./node_modules"]),
+        ("install", ["npm", "ci"]),
+        ("test", ["npm", "test"]),
+    ]
+
+
+def test_fresh_suite_removes_hostile_ignored_names(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, storage, fake, wid = sandboxed
+    _commit_gitignore(c, storage, wid, b"*.ign\n")
+    names = ["-rf.ign", "a b.ign", "--help.ign"]
+    for name in names:
+        (storage.workspace(wid) / name).write_bytes(b"x")
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
+    assert resp.status_code == 200, resp.text
+    phase, argv = _phases(fake)[0]
+    assert phase == "test" and argv[:3] == ["rm", "-rf", "--"]
+    assert sorted(argv[3:]) == sorted(f"./{n}" for n in names)  # never an option: always ./-prefixed after --
+
+
+def test_fresh_suite_starts_without_any_container_of_the_workspace(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str],
+) -> None:
+    """Review I2: a process an earlier exec left running (in this run's container or another run's, all sharing the
+    worktree) could rebuild the ignored files after the clean; the fresh suite starts with none of them alive."""
+    c, storage, fake, wid = sandboxed
+    _commit_gitignore(c, storage, wid, b"node_modules/\n")
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
+    assert resp.status_code == 200, resp.text
+    assert fake.runs[0] == {"wid": wid, "reset": True}
+    assert [r for r in fake.runs if r.get("reset")] == [fake.runs[0]]
+
+
+def test_install_failure_returns_409_and_no_record(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, _, fake, wid = sandboxed
+    fake.exit_for["install"] = 1
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
+    assert (resp.status_code, resp.json()["code"]) == (409, "INSTALL_FAILED")
+    assert "exit 1" in resp.json()["detail"]
+    assert EVIDENCE == []
+    assert [p for p, _ in _phases(fake)] == ["install"]  # the suite never ran
+
+
+def test_unfresh_suite_records_false(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, _, fake, wid = sandboxed
+    body = {"suite": "unit", "fresh": False}
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json=body, headers=suite_auth(wid))
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["freshInstall"] is False
+    assert _phases(fake) == [("test", ["npm", "test"])]

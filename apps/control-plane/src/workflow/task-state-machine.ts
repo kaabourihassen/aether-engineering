@@ -211,7 +211,7 @@ const TABLE: readonly TransitionDef[] = [
     id: 'T9', from: 'IN_REVIEW', to: 'CHANGES_REQUESTED', actors: ['SYS'], guards: [changesRequested],
     effects: [{ type: 'workflow.changes_requested' }], increments: { reviewCycles: 1 },
   },
-  { id: 'T10', from: 'IN_REVIEW', to: 'REJECTED', actors: ['SYS'], guards: [reviewRejected, scopeChangeApproved], effects: [{ type: 'github.pr.close' }, { type: 'notify.tl' }] },
+  { id: 'T10', from: 'IN_REVIEW', to: 'REJECTED', actors: ['SYS'], guards: [reviewRejected, scopeChangeApproved], effects: [{ type: 'github.pr.close' }, { type: 'notify.tl' }, { type: 'workspace.teardown' }] },
   { id: 'T11', from: 'CHANGES_REQUESTED', to: 'IN_PROGRESS', actors: ['SYS'], guards: [], effects: [{ type: 'runs.dev' }], escalateOn: 'reviewCycles' },
   { id: 'T12', from: 'REVIEW_APPROVED', to: 'QA_IN_PROGRESS', actors: ['SYS'], guards: [hasEvidence], effects: [] },
   { id: 'T13', from: 'QA_IN_PROGRESS', to: 'QA_PASSED', actors: ['SYS'], guards: [qaPassed], effects: [{ type: 'approvals.request_merge' }] },

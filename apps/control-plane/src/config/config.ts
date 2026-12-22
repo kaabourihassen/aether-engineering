@@ -56,6 +56,7 @@ const EnvSchema = z.object({
   OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(50).default(500),
   SCHEDULER_INTERVAL_MS: z.coerce.number().int().min(100).default(5_000), // IN-36
   BACKGROUND_JOBS: bool.default(true),
+  WORKSPACE_RECONCILE_INTERVAL_MS: z.coerce.number().int().min(100).default(5_000), // I-4a: re-submit PROVISIONING
   /** IN-39: check every public response against its route contract (on in tests; off in production). */
   API_VALIDATE_RESPONSES: bool.default(false),
   /** IN-40: how often a run live stream polls for new events. */

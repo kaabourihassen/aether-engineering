@@ -511,3 +511,191 @@ async def test_commit_and_suite_live(live: Any, client: docker.DockerClient, vol
     assert record["executorSignature"] == sign(key, record)
     stdout = m.artifacts.path(record["artifacts"]["stdout"]["sha256"])
     assert stdout is not None and b"pass 1" in stdout.read_bytes()
+
+
+# --- M3d: admission, restart recovery and fresh suites (doc 11 §9, §10; M3 AC 8) ---------------------------------
+
+
+def managed(client: docker.DockerClient, **labels: str) -> list[Any]:
+    filters = ["aether.managed=true", *(f"{k}={v}" for k, v in labels.items())]
+    return list(client.containers.list(all=True, filters={"label": filters}))
+
+
+def sibling(m: SandboxManager, **kw: Any) -> SandboxManager:
+    """Another manager on the same Docker and volume (a restarted executor, or one with other limits)."""
+    return SandboxManager(
+        m.docker,
+        m.storage,
+        m.artifacts,
+        m.egress,
+        images=m.images,
+        data_volume=m.data_volume,
+        proxy_container=m.proxy_container,
+        **kw,
+    )
+
+
+async def test_admission_live(live: Any, client: docker.DockerClient, volume: str) -> None:
+    import asyncio
+
+    from aether_executor.errors import SandboxBusy
+
+    m0, wid_a, project, _ = live
+    m = sibling(m0, max_per_project=1)
+    wid_b = new_id()
+    seed_workspace(client, volume, wid_b)
+    try:
+        hold = asyncio.create_task(mexec(m, wid_a, project, ["node", "-e", "setTimeout(() => {}, 4000)"]))
+        deadline = time.monotonic() + 30
+        while not any(c.status == "running" for c in managed(client, **{"aether.workspace": wid_a})):
+            assert time.monotonic() < deadline
+            await asyncio.sleep(0.2)
+        await asyncio.sleep(0.5)  # the exec has started: the container is busy
+        with pytest.raises(SandboxBusy):
+            await mexec(m, wid_b, project, ["true"])
+        assert (await hold).exit_code == 0
+        assert (await mexec(m, wid_b, project, ["true"])).exit_code == 0  # A is idle now: evicted to admit B
+        assert managed(client, **{"aether.workspace": wid_a}) == []
+        assert len(managed(client, **{"aether.workspace": wid_b})) == 1
+    finally:
+        await m.remove_workspace(wid_b)
+        await m.remove_workspace(wid_a)
+
+
+async def test_executor_restart_sweeps_orphans_live(live: Any, client: docker.DockerClient) -> None:
+    from aether_executor.git import Git
+    from aether_executor.reconcile import Reconciler
+    from aether_executor.workspace_git import WorkspaceGit
+    from aether_executor.workspaces import Workspaces
+
+    m, wid, project, _ = live
+    if managed(client):
+        pytest.skip("other aether sandboxes exist on this Docker daemon: a startup sweep would remove them")
+    assert (await mexec(m, wid, project, ["true"])).exit_code == 0
+    assert len(managed(client, **{"aether.workspace": wid})) == 1  # left behind by the "crashed" executor
+    restarted = sibling(m)
+    git = Git(m.storage)
+    workspaces = Workspaces(m.storage, git)
+
+    def unreachable(_: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("control plane down")
+
+    cp = httpx.AsyncClient(base_url="http://cp", transport=httpx.MockTransport(unreachable))
+    wg = WorkspaceGit(m.storage, git, workspaces)
+    reconciler = Reconciler(m.storage, git, workspaces, wg, restarted, cp, "token", "executor-live")
+    assert await reconciler.run(startup=True) is None  # no control plane: only the container sweep happened
+    assert managed(client) == []
+    assert (await mexec(restarted, wid, project, ["true"])).exit_code == 0  # and the workspace works again
+    await cp.aclose()
+
+
+async def test_killed_container_recovered_live(live: Any, client: docker.DockerClient) -> None:
+    """A Docker daemon restart stops every sandbox (no restart policy): the reaper removes stopped ones at once and
+    the next exec recreates the run's container."""
+    m, wid, project, _ = live
+    assert (await mexec(m, wid, project, ["true"])).exit_code == 0
+    [c] = managed(client, **{"aether.workspace": wid})
+    c.kill()
+    c.wait(timeout=30)  # stopped, as after a daemon restart
+    await m.reap_idle()
+    assert managed(client, **{"aether.workspace": wid}) == []
+    assert (await mexec(m, wid, project, ["node", "-e", "process.exit(0)"])).exit_code == 0
+    [again] = managed(client, **{"aether.workspace": wid})
+    assert again.id != c.id
+
+
+FRESH_PROFILE = ExecutionProfile.model_validate(
+    {
+        "sandboxImage": "node",
+        "install": {"argv": ["npm", "install", "--no-audit", "--no-fund"]},
+        "suites": {"unit": {"argv": ["npm", "test"]}},
+    }
+)
+TAMPER_CHECK = (
+    "const test = require('node:test');\n"
+    "const fs = require('node:fs');\n"
+    "test('no tampered module', () => {\n"
+    "  if (fs.existsSync('node_modules/tampered.js')) throw new Error('tampered');\n"
+    "});\n"
+)
+
+
+async def test_fresh_suite_live(live: Any, client: docker.DockerClient, volume: str) -> None:
+    """I3: a gitignored file planted before the suite (node_modules/tampered.js) is gone when the suite runs, the
+    install ran through the egress proxy, and the signed record says freshInstall."""
+    from aether_contracts import WorkspaceProvisionRequest
+    from aether_executor.evidence import run_suite_record, sign
+    from aether_executor.git import Git
+    from aether_executor.workspace_git import WorkspaceGit
+    from aether_executor.workspaces import Workspaces
+    from executor_fixtures import seed_source
+
+    needs_egress()
+    m, wid, project, _ = live
+    storage = m.storage
+    files = {"package.json": PACKAGE_JSON, "test/a.test.js": TAMPER_CHECK, ".gitignore": "node_modules/\n"}
+    url = seed_source(storage, "fresh", files)
+    workspaces = Workspaces(storage, Git(storage))
+    request = {
+        "workspaceId": wid,
+        "repositoryId": project,
+        "projectId": project,
+        "cloneUrl": url,
+        "baseRef": "main",
+        "branch": f"aether/hn-2-{wid[:8]}",
+        "mode": "write",
+        "executionProfile": FRESH_PROFILE.model_dump(by_alias=True, exclude_none=True),
+    }
+    await workspaces.provision(WorkspaceProvisionRequest.model_validate(request))
+    g = WorkspaceGit(storage, Git(storage), workspaces)
+    (storage.workspace(wid) / "node_modules").mkdir()  # the host tree tells what is ignored
+    (storage.workspace(wid) / "node_modules" / "tampered.js").write_bytes(b"module.exports = 1;\n")
+    # The sandbox side (the volume): the same files, plus the planted module.
+    root = f"/d/workspaces/{wid}"
+    script = (
+        f"mkdir -p {root}/test {root}/node_modules && printf '%s' \"$PKG\" > {root}/package.json"
+        f" && printf '%s' \"$TEST\" > {root}/test/a.test.js"
+        f" && echo 'module.exports = 1;' > {root}/node_modules/tampered.js"
+        f" && chown -R 10001:10001 {root}"
+    )
+    client.containers.run(
+        IMAGE,
+        ["sh", "-c", script],
+        user="0",
+        environment={"PKG": PACKAGE_JSON, "TEST": TAMPER_CHECK},
+        volumes={volume: {"bind": "/d", "mode": "rw"}},
+        remove=True,
+    )
+    unfresh = await run_suite_record(
+        git=g,
+        sandbox=m,
+        artifacts=m.artifacts,
+        workspace_id=wid,
+        run_id=RUN_ID,
+        suite_name="unit",
+        suite=FRESH_PROFILE.suites["unit"],
+        profile=FRESH_PROFILE,
+        base=workspaces.base_of(wid),
+        project_id=project,
+        key=b"k",
+        fresh=False,
+    )
+    assert unfresh["exitCode"] != 0 and unfresh["freshInstall"] is False  # the planted module fails the check
+    record = await run_suite_record(
+        git=g,
+        sandbox=m,
+        artifacts=m.artifacts,
+        workspace_id=wid,
+        run_id=RUN_ID,
+        suite_name="unit",
+        suite=FRESH_PROFILE.suites["unit"],
+        profile=FRESH_PROFILE,
+        base=workspaces.base_of(wid),
+        project_id=project,
+        key=b"k",
+    )
+    assert (record["exitCode"], record["freshInstall"]) == (0, True)
+    assert record["executorSignature"] == sign(b"k", record)
+    assert (
+        read_volume(client, volume, f"test -e {root}/node_modules/tampered.js && echo present || echo gone") == "gone"
+    )

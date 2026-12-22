@@ -21,7 +21,11 @@ class Settings(BaseSettings):
 
     control_plane_url: str = Field(default="http://localhost:3000", alias="CONTROL_PLANE_URL")
     worker_id: str = Field(default_factory=lambda: f"executor-{socket.gethostname()}", alias="WORKER_ID")
+    # doc 11 §9: the global sandbox container limit (and concurrent commands), per project, and the budgets.
     sandbox_capacity: int = Field(default=4, alias="SANDBOX_CAPACITY")
+    sandbox_max_per_project: int = Field(default=2, alias="SANDBOX_MAX_PER_PROJECT")
+    sandbox_memory_budget_mb: int = Field(default=16384, alias="SANDBOX_MEMORY_BUDGET_MB")
+    sandbox_cpu_budget: float = Field(default=8.0, alias="SANDBOX_CPU_BUDGET")
     heartbeat_seconds: float = Field(default=15.0, alias="WORKER_HEARTBEAT_SECONDS")
     otel_endpoint: str | None = Field(default=None, alias="OTEL_EXPORTER_OTLP_ENDPOINT")
     # M3a (doc 11 §2): the aether-data volume, mounted here.
@@ -39,4 +43,11 @@ class Settings(BaseSettings):
     # M3c (doc 11 §5, doc 10 §6): commit limits, identity and the secret scanner.
     max_commit_file_bytes: int = Field(default=10 * 1024 * 1024, alias="MAX_COMMIT_FILE_BYTES")
     commit_email: str = Field(default="aether-bot@users.noreply.aether.local", alias="COMMIT_EMAIL")
+    # I-4a: how long POST /v1/admin/workspaces waits for a provisioning job before answering 202.
+    provision_wait_seconds: float = Field(default=2.0, alias="PROVISION_WAIT_SECONDS")
+    # M3d (doc 11 §9): the disk watermark that stops provisioning, the GC target, and how often GC runs.
+    disk_watermark_pct: float = Field(default=85.0, alias="DISK_WATERMARK_PCT")
+    disk_gc_target_pct: float = Field(default=75.0, alias="DISK_GC_TARGET_PCT")
+    reconcile_interval_seconds: float = Field(default=300.0, alias="RECONCILE_INTERVAL_SECONDS")
+    gc_interval_seconds: float = Field(default=600.0, alias="GC_INTERVAL_SECONDS")
     gitleaks_path: str | None = Field(default_factory=lambda: shutil.which("gitleaks"), alias="GITLEAKS_PATH")

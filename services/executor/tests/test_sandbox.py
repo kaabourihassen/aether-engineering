@@ -14,7 +14,7 @@ import pytest
 from aether_contracts import ExecutionProfile
 from aether_executor.artifacts import ArtifactStore
 from aether_executor.command_policy import Decision
-from aether_executor.errors import Upstream
+from aether_executor.errors import SandboxBusy, Upstream
 from aether_executor.sandbox import DEFAULT_ALLOW, SandboxManager
 from aether_executor.sandbox_spec import validate_network, validate_spec
 from aether_executor.storage import Storage
@@ -47,6 +47,7 @@ class FakeDocker:
         self.script: Script = lambda argv: ([(b"ok\n", None)], 0)
         self.removed = threading.Event()
         self.block_exec = False
+        self.release = threading.Event()  # ends blocking execs with exit code 0
 
     def create(self, spec: dict[str, Any]) -> str:
         validate_spec(spec, allowed_images={IMAGE}, data_volume=VOLUME)
@@ -92,7 +93,11 @@ class FakeDocker:
 
             def blocking() -> Iterator[Any]:
                 yield (b"started\n", None)
-                self.removed.wait(10)
+                deadline = time.monotonic() + 10
+                while cid in self.containers and not self.release.is_set() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                if self.release.is_set() and cid in self.containers:
+                    self.execs[exec_id] = 0
 
             self.execs[exec_id] = None
             return exec_id, blocking()
@@ -102,6 +107,10 @@ class FakeDocker:
 
     def exec_exit_code(self, exec_id: str) -> int | None:
         return self.execs[exec_id]
+
+    def limits(self, cid: str) -> tuple[int, int]:
+        spec = self.containers[cid]["spec"]
+        return int(spec["mem_limit"]), int(spec["nano_cpus"])
 
     def create_network(self, spec: dict[str, Any]) -> str:
         validate_network(spec)
@@ -438,7 +447,7 @@ async def test_more_hung_commands_than_pool_threads_all_time_out(storage: Storag
     pool = ThreadPoolExecutor(max_workers=2)
     loop.set_default_executor(pool)
     d = HungDocker()
-    m = manager(storage, d, capacity=4)
+    m = manager(storage, d, capacity=4, max_per_project=4)
     results = await asyncio.wait_for(
         asyncio.gather(*(run(m, new_id(), new_id(), ["node", "spin.js"], timeout_s=1) for _ in range(4))), 30
     )
@@ -576,3 +585,219 @@ async def test_reaper_sweeps_install_leftovers_of_a_crash(storage: Storage) -> N
     await m.reap_idle()
     assert [c["Labels"]["aether.workspace"] for c in d.containers.values()] == [live]
     assert list(d.networks) == [f"aether-sandbox-{live}"]
+
+
+# --- M3d: admission (doc 11 §9) -----------------------------------------------------------------------------------
+
+GIB = 1024**3
+PRJ2 = "0193f2c1-7b2a-7cc0-8f00-0000000000b2"
+
+
+async def _until(pred: Callable[[], bool], within: float = 5.0) -> None:
+    deadline = time.monotonic() + within
+    while not pred():
+        assert time.monotonic() < deadline, "condition not reached"
+        await asyncio.sleep(0.01)
+
+
+def _execs(d: FakeDocker) -> int:
+    return sum(1 for c in d.calls if c[0] == "exec")
+
+
+async def _busy(m: SandboxManager, d: FakeDocker, wid: str, project_id: str = PRJ) -> asyncio.Task[Any]:
+    """Starts a blocking exec on a workspace and returns once it runs."""
+    before = _execs(d)
+    task = asyncio.create_task(run(m, wid, new_id(), ["node", "spin.js"], project_id=project_id))
+    await _until(lambda: _execs(d) > before)
+    return task
+
+
+async def _finish(d: FakeDocker, *tasks: asyncio.Task[Any]) -> None:
+    d.release.set()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def test_per_project_limit_refuses_third_busy_container(storage: Storage) -> None:
+    d = FakeDocker()
+    d.block_exec = True
+    m = manager(storage, d, max_per_project=2)
+    a, b = await _busy(m, d, new_id()), await _busy(m, d, new_id())
+    with pytest.raises(SandboxBusy) as exc:
+        await run(m, new_id(), new_id(), ["npm", "test"])
+    assert exc.value.code == "SANDBOX_BUSY" and exc.value.headers == {"Retry-After": "10"}
+    assert "project" in exc.value.detail
+    assert len(d.containers) == 2
+    await _finish(d, a, b)
+
+
+async def test_idle_container_is_evicted_to_admit(storage: Storage) -> None:
+    d = FakeDocker()
+    m = manager(storage, d, max_per_project=2)
+    await run(m, new_id(), new_id(), ["npm", "test"])  # A: finished, idle
+    idle = next(iter(d.containers))
+    d.block_exec = True
+    b = await _busy(m, d, new_id())
+    busy = [cid for cid in d.containers if cid != idle]
+    c = await _busy(m, d, new_id())
+    assert idle not in d.containers and busy[0] in d.containers
+    assert len(d.containers) == 2
+    await _finish(d, b, c)
+
+
+async def test_global_limit_evicts_idle_container_of_another_project(storage: Storage) -> None:
+    """Global saturation by running commands waits for a slot (the command semaphore); idle containers of any project
+    are evicted to stay within the global container limit."""
+    d = FakeDocker()
+    m = manager(storage, d, capacity=2, max_per_project=2)
+    await run(m, new_id(), new_id(), ["npm", "test"], project_id=PRJ2)  # idle, other project
+    [idle] = d.containers
+    d.block_exec = True
+    a = await _busy(m, d, new_id(), PRJ)
+    b = await _busy(m, d, new_id(), PRJ)
+    assert idle not in d.containers and len(d.containers) == 2
+    await _finish(d, a, b)
+
+
+async def test_memory_budget_refuses(storage: Storage) -> None:
+    d = FakeDocker()
+    d.block_exec = True
+    m = manager(storage, d, memory_budget_bytes=6 * GIB)
+    a = await _busy(m, d, new_id())
+    with pytest.raises(SandboxBusy) as exc:
+        await run(m, new_id(), new_id(), ["npm", "test"], project_id=PRJ2)
+    assert "memory" in exc.value.detail
+    await _finish(d, a)
+
+
+async def test_cpu_budget_refuses(storage: Storage) -> None:
+    d = FakeDocker()
+    d.block_exec = True
+    m = manager(storage, d, cpu_budget_nanos=3 * 10**9)
+    a = await _busy(m, d, new_id())
+    with pytest.raises(SandboxBusy) as exc:
+        await run(m, new_id(), new_id(), ["npm", "test"], project_id=PRJ2)
+    assert "CPU" in exc.value.detail
+    await _finish(d, a)
+
+
+async def test_install_containers_are_never_evicted(storage: Storage) -> None:
+    d = FakeDocker()
+    d.block_exec = True
+    m = manager(storage, d, FakeEgress(), max_per_project=1)
+    before = _execs(d)
+    install = asyncio.create_task(run(m, new_id(), new_id(), ["npm", "ci"], phase="install"))
+    await _until(lambda: _execs(d) > before)
+    with pytest.raises(SandboxBusy):
+        await run(m, new_id(), new_id(), ["npm", "test"])
+    assert [c["Labels"]["aether.kind"] for c in d.containers.values()] == ["install"]
+    await _finish(d, install)
+
+
+async def test_admission_is_atomic_across_workspaces(storage: Storage) -> None:
+    d = FakeDocker()
+    d.block_exec = True
+    m = manager(storage, d, max_per_project=2)
+    a = await _busy(m, d, new_id())
+    results = await asyncio.wait_for(_race_two(m, d), 10)
+    assert sum(isinstance(r, SandboxBusy) for r in results) == 1
+    assert len(d.containers) == 2
+    await _finish(d, a, *[r for r in results if isinstance(r, asyncio.Task)])
+
+
+async def _race_two(m: SandboxManager, d: FakeDocker) -> list[Any]:
+    """Two execs on new workspaces at once with one slot left: returns the refusal and the admitted task."""
+    tasks = [asyncio.create_task(run(m, new_id(), new_id(), ["node", "spin.js"])) for _ in range(2)]
+    await _until(lambda: any(t.done() for t in tasks))
+    done = [t for t in tasks if t.done()]
+    pending = [t for t in tasks if not t.done()]
+    return [*(t.exception() for t in done), *pending]
+
+
+async def test_eviction_skips_a_container_being_reused(storage: Storage) -> None:
+    d = FakeDocker()
+    m = manager(storage, d, max_per_project=1)
+    wid, rid = new_id(), new_id()
+    await run(m, wid, rid, ["npm", "test"])  # idle container on A
+    [cid] = d.containers
+    d.block_exec = True
+    before = _execs(d)
+    reuse = asyncio.create_task(run(m, wid, rid, ["node", "spin.js"]))  # reuses A's container: now busy
+    await _until(lambda: _execs(d) > before)
+    with pytest.raises(SandboxBusy):
+        await run(m, new_id(), new_id(), ["npm", "test"])
+    assert cid in d.containers
+    await _finish(d, reuse)
+
+
+async def test_same_workspace_reuse_needs_no_admission(storage: Storage) -> None:
+    d = FakeDocker()
+    m = manager(storage, d, capacity=1, max_per_project=1)
+    wid, rid = new_id(), new_id()
+    await run(m, wid, rid, ["npm", "test"])
+    result = await run(m, wid, rid, ["npm", "test"])
+    assert result.exit_code == 0
+    assert [c for c in d.calls if c[0] == "create"] == [("create", "run")]
+
+
+async def test_replacing_own_run_container_is_admitted_when_full(storage: Storage) -> None:
+    d = FakeDocker()
+    m = manager(storage, d, capacity=1, max_per_project=1)
+    wid = new_id()
+    await run(m, wid, new_id(), ["npm", "test"])
+    result = await run(m, wid, new_id(), ["npm", "test"])  # another run on the same workspace replaces it
+    assert result.exit_code == 0
+    assert len(d.containers) == 1
+
+
+async def test_reaper_removes_exited_containers_at_once(storage: Storage) -> None:
+    """A Docker daemon restart stops every sandbox (no restart policy): exited ones go at the next pass, not after
+    the idle timeout; a running one stays."""
+    d = FakeDocker()
+    m = manager(storage, d, idle_seconds=900)
+    await run(m, new_id(), new_id(), ["npm", "test"])
+    await run(m, new_id(), new_id(), ["npm", "test"])
+    dead, alive = list(d.containers)
+    d.containers[dead]["State"] = "exited"
+    await m.reap_idle()
+    assert list(d.containers) == [alive]
+
+
+async def test_sweep_all_removes_every_managed_container_and_network(storage: Storage) -> None:
+    d = FakeDocker()
+    m = manager(storage, d)
+    await run(m, new_id(), new_id(), ["npm", "test"])
+    await run(m, new_id(), new_id(), ["npm", "test"])
+    d.networks["aether-sandbox-x"] = {
+        "Name": "aether-sandbox-x",
+        "Labels": {"aether.managed": "true", "aether.workspace": new_id()},
+        "members": set(),
+    }
+    assert await m.sweep_all() == 2
+    assert d.containers == {} and d.networks == {}
+
+
+class UnreachableDocker(FakeDocker):
+    """docker-socket-proxy stopped (doc 11 §10): every Docker API call fails to connect."""
+
+    def list_managed(self, labels: dict[str, str] | None = None) -> list[dict[str, Any]]:
+        import requests
+
+        raise requests.exceptions.ConnectionError("Failed to resolve 'docker-socket-proxy'")
+
+
+async def test_docker_unreachable_is_an_upstream_problem(storage: Storage) -> None:
+    m = manager(storage, UnreachableDocker())
+    with pytest.raises(Upstream, match="Docker API"):
+        await run(m, new_id(), new_id(), ["true"])
+
+
+async def test_reset_workspace_removes_every_container_of_the_workspace_only(storage: Storage) -> None:
+    d = FakeDocker()
+    m = manager(storage, d, max_per_project=4)
+    wid, other = new_id(), new_id()
+    await run(m, wid, new_id(), ["true"])
+    await run(m, wid, new_id(), ["true"])
+    await run(m, other, new_id(), ["true"])
+    await m.reset_workspace(wid)
+    assert [c["Labels"]["aether.workspace"] for c in d.containers.values()] == [other]
+    assert (await run(m, wid, new_id(), ["true"])).exit_code == 0  # not torn down: it works again

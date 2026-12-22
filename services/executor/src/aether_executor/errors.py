@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 
 class ProblemError(Exception):
     status = 500
     code = "INTERNAL"
     title = "Internal error"
+
+    headers: ClassVar[dict[str, str] | None] = None  # sent with the problem response (e.g. Retry-After)
 
     def __init__(self, detail: str) -> None:
         super().__init__(detail)
@@ -62,3 +66,22 @@ class RunNotActive(ProblemError):
 
 class Upstream(ProblemError):
     status, code, title = 502, "UPSTREAM_ERROR", "Upstream error"
+
+
+class InstallFailed(ProblemError):
+    """M3d (I3): the profile's install, run before a fresh suite, did not exit 0; no evidence is recorded."""
+
+    status, code, title = 409, "INSTALL_FAILED", "Install failed"
+
+
+class DiskWatermark(ProblemError):
+    """doc 11 §9: the data volume is above the watermark; provisioning waits (the control plane retries 5xx)."""
+
+    status, code, title = 507, "DISK_WATERMARK", "Insufficient storage"
+
+
+class SandboxBusy(ProblemError):
+    """doc 11 §9: no sandbox slot (global, per-project, memory or CPU) even after evicting idle containers."""
+
+    status, code, title = 429, "SANDBOX_BUSY", "Sandbox capacity reached"
+    headers: ClassVar[dict[str, str] | None] = {"Retry-After": "10"}

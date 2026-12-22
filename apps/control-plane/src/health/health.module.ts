@@ -1,8 +1,9 @@
 import { Body, Controller, Get, HttpCode, Inject, Injectable, Module, Post, Req, Res } from '@nestjs/common';
 import { assertContract, type WorkerHeartbeat } from '@aether/contracts';
 import type { Queue } from 'bullmq';
-import { gt, sql } from 'drizzle-orm';
+import { eq, gt, sql } from 'drizzle-orm';
 import type { Request, Response } from 'express';
+import { AuditService } from '../audit/audit.service.js';
 import { Auth } from '../auth/auth.types.js';
 import { CapabilityTokensService } from '../auth/capability-tokens.service.js';
 import { problems } from '../common/problem.js';
@@ -14,13 +15,48 @@ import * as R from '../openapi/responses.js';
 
 const WORKER_STALE_MS = 60_000;
 
+/** doc 11 §9: the executor's default disk watermark, when its heartbeat does not name its own. */
+const DEFAULT_DISK_WATERMARK_PCT = 85;
+
+const diskPct = (meta: Record<string, unknown> | null | undefined, key: string): number | null =>
+  typeof meta?.[key] === 'number' ? meta[key] : null;
+
 @Injectable()
 export class WorkersService {
-  constructor(@Inject(DB) private readonly db: Db) {}
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly audit: AuditService,
+  ) {}
 
+  /**
+   * Records the heartbeat. An executor whose data volume crosses its disk watermark (doc 11 §9: provisioning stops)
+   * is audited once as `executor.disk_watermark`, and once as `executor.disk_recovered` when it goes back below: the
+   * PO's alert until notifications exist.
+   */
   async heartbeat(hb: WorkerHeartbeat): Promise<void> {
     const values = { ...hb, meta: hb.meta ?? null, lastSeenAt: new Date() };
-    await this.db.insert(workerHeartbeats).values(values).onConflictDoUpdate({ target: workerHeartbeats.workerId, set: values });
+    await this.db.transaction(async (tx) => {
+      const [prev] = await tx
+        .select({ meta: workerHeartbeats.meta })
+        .from(workerHeartbeats)
+        .where(eq(workerHeartbeats.workerId, hb.workerId))
+        .for('update');
+      await tx.insert(workerHeartbeats).values(values).onConflictDoUpdate({ target: workerHeartbeats.workerId, set: values });
+      if (hb.kind !== 'executor') return;
+      const now = diskPct(hb.meta, 'diskUsedPct');
+      if (now === null) return;
+      const mark = diskPct(hb.meta, 'diskWatermarkPct') ?? DEFAULT_DISK_WATERMARK_PCT;
+      const before = diskPct(prev?.meta, 'diskUsedPct');
+      const wasAbove = before !== null && before >= (diskPct(prev?.meta, 'diskWatermarkPct') ?? DEFAULT_DISK_WATERMARK_PCT);
+      const isAbove = now >= mark;
+      if (isAbove === wasAbove) return;
+      await this.audit.append(tx, {
+        actor: { type: 'service', service: 'executor' },
+        action: isAbove ? 'executor.disk_watermark' : 'executor.disk_recovered',
+        subject: { type: 'executor', id: hb.workerId },
+        data: { workerId: hb.workerId, diskUsedPct: now, watermarkPct: mark },
+      });
+    });
   }
 
   async live(): Promise<{ agent_runtime: number; executor: number }> {

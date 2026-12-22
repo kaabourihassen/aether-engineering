@@ -257,6 +257,58 @@ class WorkspaceProvisionResult(BaseModel):
     host_path: Annotated[str, Field(alias="hostPath", min_length=1)]
 
 
+class Item(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    workspace_id: Annotated[UUID, Field(alias="workspaceId")]
+    status: Literal[
+        "PROVISIONING",
+        "READY",
+        "IN_USE",
+        "SUSPENDED",
+        "TEARING_DOWN",
+        "DELETED",
+        "ERROR",
+    ]
+
+
+class WorkspaceStateList(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    items: Annotated[list[Item], Field(max_length=10000)]
+
+
+class Orphan(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    workspace_id: Annotated[UUID, Field(alias="workspaceId")]
+    branch: Annotated[str | None, Field(max_length=255)] = None
+    head_sha: Annotated[
+        str | None, Field(alias="headSha", pattern="^[0-9a-f]{40}$")
+    ] = None
+    unpushed_commits: Annotated[int, Field(alias="unpushedCommits", ge=0)]
+    dirty: bool
+    action: Literal["removed", "kept"]
+
+
+class ReconciliationReport(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    worker_id: Annotated[str, Field(alias="workerId", max_length=200, min_length=1)]
+    startup: bool
+    containers_removed: Annotated[int, Field(alias="containersRemoved", ge=0)]
+    missing: Annotated[list[UUID], Field(max_length=10000)]
+    orphans: Annotated[list[Orphan], Field(max_length=10000)]
+
+
 class FilesReadRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -527,6 +579,12 @@ class RunSuiteRequest(BaseModel):
         populate_by_name=True,
     )
     suite: Annotated[str, Field(pattern="^[a-z][a-z0-9-]{0,31}$")]
+    fresh: Annotated[
+        bool | None,
+        Field(
+            description="Remove the gitignored files and run the profile's install before the suite (M3d, I3); absent means true. false skips both; the record then says freshInstall=false."
+        ),
+    ] = None
 
 
 class ArtifactRef(BaseModel):
@@ -584,6 +642,13 @@ class TestRunRecord(BaseModel):
         Field(
             alias="scriptsChanged",
             description="package.json scripts differ from the workspace's base: the suite's command may not be what it was.",
+        ),
+    ]
+    fresh_install: Annotated[
+        bool,
+        Field(
+            alias="freshInstall",
+            description="The gitignored files were removed and the profile's install exited 0 in this call, before the suite: a tampered node_modules (or any ignored file) cannot have shaped the result.",
         ),
     ]
     artifacts: Artifacts1

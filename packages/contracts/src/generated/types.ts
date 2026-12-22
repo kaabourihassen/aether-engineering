@@ -43,6 +43,11 @@ export type Argv = [string, ...string[]];
 export type WorkspaceMode = 'write' | 'read_only';
 /**
  * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "WorkspaceStatus".
+ */
+export type WorkspaceStatus = 'PROVISIONING' | 'READY' | 'IN_USE' | 'SUSPENDED' | 'TEARING_DOWN' | 'DELETED' | 'ERROR';
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
  * via the `definition` "Sha256".
  */
 export type Sha256 = string;
@@ -1273,6 +1278,47 @@ export interface WorkspaceProvisionResult {
   hostPath: string;
 }
 /**
+ * GET /internal/v1/workspaces (executor only): every workspace that is not DELETED, for reconciliation (doc 11 §9).
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "WorkspaceStateList".
+ */
+export interface WorkspaceStateList {
+  /**
+   * @maxItems 10000
+   */
+  items: {
+    workspaceId: Uuid;
+    status: WorkspaceStatus;
+  }[];
+}
+/**
+ * POST /internal/v1/workspaces/reconciliation: what an executor pass found (doc 11 §9). Orphan worktrees with unpushed commits or uncommitted changes are kept.
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "ReconciliationReport".
+ */
+export interface ReconciliationReport {
+  workerId: string;
+  startup: boolean;
+  containersRemoved: number;
+  /**
+   * @maxItems 10000
+   */
+  missing: Uuid[];
+  /**
+   * @maxItems 10000
+   */
+  orphans: {
+    workspaceId: Uuid;
+    branch?: string;
+    headSha?: GitSha;
+    unpushedCommits: number;
+    dirty: boolean;
+    action: 'removed' | 'kept';
+  }[];
+}
+/**
  * This interface was referenced by `AetherContracts`'s JSON-Schema
  * via the `definition` "FilesReadRequest".
  */
@@ -1484,6 +1530,10 @@ export interface GitCommitResult {
  */
 export interface RunSuiteRequest {
   suite: string;
+  /**
+   * Remove the gitignored files and run the profile's install before the suite (M3d, I3); absent means true. false skips both; the record then says freshInstall=false.
+   */
+  fresh?: boolean;
 }
 /**
  * This interface was referenced by `AetherContracts`'s JSON-Schema
@@ -1523,6 +1573,10 @@ export interface TestRunRecord {
    * package.json scripts differ from the workspace's base: the suite's command may not be what it was.
    */
   scriptsChanged: boolean;
+  /**
+   * The gitignored files were removed and the profile's install exited 0 in this call, before the suite: a tampered node_modules (or any ignored file) cannot have shaped the result.
+   */
+  freshInstall: boolean;
   artifacts: {
     stdout: ArtifactRef;
     stderr: ArtifactRef;
