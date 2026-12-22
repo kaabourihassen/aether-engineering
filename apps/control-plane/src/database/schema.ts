@@ -478,6 +478,8 @@ export const workspaces = pgTable('workspaces', {
   branch: text('branch').notNull(),
   baseSha: text('base_sha').notNull(),
   headSha: text('head_sha'),
+  commitsAhead: integer('commits_ahead').notNull().default(0), // M3e: as the executor last reported (IN-63)
+  headDirty: boolean('head_dirty').notNull().default(false),
   hostPath: text('host_path').notNull(),
   sandboxImage: text('sandbox_image').notNull(),
   containerId: text('container_id'),

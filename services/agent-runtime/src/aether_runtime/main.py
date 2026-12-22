@@ -9,13 +9,15 @@ import signal
 from pathlib import Path
 from typing import Any
 
+import httpx
 from aether_contracts import WorkerHeartbeat
 from bullmq import Job, Worker
 
 from aether_runtime import __version__
 from aether_runtime.agents.registry import DEFAULT_AGENTS_DIR, AgentRegistry
 from aether_runtime.clients.control_plane import ControlPlaneClient
-from aether_runtime.llm import AnthropicModelClient
+from aether_runtime.clients.executor import TIMEOUT as EXECUTOR_TIMEOUT
+from aether_runtime.llm import AnthropicModelClient, ModelClient, ScriptedModelClient
 from aether_runtime.memory import MemoryIndexer, TeiEmbedder
 from aether_runtime.redaction import setup_logging
 from aether_runtime.settings import Settings
@@ -52,11 +54,21 @@ async def main() -> None:
     setup_logging(settings.log_level)
     setup_tracing("aether-agent-runtime", settings.otel_endpoint)
     client = ControlPlaneClient(settings.control_plane_url, settings.service_token)
-    model = AnthropicModelClient(settings.anthropic_api_key) if settings.anthropic_api_key else None
+    model: ModelClient | None
+    if settings.llm_fake_script:
+        model = ScriptedModelClient.load(settings.llm_fake_script)
+        log.warning("scripted LLM: test use only (LLM_FAKE_SCRIPT=%s)", settings.llm_fake_script)
+    else:
+        model = AnthropicModelClient(settings.anthropic_api_key) if settings.anthropic_api_key else None
     if model is None:
         log.warning("no LLM API key configured: LLM agents will end needs_human / LLM_NOT_CONFIGURED")
+    # IN-66: developer agents call the executor workspace API with each run's capability token.
+    executor_http = httpx.AsyncClient(base_url=settings.executor_url, timeout=EXECUTOR_TIMEOUT)
     registry = AgentRegistry.load(
-        settings.agents_dir or DEFAULT_AGENTS_DIR, model=model, context_budget_tokens=settings.context_budget_tokens
+        settings.agents_dir or DEFAULT_AGENTS_DIR,
+        model=model,
+        context_budget_tokens=settings.context_budget_tokens,
+        executor_http=executor_http,
     )
     embedder = (
         TeiEmbedder(settings.embeddings_url, settings.embedding_model, settings.embedding_query_prefix)
@@ -128,6 +140,7 @@ async def main() -> None:
         memory_task.cancel()
     if embedder is not None:
         await embedder.aclose()
+    await executor_http.aclose()
     await client.aclose()
     shutdown_tracing()
 

@@ -6,7 +6,16 @@ export interface SimResponse {
   body: Record<string, unknown>;
 }
 
+/** IN-58: sandbox runs are claimable only while an executor reports Docker up, so the simulator keeps one alive. */
+export async function executorUp(t: TestApp): Promise<void> {
+  const res = await t.http.post('/internal/v1/workers/heartbeat').set(bearer(t.config.serviceTokens.executor)).send({
+    workerId: 'sim-executor', kind: 'executor', version: '0.1.0', capacity: 4, inFlight: 0, meta: { docker: 'up', running: 0 },
+  });
+  if (res.status >= 300) throw new Error(`executor heartbeat: ${res.status} ${JSON.stringify(res.body)}`);
+}
+
 export async function claim(t: TestApp, runId: string): Promise<string> {
+  await executorUp(t);
   const res = await t.http.post(`/internal/v1/runs/${runId}/claim`).set(bearer(t.config.serviceTokens.agentRuntime)).send({ workerId: 'sim', runtimeVersion: '0.1.0' });
   if (res.status !== 200) throw new Error(`claim ${runId}: ${res.status} ${JSON.stringify(res.body)}`);
   return res.body.capabilityToken as string;

@@ -140,7 +140,10 @@ export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
       .from(tasks)
       .innerJoin(repositories, eq(repositories.id, ws.repositoryId))
       .where(eq(tasks.id, taskId));
-    if (!row?.cloneUrl) return this.setStatus(ws.id, 'PROVISIONING', 'ERROR', { error: 'repository has no source' });
+    if (!row?.cloneUrl) {
+      await this.setStatus(ws.id, 'PROVISIONING', 'ERROR', { error: 'repository has no source' });
+      return;
+    }
     try {
       const result = await this.executor.provision({
         workspaceId: ws.id, repositoryId: ws.repositoryId, projectId: row.projectId, cloneUrl: row.cloneUrl,
@@ -150,12 +153,40 @@ export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
         taskKey: row.taskKey, // the Aether-Task commit trailer (M3c)
       });
       if (result === null) return; // still running on the executor: the reconcile tick submits it again
-      await this.setStatus(ws.id, 'PROVISIONING', 'READY', { baseSha: result.baseSha, headSha: result.baseSha, error: null });
+      // IN-64: READY and the developer run it allows commit together; a failing hook rolls READY back, so the
+      // outbox retry provisions (idempotently) and activates again (final review I3).
+      await this.db.transaction(async (tx) => {
+        if (await this.setStatus(ws.id, 'PROVISIONING', 'READY', { baseSha: result.baseSha, headSha: result.baseSha, error: null }, tx)) {
+          await this.hooks.workspaceReady(tx, taskId);
+        }
+      });
     } catch (err) {
       if (!(err instanceof ExecutorRejected)) throw err;
       this.logger.warn(`workspace ${ws.id} provisioning refused: ${err.detail}`);
       await this.setStatus(ws.id, 'PROVISIONING', 'ERROR', { error: err.detail });
     }
+  }
+
+  /**
+   * M3e (IN-63): asks the executor for the task branch's current head and stores it on the workspace row, where the
+   * T5 guards read it. Called outside any transaction (a network call). Null when the task has no READY/IN_USE
+   * workspace or the executor cannot say; the stored values are then left as they were.
+   */
+  async refreshHead(taskId: string): Promise<{ headSha: string; ahead: number; dirty: boolean } | null> {
+    const ws = await this.writeWorkspaceOf(taskId);
+    if (!ws || (ws.status !== 'READY' && ws.status !== 'IN_USE')) return null;
+    let state;
+    try {
+      state = await this.executor.gitState(ws.id);
+    } catch (err) {
+      this.logger.warn(`head of workspace ${ws.id} unavailable: ${String(err)}`);
+      return null;
+    }
+    await this.db
+      .update(workspaces)
+      .set({ headSha: state.headSha, commitsAhead: state.ahead, headDirty: state.dirty, updatedAt: new Date() })
+      .where(eq(workspaces.id, ws.id));
+    return { headSha: state.headSha, ahead: state.ahead, dirty: state.dirty };
   }
 
   /** The `workspace.teardown` effect: removes the worktree on the executor, then marks the workspace DELETED. */
@@ -172,11 +203,13 @@ export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Compare-and-set on status, so a late effect never overwrites a newer state (e.g. READY after a teardown). */
-  private async setStatus(id: string, from: WorkspaceStatus, to: WorkspaceStatus, set: Partial<WorkspaceRow> = {}): Promise<void> {
-    await this.db
+  private async setStatus(id: string, from: WorkspaceStatus, to: WorkspaceStatus, set: Partial<WorkspaceRow> = {}, tx?: Tx): Promise<boolean> {
+    const changed = await (tx ?? this.db)
       .update(workspaces)
       .set({ ...set, status: to, updatedAt: new Date(), version: sql`${workspaces.version} + 1` })
-      .where(and(eq(workspaces.id, id), eq(workspaces.status, from)));
+      .where(and(eq(workspaces.id, id), eq(workspaces.status, from)))
+      .returning({ id: workspaces.id });
+    return changed.length > 0;
   }
 
   /**

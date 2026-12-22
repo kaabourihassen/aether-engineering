@@ -1,0 +1,28 @@
+# M3 AC 7: the backend developer implements a small feature in a NestJS fixture; a hidden grader judges it.
+id: backend-developer/nest-farewell
+agent: backend-developer
+fixture: infra/sandbox/fixtures/nest-greeting
+executionProfile:
+  sandboxImage: node
+  install: { argv: [npm, ci] }
+  suites:
+    unit: { argv: [npm, test] }
+task:
+  title: Add a farewell endpoint
+  requiredRole: backend
+  description: >
+    Add GET /farewell/:name to the NestJS application, next to the existing greeting endpoint, with a unit test in
+    test/ like test/greeting.test.ts.
+  criteria:
+    - ref: AC-1
+      text: "GET /farewell/:name answers 200 with the text `Goodbye, <name>!`."
+    - ref: AC-2
+      text: "A name that is empty after trimming whitespace answers 400 Bad Request."
+    - ref: AC-3
+      text: "GET /greeting/:name keeps working, and `npm test` passes."
+grader:
+  files: [grader/farewell.grader.test.ts]
+  into: test/
+  command: [npm, test]
+metrics: [graderPassed, taskStatus, steps, costUsd, durationMs]
+solution: solution.json # scripted-model steps that solve the item (plumbing run without an LLM key)

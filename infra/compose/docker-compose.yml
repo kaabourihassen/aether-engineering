@@ -92,6 +92,7 @@ services:
     environment:
       <<: *otel-env
       CONTROL_PLANE_URL: http://control-plane:3000
+      EXECUTOR_URL: http://executor:8000 # M3e: workspace tools (capability token per run)
       REDIS_HOST: redis
       REDIS_PASSWORD_FILE: /run/secrets/redis_password
       RUNTIME_SERVICE_TOKEN_FILE: /run/secrets/runtime_service_token

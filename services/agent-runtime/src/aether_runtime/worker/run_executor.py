@@ -12,6 +12,7 @@ from aether_runtime import __version__
 from aether_runtime.agents.base import AgentError, LeaseLost, RunCancelled, RunContext, RunPaused
 from aether_runtime.agents.registry import DEFAULT_AGENTS_DIR, AgentRegistry
 from aether_runtime.clients.control_plane import ControlPlaneClient, ControlPlaneError, ControlPlaneUnavailable
+from aether_runtime.clients.executor import ExecutorUnavailable
 from aether_runtime.llm import LlmUnavailable
 from aether_runtime.memory import Embedder, MemoryClient, MemoryUnavailable, UnconfiguredEmbedder
 from aether_runtime.telemetry import context_from_traceparent
@@ -74,7 +75,7 @@ class RunExecutor:
             self._client, run_id, claim.capability_token, float(claim.lease.heartbeat_interval_sec), progress
         )
         memory = MemoryClient(self._client, lambda: lease.token, self._embedder)
-        ctx = RunContext(spec, sink.emit, lease, memory=memory)
+        ctx = RunContext(spec, sink.emit, lease, memory=memory, capability_token=lambda: lease.token)
         ctx_holder["ctx"] = ctx
 
         await lease.beat()  # first heartbeat immediately: CLAIMED → RUNNING
@@ -117,6 +118,9 @@ class RunExecutor:
         except MemoryUnavailable as exc:
             await _stop(lease, sink)
             return await self._report_infra_failure(run_id, lease.token, "MEMORY_UNAVAILABLE", str(exc), extra)
+        except ExecutorUnavailable as exc:
+            await _stop(lease, sink)
+            return await self._report_infra_failure(run_id, lease.token, "EXECUTOR_UNAVAILABLE", str(exc), extra)
         except Exception as exc:
             log.exception("run %s crashed", run_id, extra=extra)
             status = "failed"

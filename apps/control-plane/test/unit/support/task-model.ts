@@ -24,6 +24,8 @@ const mostly = (p = 0.85) =>
 export function arbEvidence(): fc.Arbitrary<EvidenceFacts> {
   return fc.record({
     headSha: sha(),
+    commitsAhead: fc.oneof({ arbitrary: fc.integer({ min: 1, max: 5 }), weight: 9 }, { arbitrary: fc.constant(0), weight: 1 }),
+    worktreeDirty: mostly(0.1),
     testRunsGreenOnHead: mostly(),
     prExistsOnHead: mostly(),
     review: fc.option(

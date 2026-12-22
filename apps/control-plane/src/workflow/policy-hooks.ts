@@ -17,6 +17,12 @@ export type ApprovalDecidedHook = (tx: Tx, approval: ApprovalRow) => Promise<voi
 export type RunCompletedHook = (tx: Tx, run: AgentRunRow) => Promise<void>;
 /** Inside the transition's transaction, after the task row is updated. */
 export type TaskTransitionedHook = (tx: Tx, task: TaskRow, from: TaskStatus) => Promise<void>;
+/** Inside claim()'s transaction (savepoint), after a QUEUED run became CLAIMED. A 4xx is audited, never fails the claim. */
+export type RunClaimedHook = (tx: Tx, run: AgentRunRow) => Promise<void>;
+/** Before complete()'s transaction, outside any transaction: for network work a completing hook then reads (IN-64). */
+export type BeforeCompleteHook = (run: AgentRunRow, result: AgentRunResult) => Promise<void>;
+/** In its own transaction, after a task's write workspace became READY (IN-64). */
+export type WorkspaceReadyHook = (tx: Tx, taskId: string) => Promise<void>;
 /** A dispatched `workflow:<type>` outbox effect (after commit, outside any transaction). A throw makes the relay retry. */
 export type EffectHandler = (payload: Record<string, unknown>) => Promise<void>;
 
@@ -31,6 +37,36 @@ export class WorkflowHooks {
   private readonly completed: RunCompletedHook[] = [];
   private readonly transitioned: TaskTransitionedHook[] = [];
   private readonly effects = new Map<string, EffectHandler>();
+  private readonly claimed: RunClaimedHook[] = [];
+  private readonly beforeCompleting: BeforeCompleteHook[] = [];
+  private readonly ready: WorkspaceReadyHook[] = [];
+
+  onRunClaimed(hook: RunClaimedHook): () => void {
+    this.claimed.push(hook);
+    return () => this.claimed.splice(this.claimed.indexOf(hook), 1);
+  }
+
+  onBeforeComplete(hook: BeforeCompleteHook): () => void {
+    this.beforeCompleting.push(hook);
+    return () => this.beforeCompleting.splice(this.beforeCompleting.indexOf(hook), 1);
+  }
+
+  onWorkspaceReady(hook: WorkspaceReadyHook): () => void {
+    this.ready.push(hook);
+    return () => this.ready.splice(this.ready.indexOf(hook), 1);
+  }
+
+  async runClaimed(tx: Tx, run: AgentRunRow): Promise<void> {
+    for (const hook of [...this.claimed]) await hook(tx, run);
+  }
+
+  async beforeComplete(run: AgentRunRow, result: AgentRunResult): Promise<void> {
+    for (const hook of [...this.beforeCompleting]) await hook(run, result);
+  }
+
+  async workspaceReady(tx: Tx, taskId: string): Promise<void> {
+    for (const hook of [...this.ready]) await hook(tx, taskId);
+  }
 
   onRunCompleting(hook: RunCompletingHook): () => void {
     this.completing.push(hook);

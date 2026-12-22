@@ -1,4 +1,4 @@
-"""A generic LLM-backed agent (M2b): one schema-forced completion (+ bounded repair) per step. Tools come in M2c/M2d."""
+"""A generic LLM-backed agent (M2b): one schema-forced completion (+ bounded repair) per step."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from aether_contracts import output_schema
 from aether_runtime.agents.base import AgentError, BaseAgent, RunContext
 from aether_runtime.agents.files import AgentFile
 from aether_runtime.agents.template import TemplateError, render
-from aether_runtime.llm import LlmFatal, ModelClient, ModelRefused, ModelResponse, structured_complete
+from aether_runtime.llm import LlmFatal, ModelClient, ModelRefused, ModelResponse, ToolSpec, structured_complete
 from aether_runtime.llm.anthropic_adapter import MAX_TOKENS_NON_STREAMING
 from aether_runtime.memory.context import build_memory_block, memory_query
 
@@ -85,9 +85,8 @@ class LlmAgent(BaseAgent):
         except TemplateError as e:
             raise AgentError("failed", "FATAL", "PROMPT_RENDER_ERROR", str(e)) from e
 
-    async def complete(self, ctx: RunContext, user: str, *, extra_system: list[str] | None = None) -> dict[str, Any]:
-        ctx.next_step()
-        system = [*self.system(ctx), *(extra_system or [])]
+    def preflight(self, ctx: RunContext) -> tuple[str, int, str]:
+        """The model, max_tokens and effort of the next call, after the price, cost and output-token checks."""
         policy = ctx.spec.agent.model_policy
         if policy.models is None:
             raise AgentError("failed", "FATAL", "MODEL_NOT_RESOLVED", f"no model resolved for alias {policy.primary}")
@@ -100,6 +99,20 @@ class LlmAgent(BaseAgent):
         remaining = ctx.spec.limits.max_output_tokens - ctx.total_output_tokens()
         if remaining <= 0:
             raise ctx.limit_error("MAX_OUTPUT_TOKENS")
+        return model, min(MAX_TOKENS_NON_STREAMING, remaining), policy.effort or DEFAULT_EFFORT
+
+    async def complete(
+        self,
+        ctx: RunContext,
+        user: str,
+        *,
+        extra_system: list[str] | None = None,
+        history: list[dict[str, Any]] | None = None,
+        tools: list[ToolSpec] | None = None,
+    ) -> dict[str, Any]:
+        ctx.next_step()
+        system = [*self.system(ctx), *(extra_system or [])]
+        model, max_tokens, effort = self.preflight(ctx)
         try:
             return await structured_complete(
                 _Guarded(self._model, ctx),
@@ -107,9 +120,11 @@ class LlmAgent(BaseAgent):
                 system=system,
                 user=user,
                 schema=output_schema(ctx.spec.agent.output_schema),
-                max_tokens=min(MAX_TOKENS_NON_STREAMING, remaining),
-                effort=policy.effort or DEFAULT_EFFORT,
+                max_tokens=max_tokens,
+                effort=effort,
                 on_call=ctx.record_llm_call,
+                history=history,
+                tools=tools,
             )
         except ModelRefused as e:
             raise AgentError("needs_human", "AGENT_BLOCKED", "MODEL_REFUSAL", str(e)) from e

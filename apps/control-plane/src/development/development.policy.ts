@@ -1,0 +1,175 @@
+import { assertContract, type AgentRunResult, ContractViolationError } from '@aether/contracts';
+import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
+import { and, asc, eq, inArray } from 'drizzle-orm';
+import type { Actor } from '../audit/audit-hash.js';
+import { ProblemException, problems } from '../common/problem.js';
+import { DB, type Db, type Tx } from '../database/database.module.js';
+import { acceptanceCriteria, type AgentRunRow, agentRuns, agents, assignments, projects, repositories, type TaskRow, tasks, workspaces } from '../database/schema.js';
+import { countRuns, UNFINISHED_RUN } from '../planning/plan-runs.service.js';
+import { RunsService } from '../runs/runs.service.js';
+import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
+import { WorkflowService } from '../workflow/workflow.service.js';
+import { WorkspacesService } from '../workspaces/workspaces.service.js';
+
+const isReport = (output: unknown): boolean => {
+  try {
+    assertContract('ImplementationReport', output);
+    return true;
+  } catch (e) {
+    if (e instanceof ContractViolationError) return false;
+    throw e;
+  }
+};
+
+export const DEVELOPMENT_ACTOR: Actor = { type: 'system', component: 'development' };
+const PURPOSE = 'implementation';
+const ACTIVE_STATUSES = ['ASSIGNED', 'IN_PROGRESS'] as const;
+const MESSAGE_MAX = 4000; // RunError.message maxLength
+const clip = (m: string) => m.slice(0, MESSAGE_MAX);
+/** A 4xx transition refusal as one message, guard reasons included. */
+const refusalMessage = (e: ProblemException) =>
+  clip([e.detail ?? e.message, ...((e.extra.errors as Array<{ path: string; message: string }> | undefined)?.map((x) => `${x.path}: ${x.message}`) ?? [])].join('\n'));
+
+/**
+ * Developer runs (IN-64, doc 05 §4 task.ready → developer, doc 12 T4/T5/T21):
+ * - one `implementation` run per task at a time, started when the task is ASSIGNED (or back IN_PROGRESS) and its
+ *   write workspace is READY, for the task's author agent;
+ * - T4 (ASSIGNED → IN_PROGRESS) when that run is claimed;
+ * - on success: the head is refreshed from the executor first (503 while it cannot answer, so the runtime retries);
+ *   the report must be a valid ImplementationReport, then T5 is judged on the executor's head and the
+ *   signed test runs (IN-63), never on the report's claims; a refused T5 fails the run (IMPLEMENTATION_INCOMPLETE);
+ * - any other final outcome blocks the task (T21) with the error code, for the PO to unblock (T22 starts a new run).
+ */
+@Injectable()
+export class DevelopmentPolicy implements OnModuleInit {
+  private readonly logger = new Logger(DevelopmentPolicy.name);
+
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly hooks: WorkflowHooks,
+    private readonly runs: RunsService,
+    private readonly workflow: WorkflowService,
+    private readonly workspaces: WorkspacesService,
+  ) {}
+
+  onModuleInit(): void {
+    this.hooks.onTaskTransitioned(async (tx, task) => {
+      if ((ACTIVE_STATUSES as readonly string[]).includes(task.status)) await this.activate(tx, task.id);
+    });
+    this.hooks.onWorkspaceReady((tx, taskId) => this.activate(tx, taskId).then(() => undefined));
+    this.hooks.onRunClaimed((tx, run) => this.onClaimed(tx, run));
+    this.hooks.onBeforeComplete((run, result) => this.beforeComplete(run, result));
+    this.hooks.onRunCompleting((tx, run, result) => this.onCompleting(tx, run, result));
+    this.hooks.onRunCompleted((tx, run) => this.onCompleted(tx, run));
+  }
+
+  /** Starts the task's implementation run when everything it needs is there; otherwise does nothing. */
+  async activate(tx: Tx, taskId: string): Promise<AgentRunRow | null> {
+    const [task] = await tx.select().from(tasks).where(eq(tasks.id, taskId)).for('update');
+    if (!task || task.kind !== 'task' || !(ACTIVE_STATUSES as readonly string[]).includes(task.status)) return null;
+    const [ws] = await tx
+      .select()
+      .from(workspaces)
+      .where(and(eq(workspaces.taskId, taskId), eq(workspaces.mode, 'write'), eq(workspaces.status, 'READY')))
+      .limit(1);
+    if (!ws) return null;
+    const [author] = await tx
+      .select({ key: agents.key })
+      .from(assignments)
+      .innerJoin(agents, eq(agents.id, assignments.agentId))
+      .where(and(eq(assignments.taskId, taskId), eq(assignments.role, 'author'), eq(assignments.active, true), eq(agents.roleClass, 'developer')))
+      .limit(1);
+    if (!author) return null;
+    const [unfinished] = await tx
+      .select({ id: agentRuns.id })
+      .from(agentRuns)
+      .where(and(eq(agentRuns.taskId, taskId), eq(agentRuns.purpose, PURPOSE), inArray(agentRuns.status, [...UNFINISHED_RUN])))
+      .limit(1);
+    if (unfinished) return null;
+    const n = await countRuns(tx, `${PURPOSE}:${taskId}`);
+    return this.runs.createForWorkflow(
+      tx,
+      { agentKey: author.key, purpose: PURPOSE, projectId: task.projectId, taskId, idempotencyKey: `${PURPOSE}:${taskId}:${n + 1}`, input: await this.input(tx, task, ws) },
+      DEVELOPMENT_ACTOR,
+    );
+  }
+
+  private async input(tx: Tx, task: TaskRow, ws: typeof workspaces.$inferSelect): Promise<Record<string, unknown>> {
+    const [repo] = await tx
+      .select({ fullName: repositories.fullName, defaultBranch: repositories.defaultBranch, profile: repositories.executionProfile })
+      .from(repositories)
+      .where(eq(repositories.id, ws.repositoryId));
+    const [project] = await tx.select({ name: projects.name, key: projects.key }).from(projects).where(eq(projects.id, task.projectId));
+    // The suites T5 needs green (IN-63), so the agent's own verify checks the same set.
+    const suites = Object.keys((repo!.profile as { suites?: Record<string, unknown> }).suites ?? {}).sort();
+    const criteria = await tx
+      .select({ id: acceptanceCriteria.id, ref: acceptanceCriteria.ref, text: acceptanceCriteria.text })
+      .from(acceptanceCriteria)
+      .where(eq(acceptanceCriteria.taskId, task.id))
+      .orderBy(asc(acceptanceCriteria.position));
+    return {
+      context: {
+        project: { name: project!.name, key: project!.key }, // the constitution renders them
+        task: { key: task.key, title: task.title },
+        repository: { full_name: repo!.fullName },
+        workspace: { branch: ws.branch },
+      },
+      taskId: task.id,
+      title: task.title,
+      description: task.description ?? '',
+      criteria,
+      spec: task.spec ?? {},
+      workspace: { id: ws.id, branch: ws.branch, baseRef: repo!.defaultBranch, suites },
+      deliveryMode: 'local', // M3: no push, no PR
+    };
+  }
+
+  private async onClaimed(tx: Tx, run: AgentRunRow): Promise<void> {
+    if (run.purpose !== PURPOSE || !run.taskId) return;
+    const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
+    if (task?.status !== 'ASSIGNED') return;
+    await this.workflow.transition({ taskId: task.id, to: 'IN_PROGRESS', actor: DEVELOPMENT_ACTOR, expectedVersion: task.version, reason: `run ${run.id} claimed` }, tx);
+  }
+
+  private async beforeComplete(run: AgentRunRow, result: AgentRunResult): Promise<void> {
+    if (run.purpose !== PURPOSE || !run.taskId || result.status !== 'succeeded') return;
+    if (!isReport(result.output)) return; // fails REPORT_INVALID in the transaction; the head does not matter
+    // Without the current head T5 cannot be judged: refuse the completion (503) so the runtime retries it, rather
+    // than judging a stale head or failing a run whose work may be done (final review I2).
+    if (!(await this.workspaces.refreshHead(run.taskId))) {
+      throw problems.unavailable('the executor could not report the workspace head; send the completion again later');
+    }
+  }
+
+  private async onCompleting(tx: Tx, run: AgentRunRow, result: AgentRunResult): Promise<{ error?: RunError } | void> {
+    if (run.purpose !== PURPOSE || !run.taskId) return;
+    try {
+      assertContract('ImplementationReport', result.output);
+    } catch (e) {
+      if (e instanceof ContractViolationError) return { error: { class: 'OUTPUT_SCHEMA_VIOLATION', code: 'REPORT_INVALID', message: clip(e.message) } };
+      throw e;
+    }
+    const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
+    if (!task) return;
+    try {
+      await this.workflow.transition(
+        { taskId: task.id, to: 'IMPLEMENTATION_COMPLETE', actor: { type: 'agent', agent: run.agentKey, runId: run.id }, expectedVersion: task.version, reason: `run ${run.id}` },
+        tx,
+      );
+    } catch (e) {
+      if (e instanceof ProblemException && e.getStatus() < 500) {
+        return { error: { class: 'AGENT_BLOCKED', code: 'IMPLEMENTATION_INCOMPLETE', message: refusalMessage(e) } };
+      }
+      throw e;
+    }
+  }
+
+  private async onCompleted(tx: Tx, run: AgentRunRow): Promise<void> {
+    if (run.purpose !== PURPOSE || !run.taskId || run.status === 'SUCCEEDED') return;
+    const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
+    if (!task || !(ACTIVE_STATUSES as readonly string[]).includes(task.status)) return;
+    const code = (run.error as { code?: string } | null)?.code ?? 'UNKNOWN';
+    this.logger.warn(`implementation run ${run.id} ended ${run.status} (${code}): blocking task ${task.id}`);
+    await this.workflow.transition({ taskId: task.id, to: 'BLOCKED', actor: DEVELOPMENT_ACTOR, expectedVersion: task.version, reason: `implementation run ${run.status}: ${code}` }, tx);
+  }
+}

@@ -85,8 +85,11 @@ class RunContext:
         *,
         clock: Callable[[], float] = time.monotonic,
         memory: MemoryClient | None = None,
+        capability_token: Callable[[], str] | None = None,
     ) -> None:
         self.spec = spec
+        # IN-65: the run's current capability token (the lease keeper renews it), for executor calls.
+        self.capability_token = capability_token
         # Scoped memory search (IN-27): only for runs allowed memory.search, and only when embeddings are configured.
         self.memory = memory if "memory.search" in spec.allowed_tools else None
         self.step = 0

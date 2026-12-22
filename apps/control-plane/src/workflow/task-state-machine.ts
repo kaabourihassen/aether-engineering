@@ -10,6 +10,9 @@ import type { ActorClass } from './actor-class.js';
 
 export interface EvidenceFacts {
   headSha: string;
+  /** M3e: commits on the task branch not on its base, and uncommitted changes, as the executor last reported. */
+  commitsAhead: number;
+  worktreeDirty: boolean;
   testRunsGreenOnHead: boolean;
   prExistsOnHead: boolean;
   review: { outcome: string; headSha: string; reviewer: string; author: string; blockingFindings: number } | null;
@@ -113,6 +116,8 @@ const projectActive: Guard = (f) => need(!f.projectPaused, 'project is paused');
 const hasAuthor: Guard = (f) => need(f.assignedAuthor !== null, 'no author assignment');
 const hasEvidence: Guard = (f) => need(ev(f) !== null, noEvidence);
 const testsGreen: Guard = (f) => need(ev(f)?.testRunsGreenOnHead === true, 'no green test run on the current head SHA');
+const aheadOfBase: Guard = (f) => need((ev(f)?.commitsAhead ?? 0) >= 1, 'branch has no commit ahead of base');
+const cleanWorktree: Guard = (f) => need(ev(f)?.worktreeDirty === false, 'worktree has uncommitted changes');
 const prOnHead: Guard = (f) => need(ev(f)?.prExistsOnHead === true, 'no pull request on the current head SHA');
 
 const reviewApproved: Guard = (f) => {
@@ -186,7 +191,7 @@ const pmNeedsApproval =
 /** Guards a state requires on entry, re-checked when T22 restores it from BLOCKED. */
 const ENTRY_GUARDS: Partial<Record<TaskStatus, readonly Guard[]>> = {
   READY: READY_GUARDS,
-  IMPLEMENTATION_COMPLETE: [hasEvidence, testsGreen],
+  IMPLEMENTATION_COMPLETE: [hasEvidence, aheadOfBase, cleanWorktree, testsGreen],
   PR_OPEN: [prOnHead],
   REVIEW_APPROVED: [reviewApproved],
   QA_PASSED: [qaPassed],
@@ -203,7 +208,7 @@ const TABLE: readonly TransitionDef[] = [
   { id: 'T2', from: 'PLANNING', to: 'READY', actors: ['TL', 'PO', 'SYS'], guards: READY_GUARDS, effects: [{ type: 'scheduler.notify' }] },
   { id: 'T3', from: 'READY', to: 'ASSIGNED', actors: ['SYS'], guards: [projectActive, hasAuthor], effects: [{ type: 'workspace.provision' }] },
   { id: 'T4', from: 'ASSIGNED', to: 'IN_PROGRESS', actors: ['SYS'], guards: [hasAuthor, hasEvidence], effects: [] },
-  { id: 'T5', from: 'IN_PROGRESS', to: 'IMPLEMENTATION_COMPLETE', actors: ['DEV'], guards: [hasEvidence, testsGreen], effects: [{ type: 'github.pr.ensure' }] },
+  { id: 'T5', from: 'IN_PROGRESS', to: 'IMPLEMENTATION_COMPLETE', actors: ['DEV'], guards: [hasEvidence, aheadOfBase, cleanWorktree, testsGreen], effects: [{ type: 'github.pr.ensure' }] },
   { id: 'T6', from: 'IMPLEMENTATION_COMPLETE', to: 'PR_OPEN', actors: ['SYS'], guards: [prOnHead], effects: [{ type: 'runs.review' }] },
   { id: 'T7', from: 'PR_OPEN', to: 'IN_REVIEW', actors: ['SYS'], guards: [hasEvidence, prOnHead], effects: [] },
   { id: 'T8', from: 'IN_REVIEW', to: 'REVIEW_APPROVED', actors: ['SYS'], guards: [reviewApproved], effects: [{ type: 'runs.qa' }] },

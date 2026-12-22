@@ -1,7 +1,7 @@
 import { Body, Controller, Get, HttpCode, Inject, Injectable, Module, Post, Req, Res } from '@nestjs/common';
 import { assertContract, type WorkerHeartbeat } from '@aether/contracts';
 import type { Queue } from 'bullmq';
-import { eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import type { Request, Response } from 'express';
 import { AuditService } from '../audit/audit.service.js';
 import { Auth } from '../auth/auth.types.js';
@@ -57,6 +57,22 @@ export class WorkersService {
         data: { workerId: hb.workerId, diskUsedPct: now, watermarkPct: mark },
       });
     });
+  }
+
+  /**
+   * IN-58: 'up' only when some executor heartbeat is younger than WORKER_STALE_MS and reports `meta.docker === 'up'`.
+   * Sandbox runs are not dispatched otherwise.
+   */
+  async executorState(): Promise<'up' | 'down'> {
+    const [row] = await this.db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(workerHeartbeats)
+      .where(and(
+        eq(workerHeartbeats.kind, 'executor'),
+        gt(workerHeartbeats.lastSeenAt, new Date(Date.now() - WORKER_STALE_MS)),
+        sql`${workerHeartbeats.meta}->>'docker' = 'up'`,
+      ));
+    return (row?.n ?? 0) > 0 ? 'up' : 'down';
   }
 
   async live(): Promise<{ agent_runtime: number; executor: number }> {
@@ -121,5 +137,5 @@ export class HealthController {
   }
 }
 
-@Module({ controllers: [HealthController], providers: [WorkersService] })
+@Module({ controllers: [HealthController], providers: [WorkersService], exports: [WorkersService] })
 export class HealthModule {}

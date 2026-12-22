@@ -47,7 +47,7 @@ describe('task state machine invariants (doc 12 §3)', () => {
             expect(e?.merge?.approvedByHuman).toBe(true);
           }
           // 4. Evidence.
-          if (decision.to === 'IMPLEMENTATION_COMPLETE') expect(e?.testRunsGreenOnHead).toBe(true);
+          if (decision.to === 'IMPLEMENTATION_COMPLETE') expect([e?.testRunsGreenOnHead, (e?.commitsAhead ?? 0) >= 1, e?.worktreeDirty]).toEqual([true, true, false]);
           if (decision.to === 'QA_PASSED') expect(e?.qa?.allCriteriaVerified).toBe(true);
           // 5. Single author: only the assigned author (DEV) completes implementation.
           if (decision.transition === 'T5') expect(command.actor).toBe('DEV');

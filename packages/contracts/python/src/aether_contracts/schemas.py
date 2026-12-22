@@ -40,3 +40,11 @@ def output_schema(schema_id: str) -> dict[str, Any]:
     if not m or m.group(1) not in defs:
         raise KeyError(f"unknown output schema {schema_id}")
     return copy.deepcopy(_inline(defs[m.group(1)], defs, (m.group(1),)))
+
+
+def request_schema(name: str) -> dict[str, Any]:
+    """A request contract (e.g. ``ExecRequest``) with every reference inlined, usable as a tool input_schema."""
+    defs = _defs()
+    if name not in defs:
+        raise KeyError(f"unknown contract {name}")
+    return copy.deepcopy(_inline(defs[name], defs, (name,)))
