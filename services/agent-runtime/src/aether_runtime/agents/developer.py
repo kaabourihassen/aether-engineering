@@ -12,18 +12,30 @@ import hashlib
 import json
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
+import jsonschema
+from aether_contracts import output_schema
 from langgraph.errors import GraphRecursionError
 
 from aether_runtime.agents.base import AgentError, RunContext
 from aether_runtime.agents.files import AgentFile
 from aether_runtime.agents.llm_agent import DEFAULT_CONTEXT_BUDGET_TOKENS, LlmAgent, _Guarded
 from aether_runtime.clients.executor import ExecutorClient
-from aether_runtime.graphs.tool_loop import LoopDeps, LoopState, build_tool_loop, initial_state, passing_records
+from aether_runtime.graphs.tool_loop import (
+    SUITE_TOOL,
+    LoopDeps,
+    LoopState,
+    build_tool_loop,
+    initial_state,
+    missing_evidence,
+    passing_records,
+)
 from aether_runtime.llm import LlmFatal, ModelClient, ModelRefused, ModelResponse
-from aether_runtime.llm.client import ToolCall
+from aether_runtime.llm.client import ToolCall, ToolSpec
+from aether_runtime.llm.tool_session import SessionResult, ToolResult, ToolSessionClient
 from aether_runtime.tools.workspace import ToolOutcome, WorkspaceTools
 
 PREVIEW_MAX = 4000  # ToolCallFinishedEvent.outputPreview maxLength
@@ -116,6 +128,9 @@ class DeveloperAgent(LlmAgent):
             report["testsExecuted"] = [{"testRunId": str(r["id"]), "suite": suite} for suite, r in passing.items()]
             return report
 
+        if isinstance(self._model, ToolSessionClient):
+            return await self._run_in_session(ctx, self._model, task_input, system, tools, run_tool, status, suites)
+
         deps = LoopDeps(
             first_message=json.dumps(task_input, ensure_ascii=False),
             act=act,
@@ -135,3 +150,142 @@ class DeveloperAgent(LlmAgent):
         if not isinstance(final, dict):
             raise AgentError("failed", "FATAL", "NO_REPORT", "the developer graph ended without a report")
         return final
+
+    async def _run_in_session(
+        self,
+        ctx: RunContext,
+        model_client: ToolSessionClient,
+        task_input: dict[str, Any],
+        system: list[str],
+        tools: WorkspaceTools,
+        run_tool: Callable[[ToolCall], Awaitable[ToolOutcome]],
+        status: Callable[[], Awaitable[dict[str, Any]]],
+        suites: list[str],
+    ) -> dict[str, Any]:
+        """IN-71: Claude Code runs the tool loop; verify, feedback and the verified report stay the platform's."""
+        handler = _SessionHandler(ctx, tools, run_tool)
+        model, _max_tokens, effort = self.preflight(ctx)
+        report_schema = output_schema(ctx.spec.agent.output_schema)
+        session = model_client.open_session(
+            model=model,
+            system=system,
+            effort=effort,
+            handler=handler,
+            max_tool_calls=ctx.spec.limits.max_steps,
+            timeout_s=max(ctx.wall_clock_remaining(), 1.0),
+            on_message=ctx.record_llm_call,  # final review I4: each model message is metered and limited as it comes
+        )
+        async with session:
+            prompt = json.dumps(task_input, ensure_ascii=False)
+            verified: dict[str, Any] | None = None
+            for attempt in range(MAX_VERIFY + 1):
+                ctx.check()
+                result = await self._session_turn(ctx, session, prompt)
+                handler.raise_if_stopped(result.stopped)
+                current = await status()
+                missing = missing_evidence(current, handler.records, suites)
+                if not missing:
+                    verified = current
+                    break
+                if attempt == MAX_VERIFY:
+                    raise AgentError("needs_human", "AGENT_BLOCKED", "VERIFY_FAILED", "; ".join(missing)[:4000])
+                prompt = (
+                    "The platform checked the branch and the task is not finished: "
+                    + "; ".join(missing)
+                    + ". Continue with the tools, then stop when it is done."
+                )
+            assert verified is not None
+            ctx.check()
+            final = await self._session_turn(ctx, session, FINAL_PROMPT, output_schema=report_schema)
+            handler.raise_if_stopped(final.stopped)
+        report = final.structured if isinstance(final.structured, dict) else _parse_object(final.text)
+        try:
+            jsonschema.Draft202012Validator(report_schema).validate(report)
+        except jsonschema.ValidationError as e:
+            raise AgentError("failed", "OUTPUT_SCHEMA_VIOLATION", "REPORT_INVALID", e.message[:4000]) from e
+        report["taskId"] = str(ctx.input.get("taskId", report.get("taskId", "")))
+        report["branch"] = verified.get("branch", report.get("branch"))
+        report["headSha"] = verified.get("headSha", report.get("headSha"))
+        passing = passing_records(verified, handler.records)
+        report["testsExecuted"] = [{"testRunId": str(r["id"]), "suite": suite} for suite, r in passing.items()]
+        return report
+
+    async def _session_turn(
+        self, ctx: RunContext, session: Any, prompt: str, *, output_schema: dict[str, Any] | None = None
+    ) -> SessionResult:
+        try:
+            result: SessionResult = await session.turn(
+                prompt, output_schema=output_schema, timeout_s=max(ctx.wall_clock_remaining(), 1.0)
+            )
+        except ModelRefused as e:
+            raise AgentError("needs_human", "AGENT_BLOCKED", "MODEL_REFUSAL", str(e)) from e
+        except LlmFatal as e:
+            raise AgentError("failed", "FATAL", "LLM_REQUEST_REJECTED", str(e)[:4000]) from e
+        return result
+
+
+MAX_VERIFY = 2
+MAX_DENIALS = 3
+
+
+def _parse_object(text: str) -> dict[str, Any]:
+    try:
+        value = json.loads(text)
+    except ValueError as e:
+        raise AgentError("failed", "OUTPUT_SCHEMA_VIOLATION", "REPORT_INVALID", "the report is not JSON") from e
+    if not isinstance(value, dict):
+        raise AgentError("failed", "OUTPUT_SCHEMA_VIOLATION", "REPORT_INVALID", "the report is not an object")
+    return value
+
+
+class _SessionHandler:
+    """The session's tools: every call runs here, through WorkspaceTools, with the run's current token (IN-70).
+
+    Anything that must end the run (a directive, the step or cost limit, three denials, a lost lease or the executor
+    down) is kept and answered with an error result; the session is then stopped and the error re-raised after the
+    turn, outside the bridge's connection handler.
+    """
+
+    def __init__(
+        self, ctx: RunContext, tools: WorkspaceTools, run_tool: Callable[[ToolCall], Awaitable[ToolOutcome]]
+    ) -> None:
+        self._ctx = ctx
+        self._tools = tools
+        self._run_tool = run_tool
+        self.records: list[dict[str, Any]] = []
+        self.error: BaseException | None = None
+
+    def specs(self) -> list[ToolSpec]:
+        return self._tools.specs()
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+        if self.error is not None:
+            return ToolResult("The run is ending.", True)
+        try:
+            self._ctx.check()
+            self._ctx.next_step()
+            outcome = await self._run_tool(ToolCall(id=str(uuid.uuid4()), name=name, input=arguments))
+        except BaseException as e:
+            self.error = e
+            return ToolResult("The run is ending.", True)
+        if name == SUITE_TOOL and not outcome.is_error and isinstance(outcome.raw, dict):
+            self.records.append(outcome.raw)
+        if self._tools.denials >= MAX_DENIALS:
+            self.error = AgentError(
+                "needs_human",
+                "POLICY_DENIED",
+                "POLICY_DENIALS",
+                f"{self._tools.denials} workspace tool calls were denied by policy",
+            )
+        return ToolResult(outcome.content, outcome.is_error)
+
+    def stop_reason(self) -> str | None:
+        return type(self.error).__name__ if self.error is not None else None
+
+    def raise_if_stopped(self, stopped: str) -> None:
+        if self.error is not None:
+            raise self.error
+        if stopped == "max_steps":
+            raise self._ctx.limit_error("MAX_STEPS")
+        if stopped != "done":
+            raise AgentError("failed", "FATAL", "SESSION_STOPPED", f"the Claude Code session stopped: {stopped}")

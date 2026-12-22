@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Shared image recipe for the Python services. Build context: repository root.
-#   docker build -f services/Dockerfile --build-arg PACKAGE=aether-agent-runtime --build-arg ENTRYPOINT=aether-runtime .
+#   docker build -f services/Dockerfile --build-arg PACKAGE=aether-agent-runtime --build-arg ENTRYPOINT=aether-runtime \
+#                --build-arg WITH_CLAUDE_CODE=1 .
 #   docker build -f services/Dockerfile --build-arg PACKAGE=aether-executor      --build-arg ENTRYPOINT=aether-executor \
 #                --build-arg APT_PACKAGES=git --build-arg WITH_GITLEAKS=1 .
 #   docker build -f services/Dockerfile --build-arg PACKAGE=aether-egress        --build-arg ENTRYPOINT=aether-egress .
@@ -35,9 +36,17 @@ RUN set -eu; \
     echo "$sum  /tmp/gitleaks.tgz" | sha256sum -c -; \
     mkdir /out && tar -xzf /tmp/gitleaks.tgz -C /out gitleaks && /out/gitleaks version
 
+# D-15 (IN-68): the Claude Code CLI for LLM_PROVIDER=claude-code, pinned. Only images built with WITH_CLAUDE_CODE=1
+# (the agent runtime) install it; the package ships a native executable, so no Node in the final image.
+FROM node:24-bookworm-slim AS claude-code
+ARG CLAUDE_CODE_VERSION=2.1.355
+RUN npm install --global --prefix /opt/claude-code "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
+ && /opt/claude-code/bin/claude --version
+
 FROM python:3.12-slim-bookworm
 ARG ENTRYPOINT
 ARG WITH_GITLEAKS=""
+ARG WITH_CLAUDE_CODE=""
 # Extra OS packages of one service (the executor needs git for host-side git, doc 11 §5).
 ARG APT_PACKAGES=""
 RUN if [ -n "$APT_PACKAGES" ]; then \
@@ -45,6 +54,10 @@ RUN if [ -n "$APT_PACKAGES" ]; then \
     fi
 RUN --mount=type=bind,from=gitleaks,source=/out,target=/gitleaks \
     if [ "$WITH_GITLEAKS" = "1" ]; then install -m 0755 /gitleaks/gitleaks /usr/local/bin/gitleaks; fi
+RUN --mount=type=bind,from=claude-code,source=/opt/claude-code,target=/claude-code \
+    if [ "$WITH_CLAUDE_CODE" = "1" ]; then \
+      cp -a /claude-code /opt/claude-code && ln -s /opt/claude-code/bin/claude /usr/local/bin/claude && claude --version; \
+    fi
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin aether \
  && mkdir -p /var/lib/aether && chown 10001:10001 /var/lib/aether
 WORKDIR /app

@@ -39,7 +39,10 @@ const generators = {
 };
 
 // Provided by the operator, never generated: created empty if missing and never overwritten, not even with --force.
-const placeholders = ['anthropic_api_key'];
+const placeholders = {
+  anthropic_api_key: 'paste your Anthropic API key into it to enable LLM agents',
+  claude_code_oauth_token: 'paste the token from `claude setup-token` into it and set LLM_PROVIDER=claude-code',
+};
 
 mkdirSync(dir, { recursive: true });
 if (process.platform !== 'win32') chmodSync(dir, 0o700);
@@ -52,14 +55,14 @@ for (const [name, gen] of Object.entries(generators)) {
   writeFileSync(file, gen(), { mode: 0o644 });
   console.log(`generated ${name}`);
 }
-for (const name of placeholders) {
+for (const [name, hint] of Object.entries(placeholders)) {
   const file = join(dir, name);
   if (existsSync(file)) {
     console.log(`keep      ${name}`);
     continue;
   }
   writeFileSync(file, '', { mode: 0o644 });
-  console.log(`created   ${name} (empty: paste your API key into ${file} to enable LLM agents)`);
+  console.log(`created   ${name} (empty: ${hint}: ${file})`);
 }
 
 // Langfuse and its stores read settings from the environment only: env files derived from the secrets above,
