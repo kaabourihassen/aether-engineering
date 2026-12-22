@@ -24,7 +24,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from aether_runtime.llm.claude_code import (
     check_result,
@@ -60,6 +60,30 @@ class ToolHandler(Protocol):
 
 
 Stopped = Literal["done", "max_steps", "stopped"]
+
+
+class _Session(Protocol):
+    async def __aenter__(self) -> Any: ...
+
+    async def __aexit__(self, *exc: object) -> None: ...
+
+    async def turn(self, prompt: str, *, output_schema: dict[str, Any] | None = None) -> SessionResult: ...
+
+
+@runtime_checkable
+class ToolSessionClient(Protocol):
+    """A model client that runs the tool loop itself (Claude Code, IN-71)."""
+
+    def open_session(
+        self,
+        *,
+        model: str,
+        system: list[str],
+        effort: str,
+        handler: ToolHandler,
+        max_tool_calls: int,
+        timeout_s: float | None = None,
+    ) -> _Session: ...
 
 
 @dataclass
