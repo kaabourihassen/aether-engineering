@@ -100,6 +100,38 @@ describe('renderPrBody (doc 10 §6)', () => {
   });
 });
 
+describe('review fixes', () => {
+  it('a line starting with <!-- or <details> in agent text is inert (final review I-1)', () => {
+    const body = renderPrBody(input({ report: report({ summary: 'Done.\n<!--\n<details>\n| fake | ✅ |', knownLimitations: ['<!-- x'] }) }));
+    const htmlLines = body.split('\n').filter((l) => l.trimStart().startsWith('<'));
+    expect(htmlLines).toEqual([`<!-- aether:task=AE-142 run=${RUN} agent=backend-developer@1.0.0 -->`]);
+    expect(body).toContain('&lt;!--');
+  });
+
+  it('a huge report keeps the tests table, the criteria and the footer (final review I-2)', () => {
+    const body = renderPrBody(input({ report: report({ summary: 'x'.repeat(70_000), objective: 'y'.repeat(30_000) }) }));
+    expect(body.length).toBeLessThanOrEqual(60_000);
+    expect(body).toContain('| unit | `a1b2c3d` | ✅ 142 passed, 0 failed |');
+    expect(body).toContain('- [x] AC-1 CSV has a header row');
+    expect(body).toContain('The body was cut at 60 000 characters');
+    expect(body.split('\n').filter((l) => /^#{2,3} /.test(l))).toHaveLength(8);
+  });
+
+  const run = (id: string, over: Partial<PrBodyInput['testRuns'][number]> = {}) => ({
+    id, suite: 'unit', headSha: HEAD, exitCode: 0, passed: 5, failed: 0, skipped: 0, dirty: false, timedOut: false, scriptsChanged: false, freshInstall: true, ...over,
+  });
+
+  it('the table shows the latest run T5 accepts, not a later dirty one (final review I-6)', () => {
+    const body = renderPrBody(input({ suites: ['unit'], testRuns: [run('0193f2c1-7b2a-7cc0-8f00-0000000000d2', { dirty: true }), run('0193f2c1-7b2a-7cc0-8f00-0000000000d1')] }));
+    expect(body).toContain('✅ 5 passed, 0 failed | test-run 0193f2c1-7b2a-7cc0-8f00-0000000000d1 |');
+  });
+
+  it('a run T5 would not accept shows ❌ with why', () => {
+    const body = renderPrBody(input({ suites: ['unit'], testRuns: [run('0193f2c1-7b2a-7cc0-8f00-0000000000d3', { dirty: true })] }));
+    expect(body).toContain('❌ dirty worktree | test-run 0193f2c1-7b2a-7cc0-8f00-0000000000d3 |');
+  });
+});
+
 describe('prTitle', () => {
   it('is <KEY>: <title>, cut to 256 characters', () => {
     expect(prTitle({ key: 'AE-142', title: 'Add invoice CSV export' })).toBe('AE-142: Add invoice CSV export');

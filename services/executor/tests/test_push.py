@@ -226,3 +226,43 @@ async def test_provisioning_with_a_token_fetches_and_stores_no_credentials(
     config = (storage.mirror(REPO) / "config").read_text(encoding="utf-8")
     assert git_remote.token not in config
     assert "x-access-token" not in config
+
+
+async def test_renaming_a_workflow_out_of_github_workflows_is_refused(storage: Storage, git_remote: GitRemote) -> None:
+    """Final review I-3: with rename detection, the old path would not be listed."""
+    ws, wid, g = await provisioned(storage, git_remote)
+    commit(storage, wid, {".github/workflows/ci.yml": "on: push\n"})
+    admin = storage.mirror(REPO) / "worktrees" / wid
+    tree = [f"--git-dir={admin}", f"--work-tree={storage.workspace(wid)}"]
+    # Make the base include the workflow, so the task's only change is the rename.
+    base = git(*tree, "rev-parse", "HEAD")
+    (admin / "aether-ready").write_text(base, encoding="utf-8")  # the recorded fork point (READY_MARKER)
+    git(*tree, "mv", ".github/workflows/ci.yml", "ci.yml")
+    git(*tree, "commit", "-m", "move")
+    sha = git(*tree, "rev-parse", "HEAD")
+    assert await refused(Pusher(storage, g, ws), wid, push_req(git_remote, sha)) == "WORKFLOWS_CHANGED"
+
+
+@pytest.mark.parametrize(
+    ("message", "code"),
+    [
+        (
+            "refusing to allow a GitHub App to create or update workflow `.github/workflows/x.yml`",
+            "WORKFLOWS_CHANGED",
+        ),
+        ("push declined due to repository rule violations", "REMOTE_REJECTED"),
+    ],
+)
+async def test_a_remote_rejection_is_a_409_with_a_code_not_an_upstream_error(
+    storage: Storage, git_remote: GitRemote, message: str, code: str
+) -> None:
+    """Final review I-3: GitHub's own refusal blocks the task instead of being retried forever."""
+    ws, wid, g = await provisioned(storage, git_remote)
+    sha = commit(storage, wid, {"a.txt": "a\n"})
+    hook = git_remote.root / "shop.git" / "hooks" / "pre-receive"
+    hook.write_text(f"#!/bin/sh\necho '{message}' >&2\nexit 1\n", encoding="utf-8", newline="\n")
+    hook.chmod(0o755)
+    with pytest.raises(ProblemError) as exc:
+        await Pusher(storage, g, ws).push(wid, push_req(git_remote, sha))
+    assert (exc.value.status, exc.value.code) == (409, code)
+    assert git_remote.token not in exc.value.detail

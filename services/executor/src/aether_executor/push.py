@@ -48,7 +48,8 @@ class Pusher:
             head = (await self.git.run([gd, "rev-parse", "--verify", f"{ref}^{{commit}}"])).stdout.strip()
             if head != req.expected_local_sha:
                 raise PushRefused("HEAD_MOVED", f"the branch head is {head}, not {req.expected_local_sha}")
-            changed = (await self.git.run([gd, "diff", "--name-only", "-z", base, head])).stdout.split("\0")
+            diff = [gd, "diff", "--name-only", "--no-renames", "-z", base, head]  # a rename lists both paths
+            changed = (await self.git.run(diff)).stdout.split("\0")
             if any(path.startswith(WORKFLOWS) for path in changed):
                 raise PushRefused(
                     "WORKFLOWS_CHANGED", "a commit changes .github/workflows; a human must make that change"
@@ -69,6 +70,12 @@ class Pusher:
             if pushed.returncode != 0:
                 if "[rejected]" in pushed.stdout or "non-fast-forward" in pushed.stderr:
                     raise PushRefused("CONFLICT", "the remote branch moved during the push")
+                if "[remote rejected]" in pushed.stdout or "remote rejected" in pushed.stderr:
+                    # GitHub's own refusal (a workflow change without the workflows permission, a push ruleset):
+                    # final, so the task is blocked with GitHub's reason instead of the push being retried.
+                    reason = _remote_reason(pushed.stdout + "\n" + pushed.stderr)
+                    code = "WORKFLOWS_CHANGED" if "workflow" in reason.lower() else "REMOTE_REJECTED"
+                    raise PushRefused(code, f"GitHub refused the push: {reason}"[:500])
                 raise Upstream(f"git push failed ({pushed.returncode}): {pushed.stderr.strip()[-500:]}")
             await self._track(gd, branch, head)
             log.info("pushed workspace %s branch %s at %s", wid, branch, head)
@@ -86,3 +93,12 @@ class Pusher:
     async def _track(self, gd: str, branch: str, sha: str) -> None:
         """The mirror's view of the remote branch, so a later workspace of the task continues from it (IN-77)."""
         await self.git.run([gd, "update-ref", f"refs/remotes/origin/{branch}", sha])
+
+
+def _remote_reason(output: str) -> str:
+    """The remote's own message lines (`remote: …`), else the rejection line."""
+    lines = [ln.removeprefix("remote:").strip() for ln in output.splitlines() if ln.startswith("remote:")]
+    lines = [ln for ln in lines if ln]
+    if lines:
+        return " ".join(lines)
+    return next((ln.strip() for ln in output.splitlines() if "rejected" in ln), "remote rejected")

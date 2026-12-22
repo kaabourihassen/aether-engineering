@@ -282,6 +282,24 @@ describe('pull request ensure (IN-79)', () => {
     expect((await taskRow(task.id)).status).toBe('IMPLEMENTATION_COMPLETE');
   });
 
+  it("the push uses the head T5 verified, not the executor's current head (final review I-5)", async () => {
+    const { task, workspace } = await completedTask();
+    heads[workspace.id] = 'd'.repeat(40); // a commit after T5
+    await relay();
+    expect(pushes().map((x) => x.body!.expectedLocalSha)).toEqual([H]);
+    expect((await taskRow(task.id)).status).toBe('PR_OPEN');
+  });
+
+  it("a permanent GitHub refusal (422 'No commits between') blocks the task instead of retrying (final review I-4)", async () => {
+    const { task } = await completedTask();
+    fake.failWhen('POST', /\/pulls$/, 422, 1);
+    await relay();
+    fake.failWhen('POST', /\/pulls$/, 422, 0);
+    const row = await taskRow(task.id);
+    expect(row.status).toBe('BLOCKED');
+    expect(row.blocked_reason).toMatch(/^PR_POLICY: GITHUB_422 /);
+  });
+
   it('GET /tasks/{id}/pull-request returns the row; 404 before one exists', async () => {
     const { task, repo, workspace } = await completedTask();
     const { agent } = await login(t);

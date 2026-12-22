@@ -99,7 +99,10 @@ export class PullRequestsService implements OnModuleInit {
       const { client, broker } = this.github.require();
       const installationId = installation.installationId;
       const scope = { installationId, repositoryIds: [repo.githubRepoId] };
-      const head = (await this.executor.gitState(ws.id)).headSha;
+      // The head T5 judged (refreshHead before completion), not whatever the branch is at now: a later commit makes
+      // the executor refuse with HEAD_MOVED and the task is blocked (final review I-5).
+      const head = ws.headSha;
+      if (!head) throw new PolicyRefusal('', 'the task has no verified head');
       try {
         const pushToken = await broker.token({ ...scope, permissions: { contents: 'write' } });
         await this.executor.push(ws.id, {
@@ -125,7 +128,10 @@ export class PullRequestsService implements OnModuleInit {
         task: { key: task.key, title: task.title, description: task.description },
         runId: run.id, agent: `${run.agentKey}@${run.agentVersion}`, report: run.output as unknown as ImplementationReport,
         criteria, suites, headSha: head,
-        testRuns: runs.map((r) => ({ id: r.id, suite: r.suite, headSha: r.headSha, exitCode: r.exitCode ?? -1, passed: r.passed ?? 0, failed: r.failed ?? 0, skipped: r.skipped ?? 0 })),
+        testRuns: runs.map((r) => ({
+          id: r.id, suite: r.suite, headSha: r.headSha, exitCode: r.exitCode ?? -1, passed: r.passed ?? 0, failed: r.failed ?? 0, skipped: r.skipped ?? 0,
+          dirty: r.dirty, timedOut: r.timedOut, scriptsChanged: r.scriptsChanged, freshInstall: r.freshInstall,
+        })),
       });
       const title = prTitle(task);
 
@@ -172,6 +178,12 @@ export class PullRequestsService implements OnModuleInit {
         );
       });
     } catch (err) {
+      // A GitHub refusal no retry fixes (403, 404, 422: no commits, a renamed base, access removed) blocks the task
+      // with GitHub's reason; rate limits, 5xx and network failures throw and the outbox retries (final review I-4).
+      if (err instanceof GithubError && [403, 404, 422].includes(err.status) && err.code !== 'RATE_LIMITED') {
+        await this.block(taskId, new PolicyRefusal(`GITHUB_${err.status}`, err.message));
+        return;
+      }
       if (!(err instanceof PolicyRefusal)) throw err;
       await this.block(taskId, err);
     }
