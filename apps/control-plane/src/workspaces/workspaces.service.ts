@@ -153,9 +153,13 @@ export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
         taskKey: row.taskKey, // the Aether-Task commit trailer (M3c)
       });
       if (result === null) return; // still running on the executor: the reconcile tick submits it again
-      if (await this.setStatus(ws.id, 'PROVISIONING', 'READY', { baseSha: result.baseSha, headSha: result.baseSha, error: null })) {
-        await this.db.transaction((tx) => this.hooks.workspaceReady(tx, taskId)); // IN-64: a developer run may start now
-      }
+      // IN-64: READY and the developer run it allows commit together; a failing hook rolls READY back, so the
+      // outbox retry provisions (idempotently) and activates again (final review I3).
+      await this.db.transaction(async (tx) => {
+        if (await this.setStatus(ws.id, 'PROVISIONING', 'READY', { baseSha: result.baseSha, headSha: result.baseSha, error: null }, tx)) {
+          await this.hooks.workspaceReady(tx, taskId);
+        }
+      });
     } catch (err) {
       if (!(err instanceof ExecutorRejected)) throw err;
       this.logger.warn(`workspace ${ws.id} provisioning refused: ${err.detail}`);
@@ -199,8 +203,8 @@ export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Compare-and-set on status, so a late effect never overwrites a newer state (e.g. READY after a teardown). */
-  private async setStatus(id: string, from: WorkspaceStatus, to: WorkspaceStatus, set: Partial<WorkspaceRow> = {}): Promise<boolean> {
-    const changed = await this.db
+  private async setStatus(id: string, from: WorkspaceStatus, to: WorkspaceStatus, set: Partial<WorkspaceRow> = {}, tx?: Tx): Promise<boolean> {
+    const changed = await (tx ?? this.db)
       .update(workspaces)
       .set({ ...set, status: to, updatedAt: new Date(), version: sql`${workspaces.version} + 1` })
       .where(and(eq(workspaces.id, id), eq(workspaces.status, from)))

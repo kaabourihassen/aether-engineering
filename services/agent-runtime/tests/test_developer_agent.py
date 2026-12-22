@@ -303,3 +303,24 @@ async def test_verify_needs_every_suite_the_task_names() -> None:
         await agent.run(ctx)
     assert info.value.code == "VERIFY_FAILED"
     assert "for lint" in str(info.value)
+
+
+async def test_a_tool_call_in_the_finalize_turn_is_answered_before_the_repair() -> None:
+    """Final review I1: every tool_use needs a tool_result in the next user turn, or the API answers 400."""
+    seen: list[list[dict[str, Any]]] = []
+
+    class Spy(ScriptedModelClient):
+        async def complete(self, **kw: Any) -> Any:
+            seen.append(json.loads(json.dumps(kw["messages"])))
+            return await super().complete(**kw)
+
+    spy = Spy([*HAPPY, {"tool_calls": [{"name": "ws_git_status", "input": {}}]}, {"final": report()}])
+    agent, ctx, fake, _ = setup([], model=spy)
+    out = await agent.run(ctx)
+    assert out["headSha"] == fake.head
+    last = seen[-1]
+    uses = [b["id"] for b in last[-2]["content"] if b.get("type") == "tool_use"]
+    assert uses
+    answered = [b["tool_use_id"] for b in last[-1]["content"] if isinstance(b, dict) and b.get("type") == "tool_result"]
+    assert answered == uses
+    assert any(isinstance(b, dict) and b.get("type") == "text" for b in last[-1]["content"])

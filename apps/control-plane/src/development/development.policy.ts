@@ -2,7 +2,7 @@ import { assertContract, type AgentRunResult, ContractViolationError } from '@ae
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
-import { ProblemException } from '../common/problem.js';
+import { ProblemException, problems } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import { acceptanceCriteria, type AgentRunRow, agentRuns, agents, assignments, projects, repositories, type TaskRow, tasks, workspaces } from '../database/schema.js';
 import { countRuns, UNFINISHED_RUN } from '../planning/plan-runs.service.js';
@@ -10,6 +10,16 @@ import { RunsService } from '../runs/runs.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
 import { WorkspacesService } from '../workspaces/workspaces.service.js';
+
+const isReport = (output: unknown): boolean => {
+  try {
+    assertContract('ImplementationReport', output);
+    return true;
+  } catch (e) {
+    if (e instanceof ContractViolationError) return false;
+    throw e;
+  }
+};
 
 export const DEVELOPMENT_ACTOR: Actor = { type: 'system', component: 'development' };
 const PURPOSE = 'implementation';
@@ -25,15 +35,14 @@ const refusalMessage = (e: ProblemException) =>
  * - one `implementation` run per task at a time, started when the task is ASSIGNED (or back IN_PROGRESS) and its
  *   write workspace is READY, for the task's author agent;
  * - T4 (ASSIGNED → IN_PROGRESS) when that run is claimed;
- * - on success: the report must be a valid ImplementationReport, then T5 is judged on the executor's head and the
+ * - on success: the head is refreshed from the executor first (503 while it cannot answer, so the runtime retries);
+ *   the report must be a valid ImplementationReport, then T5 is judged on the executor's head and the
  *   signed test runs (IN-63), never on the report's claims; a refused T5 fails the run (IMPLEMENTATION_INCOMPLETE);
  * - any other final outcome blocks the task (T21) with the error code, for the PO to unblock (T22 starts a new run).
  */
 @Injectable()
 export class DevelopmentPolicy implements OnModuleInit {
   private readonly logger = new Logger(DevelopmentPolicy.name);
-  /** Runs whose executor head could not be read before completion (refreshHead returned null). */
-  private readonly headUnavailable = new Set<string>();
 
   constructor(
     @Inject(DB) private readonly db: Db,
@@ -124,9 +133,12 @@ export class DevelopmentPolicy implements OnModuleInit {
 
   private async beforeComplete(run: AgentRunRow, result: AgentRunResult): Promise<void> {
     if (run.purpose !== PURPOSE || !run.taskId || result.status !== 'succeeded') return;
-    const head = await this.workspaces.refreshHead(run.taskId);
-    if (head) this.headUnavailable.delete(run.id);
-    else this.headUnavailable.add(run.id);
+    if (!isReport(result.output)) return; // fails REPORT_INVALID in the transaction; the head does not matter
+    // Without the current head T5 cannot be judged: refuse the completion (503) so the runtime retries it, rather
+    // than judging a stale head or failing a run whose work may be done (final review I2).
+    if (!(await this.workspaces.refreshHead(run.taskId))) {
+      throw problems.unavailable('the executor could not report the workspace head; send the completion again later');
+    }
   }
 
   private async onCompleting(tx: Tx, run: AgentRunRow, result: AgentRunResult): Promise<{ error?: RunError } | void> {
@@ -136,9 +148,6 @@ export class DevelopmentPolicy implements OnModuleInit {
     } catch (e) {
       if (e instanceof ContractViolationError) return { error: { class: 'OUTPUT_SCHEMA_VIOLATION', code: 'REPORT_INVALID', message: clip(e.message) } };
       throw e;
-    }
-    if (this.headUnavailable.delete(run.id)) {
-      return { error: { class: 'TRANSIENT_INFRA', code: 'EXECUTOR_UNAVAILABLE', message: 'the executor could not report the workspace head; T5 not judged' } };
     }
     const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
     if (!task) return;

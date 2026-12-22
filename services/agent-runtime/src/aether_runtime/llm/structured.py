@@ -61,15 +61,30 @@ async def structured_complete(
         value, problem = _problem(resp, validator)
         if value is not None:
             return value
-        messages = [
-            *messages,
-            # In a tool conversation the blocks go back unchanged (thinking included); otherwise the text.
-            {"role": "assistant", "content": resp.content if history and resp.content else (resp.text or "(empty)")},
-            {
-                "role": "user",
-                "content": f"Your previous output was rejected: {problem}. "
-                "Reply again with only the corrected JSON object.",
-            },
-        ]
+        repair = f"Your previous output was rejected: {problem}. Reply again with only the corrected JSON object."
+        if history and resp.content:
+            # In a tool conversation the blocks go back unchanged (thinking included). A tool_use the model emitted
+            # instead of the JSON must be answered in the next user turn, or the API rejects the request (400).
+            refused = [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": b["id"],
+                    "content": "Not run: reply with the JSON only.",
+                    "is_error": True,
+                }
+                for b in resp.content
+                if b.get("type") == "tool_use"
+            ]
+            messages = [
+                *messages,
+                {"role": "assistant", "content": resp.content},
+                {"role": "user", "content": [*refused, {"type": "text", "text": repair}]},
+            ]
+        else:
+            messages = [
+                *messages,
+                {"role": "assistant", "content": resp.text or "(empty)"},
+                {"role": "user", "content": repair},
+            ]
     message = f"Output rejected after {MAX_REPAIRS} repairs: {problem}"[:4000]
     raise AgentError("failed", "OUTPUT_SCHEMA_VIOLATION", "OUTPUT_SCHEMA_VIOLATION", message)

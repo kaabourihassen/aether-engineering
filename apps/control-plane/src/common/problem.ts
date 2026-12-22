@@ -33,6 +33,7 @@ export type ErrorCode =
   | 'LEASE_LOST'
   | 'RATE_LIMITED'
   | 'EVIDENCE_SIGNATURE_INVALID'
+  | 'UPSTREAM_UNAVAILABLE'
   | 'INTERNAL';
 
 export class ProblemException extends HttpException {
@@ -54,6 +55,8 @@ export const problems = {
   validation: (errors: unknown[]) => new ProblemException(400, 'VALIDATION_FAILED', 'Validation failed', undefined, { errors }),
   conflict: (code: ErrorCode, detail: string, extra: Record<string, unknown> = {}) =>
     new ProblemException(409, code, 'Conflict', detail, extra),
+  /** A dependency (the executor) cannot answer now: the caller retries the same request later. */
+  unavailable: (detail: string) => new ProblemException(503, 'UPSTREAM_UNAVAILABLE', 'Service unavailable', detail),
 };
 
 /** Parses a request body with a zod schema, mapping failures to a 400 problem. */

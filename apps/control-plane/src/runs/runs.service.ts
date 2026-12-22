@@ -490,9 +490,13 @@ export class RunsService {
   }
 
   async complete(cap: VerifiedCapability, runId: string, result: AgentRunResult): Promise<AgentRunRow> {
-    // IN-64: network work a completing hook depends on (the executor's head) happens before the transaction.
+    // IN-64: network work a completing hook depends on (the executor's head) happens before the transaction; a hook
+    // that cannot do it throws 503 and the runtime sends the same completion again later.
     const [current] = await this.db.select().from(agentRuns).where(eq(agentRuns.id, runId));
-    if (current && isActive(current.status)) await this.hooks.beforeComplete(current, result);
+    if (current && isActive(current.status)) {
+      this.assertCapabilityFor(cap, current); // no side effect for another run's token (final review M1)
+      await this.hooks.beforeComplete(current, result);
+    }
     return retryOnConflict(() => this.db.transaction(async (tx) => {
       const run = await this.lock(tx, runId);
       this.assertCapabilityFor(cap, run);

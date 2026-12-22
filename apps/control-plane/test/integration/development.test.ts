@@ -243,14 +243,55 @@ describe('developer runs (IN-64)', () => {
     expect(row.blocked_reason).toMatch(/IMPLEMENTATION_INCOMPLETE/);
   });
 
-  it('executor unable to report the head → run FAILED EXECUTOR_UNAVAILABLE, task BLOCKED, T5 not judged', async () => {
+  it('executor unable to report the head → complete answers 503 and changes nothing; the retry completes (final review I2)', async () => {
     const { task, workspaceId } = await readyWorkspaceTask();
     const [run] = await implementationRuns(task.id);
     const token = await claim(t, run!.id);
     gitState[workspaceId] = 'down';
-    await finish(run!.id, token, 'succeeded', report(task.id, H));
-    expect((await implementationRuns(task.id))[0]).toMatchObject({ status: 'FAILED', error: { class: 'TRANSIENT_INFRA', code: 'EXECUTOR_UNAVAILABLE' } });
-    expect((await taskRow(task.id)).status).toBe('BLOCKED');
+    const refused = await finish(run!.id, token, 'succeeded', report(task.id, H));
+    expect(refused.status).toBe(503);
+    expect(refused.body).toMatchObject({ code: 'UPSTREAM_UNAVAILABLE' });
+    expect((await implementationRuns(task.id))[0]!.status).toBe('CLAIMED'); // unchanged: still active
+    expect((await taskRow(task.id)).status).toBe('IN_PROGRESS');
+    gitState[workspaceId] = { headSha: H, ahead: 1, dirty: false };
+    await testRun(workspaceId, 'unit', H);
+    await testRun(workspaceId, 'lint', H);
+    const done = await finish(run!.id, token, 'succeeded', report(task.id, H));
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    expect((await taskRow(task.id)).status).toBe('IMPLEMENTATION_COMPLETE');
+  });
+
+  it("another run's capability cannot make the control plane refresh this task's head (final review M1)", async () => {
+    const a = await readyWorkspaceTask();
+    const b = await readyWorkspaceTask();
+    const [runA] = await implementationRuns(a.task.id);
+    const [runB] = await implementationRuns(b.task.id);
+    await claim(t, runA!.id);
+    const tokenB = await claim(t, runB!.id);
+    seen.length = 0;
+    gitState[a.workspaceId] = { headSha: H2, ahead: 3, dirty: false };
+    const res = await finish(runA!.id, tokenB, 'succeeded', report(a.task.id, H2));
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(seen.filter((x) => x.path === `/v1/admin/workspaces/${a.workspaceId}/git`)).toHaveLength(0);
+  });
+
+  it('the workspace turns READY and the run is created in one transaction (final review I3)', async () => {
+    const hooks = t.app.get(WorkflowHooks);
+    let fail = true;
+    const off = hooks.onWorkspaceReady(() => (fail ? Promise.reject(new Error('boom')) : Promise.resolve()));
+    try {
+      const task = await assignedTask();
+      await relay(); // the hook throws: the READY update rolls back with it
+      expect((await workspaceOf(task.id)).status).toBe('PROVISIONING');
+      expect(await implementationRuns(task.id)).toHaveLength(0);
+      fail = false;
+      await q('UPDATE outbox_events SET available_at = now() WHERE dispatched_at IS NULL');
+      await relay();
+      expect((await workspaceOf(task.id)).status).toBe('READY');
+      expect(await implementationRuns(task.id)).toHaveLength(1);
+    } finally {
+      off();
+    }
   });
 
   it('an invalid report fails the run OUTPUT_SCHEMA_VIOLATION', async () => {
