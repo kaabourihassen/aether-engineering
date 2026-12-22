@@ -1,12 +1,13 @@
 import { Module } from '@nestjs/common';
 import { AgentsModule } from '../agents/agents.module.js';
+import { HealthModule } from '../health/health.module.js';
 import { ReaperService } from './reaper.service.js';
 import { RevocationsController } from './revocations.js';
 import { RunsController, RunsInternalController } from './runs.controller.js';
 import { RunsService } from './runs.service.js';
 
 @Module({
-  imports: [AgentsModule],
+  imports: [AgentsModule, HealthModule],
   controllers: [RunsController, RunsInternalController, RevocationsController],
   providers: [RunsService, ReaperService],
   exports: [RunsService, ReaperService],

@@ -183,7 +183,18 @@ async function finish(runId: string, token: string, status: 'succeeded' | 'needs
   });
 }
 
+/** An executor heartbeat (IN-58): `docker` as the executor reports it, `ageMs` old. */
+async function executorHeartbeat(docker: 'up' | 'down', ageMs = 0): Promise<void> {
+  await q('DELETE FROM worker_heartbeats WHERE kind = $1', ['executor']);
+  const res = await t.http.post('/internal/v1/workers/heartbeat').set(bearer(t.config.serviceTokens.executor)).send({
+    workerId: 'executor-dev', kind: 'executor', version: '0.1.0', capacity: 4, inFlight: 0, meta: { docker, running: 0 },
+  });
+  expect(res.status, JSON.stringify(res.body)).toBeLessThan(300);
+  if (ageMs) await q("UPDATE worker_heartbeats SET last_seen_at = now() - ($1 || ' milliseconds')::interval WHERE kind = 'executor'", [String(ageMs)]);
+}
+
 describe('developer runs (IN-64)', () => {
+  beforeEach(() => executorHeartbeat('up'));
   it('test_activation_is_single_under_both_triggers: one implementation run with the task, criteria and workspace', async () => {
     const { task, workspaceId } = await readyWorkspaceTask();
     const hooks = t.app.get(WorkflowHooks);
@@ -274,5 +285,47 @@ describe('developer runs (IN-64)', () => {
     } finally {
       await registry.setEnabled('backend-developer', true, po);
     }
+  });
+});
+
+describe('sandbox dispatch gate (IN-58)', () => {
+  const claimRaw = (runId: string) =>
+    t.http.post(`/internal/v1/runs/${runId}/claim`).set(bearer(t.config.serviceTokens.agentRuntime)).send({ workerId: 'sim', runtimeVersion: '0.1.0' });
+  const runStatus = async (id: string) => (await q<{ status: string }>('SELECT status FROM agent_runs WHERE id = $1', [id]))[0]!.status;
+
+  it('test_claim_gated_on_docker', async () => {
+    // Docker down: 409 SANDBOX_UNAVAILABLE, still QUEUED, re-dispatched ≥ 15 s later, one run.deferred audit row.
+    await executorHeartbeat('down');
+    const { task } = await readyWorkspaceTask();
+    const [run] = await implementationRuns(task.id);
+    for (let i = 0; i < 2; i++) {
+      const res = await claimRaw(run!.id);
+      expect(res.status).toBe(409);
+      expect(res.body).toMatchObject({ code: 'RUN_NOT_CLAIMABLE', reason: 'SANDBOX_UNAVAILABLE' });
+    }
+    expect(await runStatus(run!.id)).toBe('QUEUED');
+    const gated = await q<{ ahead_ms: number }>(
+      "SELECT extract(epoch FROM (available_at - created_at)) * 1000 AS ahead_ms FROM outbox_events WHERE type = 'run.dispatch' AND payload->>'idempotencyKey' LIKE $1",
+      [`${run!.id}:gate:%`]);
+    expect(gated.length).toBeGreaterThanOrEqual(1);
+    expect(Number(gated[0]!.ahead_ms)).toBeGreaterThanOrEqual(14_900);
+    expect(await q("SELECT 1 FROM audit.events WHERE action = 'run.deferred' AND subject_id = $1", [run!.id])).toHaveLength(1);
+
+    // A heartbeat two minutes old counts as down.
+    await executorHeartbeat('up', 120_000);
+    expect((await claimRaw(run!.id)).status).toBe(409);
+
+    // Docker up: the claim succeeds.
+    await executorHeartbeat('up');
+    expect((await claimRaw(run!.id)).status).toBe(200);
+  });
+
+  it('a run without sandbox tools is claimable with no executor heartbeat at all', async () => {
+    await q('DELETE FROM worker_heartbeats WHERE kind = $1', ['executor']);
+    const task = await assignedTask();
+    const run = await t.app.get<Db>(DB).transaction((tx) => t.app.get(RunsService).createForWorkflow(tx, {
+      agentKey: 'tech-lead', purpose: 'test', input: {}, projectId: task.projectId, taskId: task.id, idempotencyKey: `gate-tl:${++seq}`,
+    }, { type: 'system', component: 'test' }));
+    expect((await claimRaw(run!.id)).status).toBe(200);
   });
 });

@@ -22,7 +22,8 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import { isUniqueViolation } from '../database/pg-errors.js';
 import { retryOnConflict } from '../database/tx-retry.js';
-import { type AgentRunRow, agentRuns, agents, deadLetters, llmCalls, type RunStatus, runEvents, workspaces } from '../database/schema.js';
+import { type AgentRunRow, agentRuns, agents, deadLetters, llmCalls, outboxEvents, type RunStatus, runEvents, workspaces } from '../database/schema.js';
+import { WorkersService } from '../health/health.module.js';
 import { currentTraceparent, OutboxService } from '../outbox/outbox.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
 import { canTransition, infraRetryDelayMs, isActive, statusFromResult, TERMINAL_STATUSES } from './run-state.js';
@@ -36,6 +37,9 @@ export interface CreateRunInput {
 }
 
 /** A run a workflow policy starts (doc 05 §4 activation rules): scoped to a project (and task), idempotent by key. */
+/** IN-58: tools that need a running sandbox container; runs allowed them are not claimed while Docker is down. */
+const SANDBOX_TOOLS: ReadonlySet<string> = new Set(['ws.exec', 'qa.run_suite']);
+
 export interface WorkflowRunInput extends CreateRunInput {
   projectId: string;
   taskId?: string;
@@ -53,6 +57,7 @@ export class RunsService {
     private readonly registry: AgentRegistryService,
     private readonly pricing: PricingService,
     private readonly hooks: WorkflowHooks,
+    private readonly workers: WorkersService,
   ) {}
 
   // ───────────────────────── Public (Product Owner) ─────────────────────────
@@ -251,6 +256,7 @@ export class RunsService {
   // ───────────────────────── Internal (agent runtime) ─────────────────────────
 
   async claim(runId: string, workerId: string): Promise<ClaimResponse> {
+    const docker = await this.workers.executorState(); // IN-58, read before the run lock (no lock held over it)
     const outcome = await this.db.transaction(async (tx) => {
       const run = await this.lock(tx, runId);
       const reclaim = run.status === 'CLAIMED' && run.workerId === workerId; // lost claim response, same worker retries
@@ -272,7 +278,23 @@ export class RunsService {
       if (refusal) {
         await this.setStatus(tx, run, 'CANCELLED', { error: { class: 'POLICY_DENIED', ...refusal }, finishedAt: new Date() });
         await this.audit.append(tx, { actor: { type: 'service', service: 'agent_runtime' }, action: 'run.cancelled', subject: { type: 'agent_run', id: runId }, data: { reason: refusal.code } });
-        return { refused: true as const, agentKey: run.agentKey, ...refusal };
+        return { refused: true as const, deferred: false as const, agentKey: run.agentKey, ...refusal };
+      }
+      // IN-58: a sandbox run waits QUEUED while no executor reports Docker up; it is dispatched again later.
+      if (!reclaim && docker === 'down' && run.allowedTools.some((tool) => SANDBOX_TOOLS.has(tool))) {
+        const [earlier] = await tx
+          .select({ id: outboxEvents.id })
+          .from(outboxEvents)
+          .where(and(eq(outboxEvents.type, 'run.dispatch'), sql`${outboxEvents.payload}->>'idempotencyKey' LIKE ${`${runId}:gate:%`}`))
+          .limit(1);
+        await this.enqueueRun(tx, runId, `${runId}:gate:${Date.now()}`, new Date(Date.now() + this.config.SANDBOX_GATE_RETRY_MS));
+        if (!earlier) {
+          await this.audit.append(tx, {
+            actor: { type: 'system', component: 'runs' }, action: 'run.deferred', projectId: run.projectId ?? undefined,
+            subject: { type: 'agent_run', id: runId }, data: { reason: 'SANDBOX_UNAVAILABLE', retryMs: this.config.SANDBOX_GATE_RETRY_MS },
+          });
+        }
+        return { deferred: true as const };
       }
       const now = new Date();
       const leaseExpiresAt = new Date(now.getTime() + this.config.RUN_LEASE_SECONDS * 1000);
@@ -286,7 +308,7 @@ export class RunsService {
       const { token } = await this.issueToken(updated);
       const pricing = await this.pricingFor(updated, tx);
       const spent = await this.spentFor(updated, tx);
-      return { refused: false as const, response: assertContract('ClaimResponse', {
+      return { refused: false as const, deferred: false as const, response: assertContract('ClaimResponse', {
         run: {
           runId: updated.id,
           attempt: updated.attempt,
@@ -311,6 +333,9 @@ export class RunsService {
         lease: { expiresAt: leaseExpiresAt.toISOString(), heartbeatIntervalSec: this.config.RUN_HEARTBEAT_INTERVAL_SECONDS },
       }) };
     });
+    if (outcome.deferred) {
+      throw problems.conflict('RUN_NOT_CLAIMABLE', 'No executor reports Docker up; the run stays queued and is dispatched again later', { status: 'QUEUED', reason: 'SANDBOX_UNAVAILABLE' });
+    }
     if (outcome.refused) throw problems.conflict('RUN_NOT_CLAIMABLE', `${outcome.message}; the run was cancelled`, { status: 'CANCELLED', reason: outcome.code });
     return outcome.response;
   }
