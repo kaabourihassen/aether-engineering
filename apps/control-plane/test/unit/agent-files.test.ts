@@ -19,9 +19,9 @@ describe('promptSha256 (IN-17)', () => {
 });
 
 describe('loadAgentFiles', () => {
-  it('loads the 11 repository agents with their prompt hashes', () => {
+  it('loads the 12 repository agents with their prompt hashes', () => {
     const set = loadAgentFiles(REPO_AGENTS_DIR);
-    expect(set.agents.map((a) => a.definition.key).sort()).toHaveLength(11);
+    expect(set.agents.map((a) => a.definition.key).sort()).toHaveLength(12);
     const be = set.agents.find((a) => a.definition.key === 'backend-developer')!;
     const prompt = readFileSync(join(REPO_AGENTS_DIR, 'prompts', 'backend-developer.md'), 'utf8');
     expect(be.prompt).toBe(prompt);
