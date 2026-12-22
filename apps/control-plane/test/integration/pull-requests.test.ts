@@ -2,6 +2,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Actor } from '../../src/audit/audit-hash.js';
 import { DB, type Db } from '../../src/database/database.module.js';
+import { GithubSyncQueue } from '../../src/github/github-sync.queue.js';
 import { PullRequestsService } from '../../src/github/pull-requests.service.js';
 import { OutboxRelay } from '../../src/outbox/outbox.relay.js';
 import { ProjectsService } from '../../src/projects/projects.service.js';
@@ -10,6 +11,7 @@ import { RunsService } from '../../src/runs/runs.service.js';
 import { SchedulerService } from '../../src/scheduler/scheduler.service.js';
 import { TasksService } from '../../src/tasks/tasks.service.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
+import { drainGithubSync, waitingGithubSyncJobIds } from '../support/drain-queue.js';
 import { FakeGithub } from '../support/fake-github.js';
 import { bearer, createOwner, type Infra, login, OWNER, startApp, startInfra, type TestApp, usage } from './harness.js';
 import { claim } from './runtime-sim.js';
@@ -100,6 +102,11 @@ beforeEach(() => {
 });
 
 const relay = () => t.app.get(OutboxRelay).tick();
+/** The outbox relay, then the github-sync jobs it enqueued (IN-82). */
+const deliver = async () => {
+  await relay();
+  await drainGithubSync(t);
+};
 const taskRow = async (id: string) => (await q<{ status: string; version: number; blocked_reason: string | null }>('SELECT * FROM tasks WHERE id = $1', [id]))[0]!;
 const pushes = () => seen.filter((s) => s.method === 'POST' && s.path.endsWith('/git:push'));
 
@@ -162,10 +169,30 @@ async function testRun(workspaceId: string, suite: string, headSha: string) {
 }
 
 describe('pull request ensure (IN-79)', () => {
+  it('the github.pr.ensure effect only enqueues: the relay tick neither pushes nor calls GitHub, and draining the queue opens the PR', async () => {
+    const { task } = await completedTask();
+    fake.reset();
+    seen.length = 0;
+    await relay();
+    expect(pushes()).toHaveLength(0);
+    expect(fake.requests.filter((r) => r.path.includes('/pulls'))).toHaveLength(0);
+    expect(await waitingGithubSyncJobIds(t)).toContain(`ensure-${task.id}`);
+    await drainGithubSync(t);
+    expect((await taskRow(task.id)).status).toBe('PR_OPEN');
+  });
+
+  it('two relays of the same effect leave one waiting job', async () => {
+    const { task } = await completedTask();
+    await relay();
+    await t.app.get(GithubSyncQueue).add({ kind: 'ensure', taskId: task.id });
+    expect((await waitingGithubSyncJobIds(t)).filter((id) => id === `ensure-${task.id}`)).toHaveLength(1);
+    await drainGithubSync(t);
+  });
+
   it('IMPLEMENTATION_COMPLETE on a GitHub repository pushes the head with a contents:write token limited to the repository, opens a PR to the default branch and moves the task to PR_OPEN', async () => {
     const { task, repo, workspace, runId } = await completedTask();
     fake.reset();
-    await relay();
+    await deliver();
     const [push] = pushes();
     expect(push?.body).toMatchObject({ branch: workspace.branch, expectedLocalSha: H, defaultBranch: 'main', protectedBranches: [] });
     expect(String(push!.body!.token)).toMatch(/^ghs_/);
@@ -216,7 +243,7 @@ describe('pull request ensure (IN-79)', () => {
       number: 900 + seq, node_id: 'PR_x', html_url: `https://github.com/${repo.full}/pull/9`, title: 'old', body: 'old body', state: 'open', draft: false, merged: false,
       maintainer_can_modify: false, repo: repo.full, head: { ref: workspace.branch, sha: H, label: `acme:${workspace.branch}` }, base: { ref: 'main', sha: BASE },
     });
-    await relay();
+    await deliver();
     const prs = fake.pulls.filter((p) => p.repo === repo.full);
     expect(prs).toHaveLength(1);
     expect(prs[0]!.body).toContain('### Tests executed');
@@ -244,7 +271,7 @@ describe('pull request ensure (IN-79)', () => {
   it("executor WORKFLOWS_CHANGED → the task is BLOCKED with reason 'PR_POLICY: WORKFLOWS_CHANGED …' and policy.denied audited", async () => {
     const { task, repo } = await completedTask();
     pushAnswer = { status: 409, code: 'WORKFLOWS_CHANGED', detail: 'a commit changes .github/workflows: a human must make it' };
-    await relay();
+    await deliver();
     const row = await taskRow(task.id);
     expect(row.status).toBe('BLOCKED');
     expect(row.blocked_reason).toMatch(/^PR_POLICY: WORKFLOWS_CHANGED /);
@@ -256,7 +283,7 @@ describe('pull request ensure (IN-79)', () => {
   it("executor CONFLICT → BLOCKED with 'PR_POLICY: CONFLICT …'", async () => {
     const { task } = await completedTask();
     pushAnswer = { status: 409, code: 'CONFLICT', detail: 'the remote branch has commits this workspace does not have' };
-    await relay();
+    await deliver();
     const row = await taskRow(task.id);
     expect(row.status).toBe('BLOCKED');
     expect(row.blocked_reason).toMatch(/^PR_POLICY: CONFLICT the remote branch/);
@@ -265,7 +292,7 @@ describe('pull request ensure (IN-79)', () => {
   it("a repository disabled after T5 → nothing pushed, BLOCKED 'PR_POLICY: repository disabled'", async () => {
     const { task, repo } = await completedTask();
     await t.app.get(RepositoriesService).disable(repo.id, po);
-    await relay();
+    await deliver();
     expect(pushes()).toHaveLength(0);
     const row = await taskRow(task.id);
     expect(row.status).toBe('BLOCKED');
@@ -276,7 +303,7 @@ describe('pull request ensure (IN-79)', () => {
     const { task } = await completedTask({ local: true });
     fake.reset();
     seen.length = 0;
-    await relay();
+    await deliver();
     expect(pushes()).toHaveLength(0);
     expect(fake.requests).toHaveLength(0);
     expect((await taskRow(task.id)).status).toBe('IMPLEMENTATION_COMPLETE');
@@ -285,7 +312,7 @@ describe('pull request ensure (IN-79)', () => {
   it("the push uses the head T5 verified, not the executor's current head (final review I-5)", async () => {
     const { task, workspace } = await completedTask();
     heads[workspace.id] = 'd'.repeat(40); // a commit after T5
-    await relay();
+    await deliver();
     expect(pushes().map((x) => x.body!.expectedLocalSha)).toEqual([H]);
     expect((await taskRow(task.id)).status).toBe('PR_OPEN');
   });
@@ -293,7 +320,7 @@ describe('pull request ensure (IN-79)', () => {
   it("a permanent GitHub refusal (422 'No commits between') blocks the task instead of retrying (final review I-4)", async () => {
     const { task } = await completedTask();
     fake.failWhen('POST', /\/pulls$/, 422, 1);
-    await relay();
+    await deliver();
     fake.failWhen('POST', /\/pulls$/, 422, 0);
     const row = await taskRow(task.id);
     expect(row.status).toBe('BLOCKED');
@@ -304,7 +331,7 @@ describe('pull request ensure (IN-79)', () => {
     const { task, repo, workspace } = await completedTask();
     const { agent } = await login(t);
     expect((await agent.get(`/api/v1/tasks/${task.id}/pull-request`)).status).toBe(404);
-    await relay();
+    await deliver();
     const res = await agent.get(`/api/v1/tasks/${task.id}/pull-request`);
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ taskId: task.id, state: 'open', headSha: H, headBranch: workspace.branch, baseBranch: 'main', draft: false });
@@ -313,7 +340,7 @@ describe('pull request ensure (IN-79)', () => {
 
   it("GET /pull-requests/{id}/diff returns GitHub's diff with a contents:read token and no token in the body", async () => {
     const { task, repo } = await completedTask();
-    await relay();
+    await deliver();
     const [pr] = await q<{ id: string; number: number }>('SELECT id, number FROM pull_requests WHERE task_id = $1', [task.id]);
     fake.diffs[`${repo.full}#${pr!.number}`] = 'diff --git a/src/export.ts b/src/export.ts\n+export {};\n';
     fake.reset();
@@ -329,7 +356,7 @@ describe('pull request ensure (IN-79)', () => {
 
   it('a diff over 2 MiB is truncated', async () => {
     const { task, repo } = await completedTask();
-    await relay();
+    await deliver();
     const [pr] = await q<{ id: string; number: number }>('SELECT id, number FROM pull_requests WHERE task_id = $1', [task.id]);
     fake.diffs[`${repo.full}#${pr!.number}`] = 'x'.repeat(3 * 1024 * 1024);
     const { agent } = await login(t);

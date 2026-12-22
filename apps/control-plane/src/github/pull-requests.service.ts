@@ -15,6 +15,7 @@ import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
 import { GithubApp, githubProblem } from './github-app.js';
 import { GithubError } from './github.client.js';
+import { GithubSyncQueue } from './github-sync.queue.js';
 import { prTitle, renderPrBody } from './pr-body.js';
 
 const DIFF_LIMIT = 2 * 1024 * 1024;
@@ -59,10 +60,12 @@ export class PullRequestsService implements OnModuleInit {
     private readonly workflow: WorkflowService,
     private readonly audit: AuditService,
     private readonly hooks: WorkflowHooks,
+    private readonly queue: GithubSyncQueue,
   ) {}
 
   onModuleInit(): void {
-    this.hooks.onEffect('github.pr.ensure', (p) => this.ensure(String(p.taskId)));
+    // IN-82: the relay runs effects inside its claim transaction; the push and the GitHub calls run on the queue.
+    this.hooks.onEffect('github.pr.ensure', (p) => this.queue.add({ kind: 'ensure', taskId: String(p.taskId) }));
   }
 
   async ensure(taskId: string): Promise<void> {

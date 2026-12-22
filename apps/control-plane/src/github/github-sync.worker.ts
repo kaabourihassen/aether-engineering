@@ -1,0 +1,43 @@
+import { Inject, Injectable, Logger, type OnApplicationShutdown, type OnModuleInit } from '@nestjs/common';
+import { Worker } from 'bullmq';
+import { scrub } from '../common/redaction.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
+import { createRedis, QUEUES } from '../queue/queue.module.js';
+import type { GithubSyncJob } from './github-sync.queue.js';
+import { PullRequestsService } from './pull-requests.service.js';
+
+export type { GithubSyncJob } from './github-sync.queue.js';
+
+/**
+ * IN-82: runs `github-sync` jobs outside any database transaction: the PR ensure (M4b, moved here from the outbox
+ * relay, final review I-7) and the PR sync. A failure is rethrown so BullMQ retries it with backoff.
+ */
+@Injectable()
+export class GithubSyncWorker implements OnModuleInit, OnApplicationShutdown {
+  private readonly logger = new Logger(GithubSyncWorker.name);
+  private worker?: Worker;
+
+  constructor(
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly prs: PullRequestsService,
+  ) {}
+
+  onModuleInit(): void {
+    if (!this.config.BACKGROUND_JOBS || !this.config.github) return;
+    this.worker = new Worker(QUEUES.githubSync, (job) => this.process(job.data as GithubSyncJob), { connection: createRedis(this.config), concurrency: 4 });
+    this.worker.on('failed', (job, err) => this.logger.warn(`github-sync job ${job?.id} failed: ${scrub(err.message)}`));
+  }
+
+  async onApplicationShutdown(): Promise<void> {
+    await this.worker?.close();
+  }
+
+  async process(job: GithubSyncJob): Promise<void> {
+    switch (job.kind) {
+      case 'ensure':
+        return this.prs.ensure(job.taskId);
+      case 'sync':
+        return; // M4c Task 3
+    }
+  }
+}

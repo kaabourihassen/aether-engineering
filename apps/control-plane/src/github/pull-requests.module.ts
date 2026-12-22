@@ -3,13 +3,15 @@ import { WorkflowModule } from '../workflow/workflow.module.js';
 import { WorkspacesModule } from '../workspaces/workspaces.module.js';
 import { GithubModule } from './github.module.js';
 import { PullRequestsController } from './pull-requests.controller.js';
+import { GithubSyncQueue } from './github-sync.queue.js';
+import { GithubSyncWorker } from './github-sync.worker.js';
 import { PullRequestsService } from './pull-requests.service.js';
 
 /** M4b (IN-79): pushes and pull requests of developer tasks on GitHub repositories. */
 @Module({
   imports: [GithubModule, WorkspacesModule, WorkflowModule],
   controllers: [PullRequestsController],
-  providers: [PullRequestsService],
-  exports: [PullRequestsService],
+  providers: [PullRequestsService, GithubSyncQueue, GithubSyncWorker],
+  exports: [PullRequestsService, GithubSyncQueue],
 })
 export class PullRequestsModule {}
