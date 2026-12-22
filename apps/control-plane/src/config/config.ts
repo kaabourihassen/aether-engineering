@@ -89,6 +89,8 @@ export type AppConfig = z.infer<typeof EnvSchema> & {
   /** PKCS#8 PEM Ed25519 private key used to sign run capability tokens. */
   tokenSigningKeyPem: string;
   serviceTokens: { agentRuntime: string; executor: string };
+  /** M3c (doc 07 §6): HMAC key shared with the executor; test-run records are signed with it. */
+  evidenceSigningKey: string;
 };
 
 export const APP_CONFIG = Symbol('APP_CONFIG');
@@ -120,5 +122,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     kek,
     tokenSigningKeyPem: required(env, 'TOKEN_SIGNING_KEY'),
     serviceTokens,
+    evidenceSigningKey: required(env, 'EVIDENCE_SIGNING_KEY'),
   };
 }

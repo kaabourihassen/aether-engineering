@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import socket
 from pathlib import Path
 
@@ -35,3 +36,7 @@ class Settings(BaseSettings):
     egress_proxy_container: str | None = Field(default=None, alias="EGRESS_PROXY_CONTAINER")
     egress_admin_url: str | None = Field(default=None, alias="EGRESS_ADMIN_URL")
     idle_container_seconds: float = Field(default=900.0, alias="IDLE_CONTAINER_SECONDS")
+    # M3c (doc 11 §5, doc 10 §6): commit limits, identity and the secret scanner.
+    max_commit_file_bytes: int = Field(default=10 * 1024 * 1024, alias="MAX_COMMIT_FILE_BYTES")
+    commit_email: str = Field(default="aether-bot@users.noreply.aether.local", alias="COMMIT_EMAIL")
+    gitleaks_path: str | None = Field(default_factory=lambda: shutil.which("gitleaks"), alias="GITLEAKS_PATH")

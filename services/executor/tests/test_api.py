@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator, Iterator
+import inspect
+import json
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -18,7 +21,14 @@ from fastapi.testclient import TestClient
 REPO = "0193f2c1-7b2a-7cc0-8f00-0000000000a3"
 
 
+EVIDENCE: list[dict[str, Any]] = []  # test runs POSTed to the control plane
+EVIDENCE_STATUS = [201]
+
+
 def control_plane(request: httpx.Request) -> httpx.Response:
+    if request.url.path == "/internal/v1/evidence/test-runs":
+        EVIDENCE.append({"auth": request.headers.get("authorization"), "body": json.loads(request.content)})
+        return httpx.Response(EVIDENCE_STATUS[0], json={"id": "x"})
     if request.url.path == "/internal/v1/.well-known/jwks.json":
         return httpx.Response(200, json=JWKS)
     if request.url.path == "/internal/v1/revocations":
@@ -144,18 +154,35 @@ def test_unknown_fields_and_bad_bodies_are_invalid_input(client: tuple[TestClien
 class FakeSandbox:
     """Stands in for SandboxManager: records calls; `paused` notes what ran while paused."""
 
-    def __init__(self) -> None:
+    def __init__(self, storage: Storage | None = None) -> None:
+        self.storage = storage
         self.runs: list[dict[str, object]] = []
         self.paused_during: list[str] = []
         self.is_paused = False
         self.removed_runs: list[str] = []
         self.removed_workspaces: list[str] = []
         self.events: list[str] = []
+        self.on_run: Callable[[str], object] | None = None
+
+    def _artifacts(self) -> dict[str, str]:
+        if self.storage is None:
+            return {"stdout": "a" * 64, "stderr": "b" * 64}
+        from aether_executor.artifacts import ArtifactStore
+
+        store = ArtifactStore(self.storage)
+        return {"stdout": store.put(b"1 passing\n"), "stderr": store.put(b"")}
+
+    def image_for(self, profile: object) -> str:
+        return "aether/sandbox-node:0.1.0"
 
     async def run(self, workspace_id: str, run_id: str, decision: object, **kw: object) -> object:
         from aether_contracts import ExecResult
 
         self.runs.append({"wid": workspace_id, "run": run_id, "decision": decision, **kw})
+        if self.on_run is not None:
+            maybe = self.on_run(workspace_id)
+            if inspect.isawaitable(maybe):
+                await maybe
         return ExecResult.model_validate(
             {
                 "exitCode": 0,
@@ -165,7 +192,7 @@ class FakeSandbox:
                 "timedOut": False,
                 "durationMs": 12,
                 "commandRunId": new_id(),
-                "artifacts": {"stdout": "a" * 64, "stderr": "b" * 64},
+                "artifacts": self._artifacts(),
             }
         )
 
@@ -197,8 +224,17 @@ class FakeSandbox:
 def sandboxed(tmp_path: Path) -> Iterator[tuple[TestClient, Storage, FakeSandbox, str]]:
     settings = Settings(DATA_ROOT=tmp_path / "aether", WORKER_ID="executor-test")
     http = httpx.AsyncClient(base_url="http://cp", transport=httpx.MockTransport(control_plane))
-    fake = FakeSandbox()
-    app = create_app(settings, start_heartbeats=False, http=http, service_token=SERVICE_TOKEN, sandbox=fake)  # type: ignore[arg-type]
+    fake = FakeSandbox(Storage(settings.data_root))
+    app = create_app(
+        settings,
+        start_heartbeats=False,
+        http=http,
+        service_token=SERVICE_TOKEN,
+        sandbox=fake,  # type: ignore[arg-type]
+        evidence_key=EVIDENCE_KEY,
+    )
+    EVIDENCE.clear()
+    EVIDENCE_STATUS[0] = 201
     with TestClient(app) as c:
         storage = Storage(settings.data_root)
         url = seed_source(
@@ -405,3 +441,173 @@ async def test_reaper_sweeps_at_startup() -> None:
     with contextlib.suppress(asyncio.CancelledError):
         await task
     assert calls == [1]
+
+
+def test_git_status_and_diff_routes(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, storage, _, wid = sandboxed
+    (storage.workspace(wid) / "README.md").write_text("changed\n", encoding="utf-8")
+    auth = exec_auth(wid, tools=["ws.git_status", "ws.git_diff"])
+    status = c.post(f"/v1/workspaces/{wid}/git:status", json={}, headers=auth)
+    assert status.status_code == 200, status.text
+    assert status.json()["dirty"] is True and status.json()["files"] == [{"path": "README.md", "status": " M"}]
+    diff = c.post(f"/v1/workspaces/{wid}/git:diff", json={"against": "base"}, headers=auth)
+    assert diff.status_code == 200, diff.text
+    assert "+changed" in diff.json()["diff"]
+    bad = c.post(f"/v1/workspaces/{wid}/git:diff", json={"against": "main"}, headers=auth)
+    assert bad.status_code == 400
+
+
+@pytest.mark.parametrize(("route", "tool"), [("git:status", "ws.git_status"), ("git:diff", "ws.git_diff")])
+def test_git_routes_need_their_tool_and_workspace(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str], route: str, tool: str
+) -> None:
+    c, _, _, wid = sandboxed
+    body = {"against": "HEAD"} if route == "git:diff" else {}
+    assert (
+        c.post(f"/v1/workspaces/{wid}/{route}", json=body, headers=exec_auth(wid, tools=["ws.read"])).status_code == 403
+    )
+    other = exec_auth(new_id(), tools=[tool])
+    assert c.post(f"/v1/workspaces/{wid}/{route}", json=body, headers=other).status_code == 403
+
+
+def commit_auth(wid: str, *, tools: list[str] | None = None, tsk: str | None = None) -> dict[str, str]:
+    token = capability(new_id(), wsp=wid, tools=tools or ["ws.git_commit"], tsk=tsk or new_id())
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_git_commit_route(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, storage, fake, wid = sandboxed
+    (storage.workspace(wid) / "a.txt").write_text("a\n", encoding="utf-8")
+    resp = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "feat: a"}, headers=commit_auth(wid))
+    assert resp.status_code == 200, resp.text
+    assert len(resp.json()["sha"]) == 40
+    assert fake.events[-2:] == ["pause", "unpause"]  # the sandbox is frozen while the index and tree are read
+    nothing = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "again"}, headers=commit_auth(wid))
+    assert nothing.status_code == 409
+
+
+def test_git_commit_secret_is_403_secret_detected(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, storage, _, wid = sandboxed
+    (storage.workspace(wid) / "k.ts").write_text("const t = 'ghp_" + "A1b2C3d4" * 4 + "Zz9Y';\n", encoding="utf-8")
+    resp = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "feat: k"}, headers=commit_auth(wid))
+    assert resp.status_code == 403
+    assert (resp.json()["code"], resp.json()["reason"]) == ("POLICY_DENIED", "SECRET_DETECTED")
+
+
+def test_git_commit_needs_its_tool(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, storage, _, wid = sandboxed
+    (storage.workspace(wid) / "a.txt").write_text("a\n", encoding="utf-8")
+    denied = c.post(
+        f"/v1/workspaces/{wid}/git:commit", json={"message": "x"}, headers=commit_auth(wid, tools=["ws.write"])
+    )
+    assert denied.status_code == 403
+
+
+EVIDENCE_KEY = b"test-evidence-key"
+
+
+def suite_auth(wid: str, run_id: str | None = None) -> dict[str, str]:
+    return {"Authorization": f"Bearer {capability(run_id or new_id(), wsp=wid, tools=['qa.run_suite'])}"}
+
+
+def test_run_suite_posts_a_signed_record(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    from aether_executor.evidence import sign
+
+    c, storage, fake, wid = sandboxed
+    run_id = new_id()
+    base = c.post(f"/v1/workspaces/{wid}/git:status", json={}, headers=exec_auth(wid, tools=["ws.git_status"]))
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid, run_id))
+    assert resp.status_code == 200, resp.text
+    record = resp.json()
+    [posted] = EVIDENCE
+    assert posted["body"] == record and posted["auth"] == f"Bearer {SERVICE_TOKEN}"
+    assert sign(EVIDENCE_KEY, record) == record["executorSignature"]
+    assert (record["suite"], record["argv"], record["runId"], record["workspaceId"]) == (
+        "unit",
+        ["npm", "test"],
+        run_id,
+        wid,
+    )
+    assert (record["dirty"], record["scriptsChanged"], record["exitCode"]) == (False, False, 0)
+    assert record["headSha"] == base.json()["headSha"]
+    assert record["sandboxImage"] == "aether/sandbox-node:0.1.0"
+    for ref in record["artifacts"].values():  # review I2: the real stored path, whatever month it was first written
+        assert (storage.root / ref["storagePath"]).is_file()
+        assert ref["storagePath"].endswith(ref["sha256"])
+    [call] = fake.runs
+    assert call["decision"].argv == ["npm", "test"] and call["decision"].timeout_s == 120 and call["phase"] == "test"
+
+
+def test_run_suite_unknown_suite_is_404(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, _, _, wid = sandboxed
+    assert (
+        c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "e2e"}, headers=suite_auth(wid)).status_code == 404
+    )
+    assert EVIDENCE == []
+
+
+def test_run_suite_ignores_agent_argv(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, _, fake, wid = sandboxed
+    body = {"suite": "unit", "argv": ["sh", "-c", "exit 0"]}
+    assert c.post(f"/v1/workspaces/{wid}/qa:run-suite", json=body, headers=suite_auth(wid)).status_code == 400
+    assert fake.runs == []
+
+
+def test_run_suite_flags_changes_during_the_run(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, storage, fake, wid = sandboxed
+    fake.on_run = lambda w: (storage.workspace(w) / "written-during-run.txt").write_text("x", encoding="utf-8")
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["dirty"] is True
+
+
+def test_run_suite_flags_changed_scripts(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, storage, _, wid = sandboxed
+    (storage.workspace(wid) / "package.json").write_text('{"scripts": {"lint": "exit 0"}}\n', encoding="utf-8")
+    committed = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "chore: lint"}, headers=commit_auth(wid))
+    assert committed.status_code == 200, committed.text
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["scriptsChanged"], resp.json()["dirty"]) == (True, False)
+
+
+def test_run_suite_evidence_post_failure_is_502(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, _, _, wid = sandboxed
+    EVIDENCE_STATUS[0] = 500
+    assert (
+        c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid)).status_code == 502
+    )
+
+
+def test_run_suite_refuses_mutations_while_it_runs(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    """Review C2: a write mid-suite, restored before the end, must not yield a clean passing record."""
+    c, storage, fake, wid = sandboxed
+    statuses: dict[str, int] = {}
+    original = (storage.workspace(wid) / "README.md").read_text(encoding="utf-8")
+    tools = ["ws.write", "ws.exec", "ws.git_commit", "qa.run_suite"]
+    both = {"Authorization": f"Bearer {capability(new_id(), wsp=wid, tools=tools, tsk=new_id())}"}
+
+    async def meddle(w: str) -> None:
+        transport = httpx.ASGITransport(app=c.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://executor") as h:
+            base = f"/v1/workspaces/{w}"
+            fake_test = {"path": "README.md", "content": "faked\n"}
+            statuses["write"] = (await h.post(f"{base}/files:write", json=fake_test, headers=both)).status_code
+            restore = {"path": "README.md", "content": original}
+            statuses["restore"] = (await h.post(f"{base}/files:write", json=restore, headers=both)).status_code
+            patch = {"unifiedDiff": "diff --git a/x b/x\n"}
+            statuses["patch"] = (await h.post(f"{base}/files:patch", json=patch, headers=both)).status_code
+            run = {"argv": ["node", "-e", "1"], "phase": "test"}
+            statuses["exec"] = (await h.post(f"{base}/exec", json=run, headers=both)).status_code
+            msg = {"message": "x"}
+            statuses["commit"] = (await h.post(f"{base}/git:commit", json=msg, headers=both)).status_code
+            suite = {"suite": "unit"}
+            statuses["suite"] = (await h.post(f"{base}/qa:run-suite", json=suite, headers=both)).status_code
+
+    fake.on_run = meddle
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=both)
+    assert resp.status_code == 200, resp.text
+    assert statuses == {"write": 409, "restore": 409, "patch": 409, "exec": 409, "commit": 409, "suite": 409}
+    fake.on_run = None
+    after = c.post(f"/v1/workspaces/{wid}/files:write", json={"path": "N.md", "content": "n\n"}, headers=both)
+    assert after.status_code == 200

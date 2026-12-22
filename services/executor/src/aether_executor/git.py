@@ -30,6 +30,9 @@ HARDENING = [
     "credential.helper=",
     "-c",
     "submodule.recurse=false",
+    # A nested repository's own config (filters, fsmonitor) runs when git checks a submodule for changes: never do.
+    "-c",
+    "diff.ignoreSubmodules=all",
 ]
 UPSTREAM_REFSPECS = ("+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*")
 
@@ -154,6 +157,53 @@ class Git:
             err.seek(max(0, err.tell() - 500))
             tail = err.read().decode("utf-8", "replace")
         return records, more, (0 if more else code), tail
+
+    async def capped(
+        self, argv: list[str], *, cwd: Path | None = None, timeout_s: float = 60.0, max_bytes: int
+    ) -> tuple[bytes, bool]:
+        """Runs git and reads stdout incrementally, killing it once more than `max_bytes` arrived. Returns the first
+        `max_bytes` and whether output was cut. A failure (non-zero exit, not because of the cut) is Upstream."""
+        return await asyncio.to_thread(self._capped, argv, cwd, timeout_s, max_bytes)
+
+    def _capped(self, argv: list[str], cwd: Path | None, timeout_s: float, max_bytes: int) -> tuple[bytes, bool]:
+        out = bytearray()
+        cut = False
+        timed_out = threading.Event()
+        with tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(  # noqa: S603 (argv only, never a shell)
+                [self.exe, *HARDENING, *argv], stdout=subprocess.PIPE, stderr=err, env=self.env(), cwd=cwd
+            )
+
+            def kill_on_timeout() -> None:
+                timed_out.set()
+                proc.kill()
+
+            timer = threading.Timer(timeout_s, kill_on_timeout)
+            timer.start()
+            try:
+                assert proc.stdout is not None
+                while True:
+                    chunk = os.read(proc.stdout.fileno(), 64 * 1024)
+                    if not chunk:
+                        break
+                    out += chunk
+                    if len(out) > max_bytes:
+                        cut = True
+                        proc.kill()
+                        break
+                code = proc.wait()
+            finally:
+                timer.cancel()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+            if timed_out.is_set():
+                raise Upstream(f"git {argv[0] if argv else ''} timed out")
+            if not cut and code != 0:
+                err.seek(0, os.SEEK_END)
+                err.seek(max(0, err.tell() - 500))
+                raise Upstream(f"git failed ({code}): {err.read().decode('utf-8', 'replace').strip()}")
+        return bytes(out[:max_bytes]), cut
 
     async def mirror_fetch(self, repository_id: str, source: str, *, allow_file: bool) -> Path:
         """Creates the repository's bare mirror on first use (atomically), then fetches.

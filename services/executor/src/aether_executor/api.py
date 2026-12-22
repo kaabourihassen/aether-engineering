@@ -4,8 +4,9 @@
 from __future__ import annotations
 
 import contextlib
+from collections import Counter
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Any
 
 from aether_contracts import (
@@ -15,6 +16,9 @@ from aether_contracts import (
     FilesReadRequest,
     FilesSearchRequest,
     FilesWriteRequest,
+    GitCommitRequest,
+    GitDiffRequest,
+    RunSuiteRequest,
     WorkspaceProvisionRequest,
     to_wire,
 )
@@ -22,12 +26,15 @@ from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from .artifacts import ArtifactStore
 from .auth import Capability, CapabilityVerifier, RevocationList, require, service_token_matches
 from .command_policy import check
-from .errors import InvalidInput, ProblemError, Unauthenticated, Upstream
+from .errors import Conflict, Forbidden, InvalidInput, NotFound, ProblemError, Unauthenticated, Upstream
+from .evidence import EvidenceClient, run_suite_record
 from .files import WorkspaceFiles
 from .sandbox import SandboxManager
 from .storage import Storage, checked_id
+from .workspace_git import WorkspaceGit
 from .workspaces import Workspaces
 
 PROBLEM = "application/problem+json"
@@ -42,6 +49,36 @@ class ExecutorContext:
     revocations: RevocationList
     service_token: str
     sandbox: SandboxManager | None = None
+    git_ws: WorkspaceGit | None = None
+    evidence: EvidenceClient | None = None
+    evidence_key: bytes | None = None
+    # Review C2: a suite runs alone. Mutating calls get 409 while one runs, and a suite gets 409 while any is in
+    # flight, so the tree a record describes cannot be changed and restored under it. Single-threaded asyncio: the
+    # check and the update below have no await between them.
+    _suites: set[str] = field(default_factory=set)
+    _mutations: Counter[str] = field(default_factory=Counter)
+
+    @contextlib.asynccontextmanager
+    async def mutation(self, workspace_id: str) -> AsyncIterator[None]:
+        if workspace_id in self._suites:
+            raise Conflict("a test suite is running in this workspace; retry when it has finished")
+        self._mutations[workspace_id] += 1
+        try:
+            yield
+        finally:
+            self._mutations[workspace_id] -= 1
+            if self._mutations[workspace_id] <= 0:
+                del self._mutations[workspace_id]
+
+    @contextlib.asynccontextmanager
+    async def suite_running(self, workspace_id: str) -> AsyncIterator[None]:
+        if workspace_id in self._suites or self._mutations.get(workspace_id):
+            raise Conflict("the workspace is busy (a write, exec, commit or suite is in progress); retry")
+        self._suites.add(workspace_id)
+        try:
+            yield
+        finally:
+            self._suites.discard(workspace_id)
 
     @contextlib.asynccontextmanager
     async def sandbox_paused(self, workspace_id: str) -> AsyncIterator[None]:
@@ -127,13 +164,13 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
     @ws.post("/files:write")
     async def write(workspace_id: str, body: FilesWriteRequest, cap: Cap) -> dict[str, Any]:
         wid = allowed("ws.write", cap, workspace_id)
-        async with ctx.sandbox_paused(wid):
+        async with ctx.mutation(wid), ctx.sandbox_paused(wid):
             return {"sha256": await ctx.files.write(wid, body.path, body.content, body.expected_sha256)}
 
     @ws.post("/files:patch")
     async def patch(workspace_id: str, body: FilesPatchRequest, cap: Cap) -> dict[str, Any]:
         wid = allowed("ws.write", cap, workspace_id)
-        async with ctx.sandbox_paused(wid):
+        async with ctx.mutation(wid), ctx.sandbox_paused(wid):
             return to_wire(await ctx.files.patch(wid, body.unified_diff))
 
     @ws.post("/files:list")
@@ -145,6 +182,66 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
     async def search(workspace_id: str, body: FilesSearchRequest, cap: Cap) -> dict[str, Any]:
         wid = allowed("ws.read", cap, workspace_id)
         return to_wire(await ctx.files.search(wid, body.pattern, body.max_results, body.glob))
+
+    def git_ws() -> WorkspaceGit:
+        if ctx.git_ws is None:
+            raise Upstream("host-side git is not configured on this executor")
+        return ctx.git_ws
+
+    @ws.post("/git:status")
+    async def git_status(workspace_id: str, cap: Cap) -> dict[str, Any]:
+        """doc 07 §6: host-side git status of the workspace (explicit git-dir; the sandbox has no git)."""
+        wid = allowed("ws.git_status", cap, workspace_id)
+        return to_wire(await git_ws().status(wid))
+
+    @ws.post("/git:diff")
+    async def git_diff(workspace_id: str, body: GitDiffRequest, cap: Cap) -> dict[str, Any]:
+        wid = allowed("ws.git_diff", cap, workspace_id)
+        return to_wire(await git_ws().diff(wid, str(getattr(body.against, "root", body.against))))
+
+    @ws.post("/git:commit")
+    async def git_commit(workspace_id: str, body: GitCommitRequest, cap: Cap) -> dict[str, Any]:
+        """doc 11 §5, doc 10 §6: a local commit on the task branch with the Aether-* trailers, after the pre-commit
+        checks and the secret scan; the sandbox is frozen so the tree cannot change under the checks."""
+        wid = allowed("ws.git_commit", cap, workspace_id)
+        task = ctx.workspaces.task_key_of(wid) or cap.tsk
+        if not task or not cap.agt:
+            raise Forbidden("the token names no task or agent for the commit trailers")
+        paths = [str(getattr(p, "root", p)) for p in body.paths] if body.paths else None
+        async with ctx.mutation(wid), ctx.sandbox_paused(wid):
+            sha = await git_ws().commit(
+                wid, message=body.message, paths=paths, task=task, run_id=cap.run_id, agent=cap.agt
+            )
+        return {"sha": sha}
+
+    @ws.post("/qa:run-suite")
+    async def run_suite(workspace_id: str, body: RunSuiteRequest, cap: Cap) -> dict[str, Any]:
+        """doc 11 §8: the profile's suite (never an agent's command line), bracketed by head and dirty checks; the
+        record is signed and registered as evidence before the agent gets its copy."""
+        wid = allowed("qa.run_suite", cap, workspace_id)
+        if ctx.sandbox is None or ctx.evidence is None or not ctx.evidence_key:
+            raise Upstream("test evidence is not configured on this executor (sandbox and signing key)")
+        profile = ctx.workspaces.profile(wid)
+        suite = profile.suites.get(str(body.suite))
+        if suite is None:
+            raise NotFound(f"the execution profile has no suite {body.suite!r}")
+        async with ctx.suite_running(wid):
+            record = await run_suite_record(
+                git=git_ws(),
+                sandbox=ctx.sandbox,
+                artifacts=ArtifactStore(ctx.storage),
+                workspace_id=wid,
+                run_id=cap.run_id,
+                suite_name=str(body.suite),
+                suite=suite,
+                profile=profile,
+                base=ctx.workspaces.base_of(wid),
+                project_id=ctx.workspaces.project_of(wid),
+                key=ctx.evidence_key,
+                active=lambda: not ctx.revocations.is_revoked(cap.run_id, cap.iat),
+            )
+        await ctx.evidence.post_test_run(record)
+        return record
 
     @ws.post("/exec")
     async def exec_(workspace_id: str, body: ExecRequest, cap: Cap) -> dict[str, Any]:
@@ -159,17 +256,18 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
         argv = [a.root for a in body.argv]
         phase = str(body.phase)
         decision = check(argv, phase, profile, scripts, body.timeout_sec)
-        result = await ctx.sandbox.run(
-            wid,
-            cap.run_id,
-            decision,
-            phase=phase,
-            cwd=cwd,
-            profile=profile,
-            project_id=project,
-            # Re-checked under the workspace lock: a run revoked while this request waited starts nothing (I2).
-            active=lambda: not ctx.revocations.is_revoked(cap.run_id, cap.iat),
-        )
+        async with ctx.mutation(wid):
+            result = await ctx.sandbox.run(
+                wid,
+                cap.run_id,
+                decision,
+                phase=phase,
+                cwd=cwd,
+                profile=profile,
+                project_id=project,
+                # Re-checked under the workspace lock: a run revoked while this request waited starts nothing (I2).
+                active=lambda: not ctx.revocations.is_revoked(cap.run_id, cap.iat),
+            )
         return to_wire(result)
 
     app.include_router(adm)

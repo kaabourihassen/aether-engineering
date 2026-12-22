@@ -39,6 +39,8 @@ class Capability:
     repo: str | None
     iat: int
     exp: int
+    agt: str | None = None  # agent key@version, for the Aether-Agent commit trailer
+    tsk: str | None = None  # the run's task id
 
 
 class CapabilityVerifier:
@@ -82,6 +84,8 @@ class CapabilityVerifier:
             repo=_str_or_none(claims.get("repo")),
             iat=int(claims["iat"]),
             exp=int(claims["exp"]),
+            agt=_str_or_none(claims.get("agt")),
+            tsk=_str_or_none(claims.get("tsk")),
         )
 
     async def _key(self, kid: str) -> Any:

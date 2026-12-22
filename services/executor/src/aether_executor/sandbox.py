@@ -98,6 +98,13 @@ class SandboxManager:
 
     # --- public API -------------------------------------------------------------------------------------------------
 
+    def image_for(self, profile: ExecutionProfile) -> str:
+        """The pinned image reference a profile runs in (recorded in evidence)."""
+        image = self.images.get(str(profile.sandbox_image))
+        if not image:
+            raise Upstream(f"no sandbox image configured for {profile.sandbox_image!r}")
+        return image
+
     async def run(
         self,
         workspace_id: str,

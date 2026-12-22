@@ -67,6 +67,7 @@ export function testConfig(infra: Infra, overrides: Record<string, string> = {})
     TOKEN_SIGNING_KEY: generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
     RUNTIME_SERVICE_TOKEN: randomBytes(32).toString('base64url'),
     EXECUTOR_SERVICE_TOKEN: randomBytes(32).toString('base64url'),
+    EVIDENCE_SIGNING_KEY: randomBytes(32).toString('base64url'),
     BACKGROUND_JOBS: 'false',
     API_VALIDATE_RESPONSES: 'true',
     ...overrides,

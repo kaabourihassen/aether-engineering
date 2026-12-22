@@ -37,6 +37,16 @@ class Forbidden(ProblemError):
 class PolicyDenied(ProblemError):
     status, code, title = 403, "POLICY_DENIED", "Denied by policy"
 
+    def __init__(self, detail: str, reason: str | None = None) -> None:
+        super().__init__(detail)
+        self.reason = reason
+
+    def body(self) -> dict[str, object]:
+        body = super().body()
+        if self.reason:
+            body["reason"] = self.reason
+        return body
+
 
 class NotFound(ProblemError):
     status, code, title = 404, "NOT_FOUND", "Not found"

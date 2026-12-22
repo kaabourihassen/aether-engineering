@@ -1235,6 +1235,10 @@ export interface WorkspaceProvisionRequest {
   branch: string;
   mode: WorkspaceMode;
   executionProfile: ExecutionProfile1;
+  /**
+   * The task's key (e.g. AE-142), for the Aether-Task commit trailer (doc 10 §6).
+   */
+  taskKey?: string;
 }
 /**
  * Snapshot of the repository's profile at provisioning; the executor applies it to every exec of this workspace.
@@ -1405,6 +1409,125 @@ export interface ExecResult {
     allowed: string[];
     denied: string[];
   };
+}
+/**
+ * POST /v1/workspaces/{id}/git:status (ws.git_status). files holds porcelain v1 codes, at most 5000 entries.
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "GitStatusResult".
+ */
+export interface GitStatusResult {
+  branch: string;
+  headSha: GitSha;
+  baseSha: GitSha;
+  ahead: number;
+  dirty: boolean;
+  /**
+   * @maxItems 5000
+   */
+  files: {
+    path: string;
+    status: string;
+  }[];
+  truncated: boolean;
+}
+/**
+ * POST /v1/workspaces/{id}/git:diff (ws.git_diff): the worktree against the workspace's base, HEAD, or a commit.
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "GitDiffRequest".
+ */
+export interface GitDiffRequest {
+  against: ('base' | 'HEAD') | GitSha;
+}
+/**
+ * The diff is cut at 1 MiB (truncated).
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "GitDiffResult".
+ */
+export interface GitDiffResult {
+  diff: string;
+  truncated: boolean;
+  stats: {
+    filesChanged: number;
+    insertions: number;
+    deletions: number;
+  };
+}
+/**
+ * POST /v1/workspaces/{id}/git:commit (ws.git_commit). The executor adds the Aether-* trailers; paths default to every change.
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "GitCommitRequest".
+ */
+export interface GitCommitRequest {
+  message: string;
+  /**
+   * @minItems 1
+   * @maxItems 1000
+   */
+  paths?: [WorkspacePath, ...WorkspacePath[]];
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "GitCommitResult".
+ */
+export interface GitCommitResult {
+  sha: GitSha;
+}
+/**
+ * POST /v1/workspaces/{id}/qa:run-suite (qa.run_suite): a suite name from the execution profile; the command line is the profile's.
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "RunSuiteRequest".
+ */
+export interface RunSuiteRequest {
+  suite: string;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "ArtifactRef".
+ */
+export interface ArtifactRef {
+  sha256: Sha256;
+  sizeBytes: number;
+  /**
+   * Where the executor's store holds it, relative to the data volume (content-addressed, so possibly an earlier month than the run).
+   */
+  storagePath: string;
+}
+/**
+ * Evidence (doc 07 §6, doc 11 §8): made by the executor from the real process result and HMAC-SHA256-signed over its canonical JSON without executorSignature. dirty=true is not acceptable as evidence.
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "TestRunRecord".
+ */
+export interface TestRunRecord {
+  id: Uuid;
+  workspaceId: Uuid;
+  runId: Uuid;
+  headSha: GitSha;
+  suite: string;
+  argv: Argv;
+  sandboxImage: string;
+  startedAt: string;
+  durationMs: number;
+  exitCode: number;
+  timedOut: boolean;
+  /**
+   * Uncommitted changes at start or end, or HEAD moved during the run.
+   */
+  dirty: boolean;
+  /**
+   * package.json scripts differ from the workspace's base: the suite's command may not be what it was.
+   */
+  scriptsChanged: boolean;
+  artifacts: {
+    stdout: ArtifactRef;
+    stderr: ArtifactRef;
+  };
+  executorSignature: string;
 }
 /**
  * This interface was referenced by `AetherContracts`'s JSON-Schema

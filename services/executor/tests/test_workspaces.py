@@ -20,7 +20,7 @@ PROJECT = "0193f2c1-7b2a-7cc0-8f00-0000000000b1"
 
 
 def request(
-    url: str, workspace_id: str | None = None, branch: str | None = None, base: str = "main"
+    url: str, workspace_id: str | None = None, branch: str | None = None, base: str = "main", **extra: str
 ) -> WorkspaceProvisionRequest:
     wid = workspace_id or new_id()
     return WorkspaceProvisionRequest.model_validate(
@@ -33,6 +33,7 @@ def request(
             "branch": branch or f"aether/t-{wid[:8]}",
             "mode": "write",
             "executionProfile": PROFILE,
+            **extra,
         }
     )
 
@@ -238,3 +239,19 @@ async def test_profile_of_unknown_workspace_is_not_found(storage: Storage) -> No
         ws.profile(new_id())
     with pytest.raises(NotFound):
         ws.project_of(new_id())
+
+
+async def test_provision_snapshots_task_and_base(storage: Storage, source_url: str) -> None:
+    """M3c: the commit trailer's task key and the diff base live in the admin dir, out of the sandbox's reach."""
+    ws = Workspaces(storage, Git(storage))
+    req = request(source_url, taskKey="HN-1")
+    result = await ws.provision(req)
+    wid = str(req.workspace_id)
+    assert ws.task_key_of(wid) == "HN-1"
+    assert ws.base_of(wid) == result.base_sha
+    other = request(source_url)
+    other_result = await ws.provision(other)
+    assert ws.task_key_of(str(other.workspace_id)) is None
+    assert ws.base_of(str(other.workspace_id)) == other_result.base_sha
+    with pytest.raises(NotFound):
+        ws.base_of(new_id())

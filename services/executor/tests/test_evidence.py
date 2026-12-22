@@ -1,0 +1,44 @@
+"""Signed evidence (doc 11 §8, doc 07 §6, doc 13 TH6)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from aether_executor.evidence import canonical_json, scripts_changed, sign
+
+VECTOR = json.loads(
+    (Path(__file__).resolve().parents[3] / "packages" / "contracts" / "fixtures" / "evidence-signature.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+def test_evidence_vector() -> None:
+    """The control plane (TS) verifies what the executor signs: same canonical bytes, same HMAC."""
+    assert canonical_json(VECTOR["record"]) == VECTOR["canonical"].encode("utf-8")
+    assert sign(VECTOR["key"].encode("utf-8"), VECTOR["record"]) == VECTOR["signature"]
+
+
+def test_tampering_any_field_breaks_the_signature() -> None:
+    key = VECTOR["key"].encode("utf-8")
+    record = {**VECTOR["record"], "executorSignature": VECTOR["signature"]}
+    for field, value in record.items():
+        if field == "executorSignature":
+            continue
+        changed = dict(record)
+        changed[field] = "tampered" if not isinstance(value, bool) else not value
+        assert sign(key, changed) != record["executorSignature"], field
+    nested = json.loads(json.dumps(record))
+    nested["artifacts"]["stdout"]["sha256"] = "0" * 64
+    assert sign(key, nested) != record["executorSignature"]
+    assert sign(b"other-key", record) != record["executorSignature"]
+
+
+def test_scripts_changed() -> None:
+    base = b'{"scripts": {"test": "node --test"}}'
+    assert scripts_changed(base, base) is False
+    assert scripts_changed(base, b'{"scripts": {"test": "exit 0"}}') is True
+    assert scripts_changed(base, b'{"scripts": {"test": "node --test"}, "version": "2.0.0"}') is False
+    assert scripts_changed(None, None) is False
+    assert scripts_changed(None, base) is True

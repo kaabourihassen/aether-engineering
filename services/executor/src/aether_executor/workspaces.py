@@ -26,6 +26,8 @@ READY_MARKER = "aether-ready"
 # Beside it, also out of the sandbox's reach: the execution profile and project the workspace was provisioned with.
 PROFILE_FILE = "aether-profile.json"
 PROJECT_FILE = "aether-project"
+TASK_FILE = "aether-task"  # the task key, for the Aether-Task commit trailer (M3c)
+SHA = re.compile(r"^[0-9a-f]{40}$")
 REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$")
 
 
@@ -103,6 +105,8 @@ class Workspaces:
             profile = req.execution_profile.model_dump(mode="json", by_alias=True, exclude_none=True)
             (admin / PROFILE_FILE).write_text(json.dumps(profile), encoding="utf-8")
             (admin / PROJECT_FILE).write_text(str(req.project_id) + "\n", encoding="utf-8")
+            if req.task_key:
+                (admin / TASK_FILE).write_text(str(req.task_key) + "\n", encoding="utf-8")
             (admin / READY_MARKER).write_text(base_sha + "\n", encoding="utf-8")
         return self._result(wid, req.branch, base_sha, path)
 
@@ -139,6 +143,18 @@ class Workspaces:
         """The execution profile snapshotted at provisioning (IN-49)."""
         admin = self._ready_admin(workspace_id)
         return ExecutionProfile.model_validate_json((admin / PROFILE_FILE).read_text(encoding="utf-8"))
+
+    def task_key_of(self, workspace_id: str) -> str | None:
+        """The task key snapshotted at provisioning; None for a workspace provisioned without one."""
+        path = self._ready_admin(workspace_id) / TASK_FILE
+        return path.read_text(encoding="utf-8").strip() if path.is_file() else None
+
+    def base_of(self, workspace_id: str) -> str:
+        """The commit the workspace's branch forked from (recorded in the ready marker at provisioning)."""
+        base = (self._ready_admin(workspace_id) / READY_MARKER).read_text(encoding="utf-8").strip()
+        if not SHA.match(base):
+            raise NotFound(f"workspace {workspace_id} has no recorded base")
+        return base
 
     def project_of(self, workspace_id: str) -> str:
         admin = self._ready_admin(workspace_id)

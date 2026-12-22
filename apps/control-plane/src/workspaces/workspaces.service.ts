@@ -53,8 +53,8 @@ export class WorkspacesService implements OnModuleInit {
     if (ws?.status !== 'PROVISIONING') return; // none, already READY, or torn down before the effect ran
     const [row] = await this.db
       .select({
-        projectId: tasks.projectId, cloneUrl: repositories.cloneUrl, defaultBranch: repositories.defaultBranch,
-        executionProfile: repositories.executionProfile,
+        projectId: tasks.projectId, taskKey: tasks.key, cloneUrl: repositories.cloneUrl,
+        defaultBranch: repositories.defaultBranch, executionProfile: repositories.executionProfile,
       })
       .from(tasks)
       .innerJoin(repositories, eq(repositories.id, ws.repositoryId))
@@ -66,6 +66,7 @@ export class WorkspacesService implements OnModuleInit {
         baseRef: row.defaultBranch, branch: ws.branch, mode: ws.mode,
         // Validated at registration (ExecutionProfile@1); the executor keeps this snapshot for the workspace's life.
         executionProfile: row.executionProfile as unknown as ExecutionProfile,
+        taskKey: row.taskKey, // the Aether-Task commit trailer (M3c)
       });
       await this.setStatus(ws.id, 'PROVISIONING', 'READY', { baseSha: result.baseSha, headSha: result.baseSha, error: null });
     } catch (err) {

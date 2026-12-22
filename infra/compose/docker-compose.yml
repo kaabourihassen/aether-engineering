@@ -69,12 +69,13 @@ services:
       TOKEN_SIGNING_KEY_FILE: /run/secrets/token_signing_key
       RUNTIME_SERVICE_TOKEN_FILE: /run/secrets/runtime_service_token
       EXECUTOR_SERVICE_TOKEN_FILE: /run/secrets/executor_service_token
+      EVIDENCE_SIGNING_KEY_FILE: /run/secrets/evidence_signing_key
       RUN_HEARTBEAT_INTERVAL_SECONDS: ${RUN_HEARTBEAT_INTERVAL_SECONDS:-5}
       RUN_LEASE_SECONDS: ${RUN_LEASE_SECONDS:-20}
       REAPER_INTERVAL_MS: ${REAPER_INTERVAL_MS:-5000}
       # IN-24: one variable for both services: searches only compare vectors of this model.
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-large-en-v1.5}
-    secrets: [db_app_password, redis_password, kek, token_signing_key, runtime_service_token, executor_service_token]
+    secrets: [db_app_password, redis_password, kek, token_signing_key, runtime_service_token, executor_service_token, evidence_signing_key]
     ports: ["127.0.0.1:${AETHER_HTTP_PORT:-3000}:3000"]
     networks: [edge, core]
     depends_on:
@@ -119,11 +120,12 @@ services:
     build:
       context: ../..
       dockerfile: services/Dockerfile
-      args: { PACKAGE: aether-executor, ENTRYPOINT: aether-executor, APT_PACKAGES: git }
+      args: { PACKAGE: aether-executor, ENTRYPOINT: aether-executor, APT_PACKAGES: git, WITH_GITLEAKS: "1" }
     environment:
       <<: *otel-env
       CONTROL_PLANE_URL: http://control-plane:3000
       EXECUTOR_SERVICE_TOKEN_FILE: /run/secrets/executor_service_token
+      EVIDENCE_SIGNING_KEY_FILE: /run/secrets/evidence_signing_key
       # M3a (doc 11 §1-2): Docker only through the filtering proxy; worktrees in the aether-data volume, which
       # sandboxes mount by subpath (IN-45); only these images are ever started (IN-46).
       DOCKER_HOST: tcp://docker-socket-proxy:2375
@@ -135,7 +137,7 @@ services:
       EGRESS_PROXY_CONTAINER: ${COMPOSE_PROJECT_NAME:-aether}-egress-proxy-1
       EGRESS_ADMIN_URL: http://egress-proxy:3129
       EGRESS_ADMIN_TOKEN_FILE: /run/secrets/egress_admin_token
-    secrets: [executor_service_token, egress_admin_token]
+    secrets: [executor_service_token, egress_admin_token, evidence_signing_key]
     volumes: ["aether-data:/var/lib/aether"]
     networks: [core, docker]
     depends_on:
@@ -267,5 +269,6 @@ secrets:
   token_signing_key: { file: ./secrets/token_signing_key }
   runtime_service_token: { file: ./secrets/runtime_service_token }
   executor_service_token: { file: ./secrets/executor_service_token }
+  evidence_signing_key: { file: ./secrets/evidence_signing_key }
   egress_admin_token: { file: ./secrets/egress_admin_token }
   anthropic_api_key: { file: ./secrets/anthropic_api_key }

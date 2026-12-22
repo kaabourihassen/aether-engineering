@@ -32,6 +32,7 @@ export type ErrorCode =
   | 'RUN_NOT_CLAIMABLE'
   | 'LEASE_LOST'
   | 'RATE_LIMITED'
+  | 'EVIDENCE_SIGNATURE_INVALID'
   | 'INTERNAL';
 
 export class ProblemException extends HttpException {

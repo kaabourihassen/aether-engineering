@@ -121,3 +121,12 @@ async def test_revoked_run_is_not_active(cp: FakeControlPlane) -> None:
 
 def _iso(ts: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ts)) + f".{int(ts % 1 * 1e6):06d}Z"
+
+
+async def test_claims_agent_and_task(cp: FakeControlPlane) -> None:
+    run, task = new_id(), new_id()
+    cap = await CapabilityVerifier(cp.client()).verify(capability(run, wsp=WS, tsk=task))
+    assert cap.agt == "backend-developer@1.0.0"
+    assert cap.tsk == task
+    bare = await CapabilityVerifier(cp.client()).verify(capability(run, wsp=WS))
+    assert bare.tsk is None

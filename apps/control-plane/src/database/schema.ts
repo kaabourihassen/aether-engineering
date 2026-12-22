@@ -490,8 +490,49 @@ export const workspaces = pgTable('workspaces', {
 });
 export type WorkspaceRow = typeof workspaces.$inferSelect;
 
+export const artifacts = pgTable('artifacts', {
+  id: uuid('id').primaryKey(),
+  projectId: uuid('project_id'),
+  runId: uuid('run_id'),
+  kind: text('kind').notNull(),
+  mediaType: text('media_type').notNull(),
+  sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
+  sha256: text('sha256').notNull(),
+  storagePath: text('storage_path').notNull(),
+  redacted: boolean('redacted').notNull().default(false),
+  retentionUntil: tz('retention_until'),
+  createdAt: tz('created_at').notNull().defaultNow(),
+});
+
+export const testRuns = pgTable('test_runs', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  runId: uuid('run_id').notNull(),
+  headSha: text('head_sha').notNull(),
+  suite: text('suite').notNull(),
+  argv: text('argv').array().notNull(),
+  sandboxImage: text('sandbox_image').notNull(),
+  exitCode: integer('exit_code'),
+  passed: integer('passed'),
+  failed: integer('failed'),
+  skipped: integer('skipped'),
+  durationMs: integer('duration_ms').notNull(),
+  stdoutArtifactId: uuid('stdout_artifact_id'),
+  stderrArtifactId: uuid('stderr_artifact_id'),
+  junitArtifactId: uuid('junit_artifact_id'),
+  executorSignature: text('executor_signature').notNull(),
+  startedAt: tz('started_at').notNull(),
+  timedOut: boolean('timed_out').notNull(),
+  dirty: boolean('dirty').notNull(),
+  scriptsChanged: boolean('scripts_changed').notNull(),
+  record: jsonb('record').$type<Record<string, unknown>>().notNull(),
+  createdAt: tz('created_at').notNull().defaultNow(),
+});
+export type TestRunRow = typeof testRuns.$inferSelect;
+
 export const schema = {
   users, userSessions, agentRuns, runEvents, outboxEvents, deadLetters, workerHeartbeats, auditEvents,
   projects, approvals, requirementDocuments, repositories, tasks, acceptanceCriteria, taskDependencies, taskTransitions,
   agents, promptVersions, agentVersions, assignments, llmCalls, modelPrices, memoryDocuments, memoryChunks, workspaces,
+  artifacts, testRuns,
 };

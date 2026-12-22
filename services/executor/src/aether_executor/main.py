@@ -23,11 +23,13 @@ from .artifacts import ArtifactStore
 from .auth import CapabilityVerifier, RevocationList, cancel_task
 from .docker_client import SandboxDocker
 from .egress import EgressClient
+from .evidence import EvidenceClient
 from .files import WorkspaceFiles
 from .git import Git
 from .sandbox import SandboxManager
 from .settings import Settings, read_secret
 from .storage import Storage
+from .workspace_git import WorkspaceGit
 from .workspaces import Workspaces
 
 __all__ = ["Settings", "create_app", "read_secret", "run"]
@@ -113,6 +115,7 @@ def create_app(
     http: httpx.AsyncClient | None = None,
     service_token: str | None = None,
     sandbox: SandboxManager | None = None,
+    evidence_key: bytes | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     client = http or httpx.AsyncClient(base_url=settings.control_plane_url, timeout=10.0)
@@ -125,14 +128,27 @@ def create_app(
         sandbox, egress_http = build_sandbox(settings, storage)
     manager = sandbox
     revocations = RevocationList(client, token, on_revoked=manager.remove_run if manager else None)
+    workspaces = Workspaces(storage, git)
+    if not settings.gitleaks_path:
+        log.warning("gitleaks is not installed: commits are scanned with the built-in secret patterns only")
     ctx = ExecutorContext(
         storage=storage,
-        workspaces=Workspaces(storage, git),
+        workspaces=workspaces,
+        git_ws=WorkspaceGit(
+            storage,
+            git,
+            workspaces,
+            gitleaks=settings.gitleaks_path,
+            max_file_bytes=settings.max_commit_file_bytes,
+            commit_email=settings.commit_email,
+        ),
         files=WorkspaceFiles(storage, git),
         verifier=CapabilityVerifier(client),
         revocations=revocations,
         service_token=token,
         sandbox=manager,
+        evidence=EvidenceClient(client, token),
+        evidence_key=evidence_key or (read_secret("EVIDENCE_SIGNING_KEY") or "").encode("utf-8") or None,
     )
 
     @asynccontextmanager
