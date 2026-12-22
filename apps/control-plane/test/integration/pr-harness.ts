@@ -162,9 +162,10 @@ async function completedTask(opts: { local?: boolean } = {}) {
 }
 
 /** A signed test run record on a head; returns its id. `exitCode` other than 0 is a failing run (M5b). */
-async function testRun(workspaceId: string, suite: string, headSha: string, exitCode = 0): Promise<string> {
+async function testRun(workspaceId: string, suite: string, headSha: string, exitCode = 0, byRunId?: string): Promise<string> {
   const [ws] = await q<{ task_id: string; project_id: string }>('SELECT w.task_id, t.project_id FROM workspaces w JOIN tasks t ON t.id = w.task_id WHERE w.id = $1', [workspaceId]);
-  const run = await t.app.get<Db>(DB).transaction((tx) => t.app.get(RunsService).createForWorkflow(tx, {
+  // `byRunId`: the agent run that ran the suite (a QA run's own evidence, M5b); otherwise a throwaway echo run.
+  const run = byRunId ? { id: byRunId } : await t.app.get<Db>(DB).transaction((tx) => t.app.get(RunsService).createForWorkflow(tx, {
     agentKey: 'echo', purpose: 'test', input: {}, projectId: ws!.project_id, taskId: ws!.task_id, idempotencyKey: `pr-evidence:${++seq}`,
   }, { type: 'system', component: 'test' }));
   return q(

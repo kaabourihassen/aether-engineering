@@ -1,0 +1,220 @@
+import { type AgentRunResult, assertContract, ContractViolationError, type QAReport } from '@aether/contracts';
+import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import type { Actor } from '../audit/audit-hash.js';
+import { ProblemException } from '../common/problem.js';
+import { DB, type Db, type Tx } from '../database/database.module.js';
+import {
+  acceptanceCriteria, type AgentRunRow, agentRuns, bugReports, projects, pullRequests, type PullRequestRow, qaReports, repositories, type TaskRow, tasks,
+  testRuns, workspaces,
+} from '../database/schema.js';
+import { OutboxService } from '../outbox/outbox.service.js';
+import { UNFINISHED_RUN } from '../planning/plan-runs.service.js';
+import { RunsService } from '../runs/runs.service.js';
+import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
+import { WorkflowService } from '../workflow/workflow.service.js';
+import { insertQaReport } from './qa.repo.js';
+import { QUALITY_ACTOR } from './review.policy.js';
+
+const PURPOSE = 'qa';
+const QA_AGENT = 'qa-engineer';
+/** Outbox effects for work decided inside a transaction (IN-93): reproduce a failure, then send it back (IN-97). */
+export const REPRODUCE_EFFECT = 'quality.reproduce';
+export const QA_FAILED_EFFECT = 'quality.qa_failed';
+const QA_STATUSES: readonly string[] = ['REVIEW_APPROVED', 'QA_IN_PROGRESS'];
+const MESSAGE_MAX = 4000;
+const clip = (m: string) => m.slice(0, MESSAGE_MAX);
+const blocked = (code: string, message: string): { error: RunError } => ({ error: { class: 'AGENT_BLOCKED', code, message: clip(message) } });
+
+type Ws = { id: string; branch: string };
+
+/**
+ * M5b QA Engineer runs (IN-95, IN-96; doc 05 §5.8; doc 12 T12–T14):
+ * - T8's runs.qa effect creates one run per task and PR head; T12 when it is claimed;
+ * - on success the QAReport is checked against the signed test runs this run produced, recorded, and moves the task:
+ *   PASSED → T13, FAILED → T14 (then IN-97's scripted reproduction); a report of a head the PR no longer has is stale;
+ * - any other final outcome blocks the task.
+ */
+@Injectable()
+export class QaPolicy implements OnModuleInit {
+  private readonly logger = new Logger(QaPolicy.name);
+
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly hooks: WorkflowHooks,
+    private readonly runs: RunsService,
+    private readonly workflow: WorkflowService,
+    private readonly outbox: OutboxService,
+  ) {}
+
+  onModuleInit(): void {
+    this.hooks.onEffect('runs.qa', async (p) => { await this.startQa(String(p.taskId)); });
+    this.hooks.onRunClaimed((tx, run) => this.onClaimed(tx, run));
+    this.hooks.onRunCompleting((tx, run, result) => this.onCompleting(tx, run, result));
+    this.hooks.onRunCompleted((tx, run) => this.onCompleted(tx, run));
+  }
+
+  /** The QA run for the PR's current head, unless one is running or a QA report of that head exists. */
+  async startQa(taskId: string): Promise<AgentRunRow | null> {
+    return this.db.transaction(async (tx) => {
+      const [task] = await tx.select().from(tasks).where(eq(tasks.id, taskId)).for('update');
+      if (task?.status !== 'REVIEW_APPROVED') return null;
+      const [pr] = await tx.select().from(pullRequests).where(eq(pullRequests.taskId, taskId)).orderBy(desc(pullRequests.createdAt)).limit(1);
+      if (pr?.state !== 'open') return null;
+      const [running] = await tx
+        .select({ id: agentRuns.id })
+        .from(agentRuns)
+        .where(and(eq(agentRuns.taskId, taskId), eq(agentRuns.purpose, PURPOSE), inArray(agentRuns.status, [...UNFINISHED_RUN])))
+        .limit(1);
+      if (running) return null;
+      const [done] = await tx
+        .select({ id: qaReports.id })
+        .from(qaReports)
+        .where(and(eq(qaReports.taskId, taskId), eq(qaReports.headSha, pr.headSha), eq(qaReports.stale, false)))
+        .limit(1);
+      if (done) return null;
+      const ws = await this.workspaceOf(tx, taskId);
+      if (!ws) return null;
+      return this.runs.createForWorkflow(
+        tx,
+        { agentKey: QA_AGENT, purpose: PURPOSE, projectId: task.projectId, taskId, idempotencyKey: `${PURPOSE}:${taskId}:${pr.headSha}`, input: await this.input(tx, task, pr, ws) },
+        QUALITY_ACTOR,
+      );
+    });
+  }
+
+  private async workspaceOf(tx: Tx, taskId: string): Promise<Ws | undefined> {
+    const [ws] = await tx
+      .select({ id: workspaces.id, branch: workspaces.branch })
+      .from(workspaces)
+      .where(and(eq(workspaces.taskId, taskId), eq(workspaces.mode, 'write'), inArray(workspaces.status, ['READY', 'IN_USE'])))
+      .limit(1);
+    return ws;
+  }
+
+  private async input(tx: Tx, task: TaskRow, pr: PullRequestRow, ws: Ws): Promise<Record<string, unknown>> {
+    const [repo] = await tx
+      .select({ fullName: repositories.fullName, defaultBranch: repositories.defaultBranch, profile: repositories.executionProfile })
+      .from(repositories)
+      .where(eq(repositories.id, pr.repositoryId));
+    const [project] = await tx.select({ name: projects.name, key: projects.key }).from(projects).where(eq(projects.id, task.projectId));
+    const suites = Object.keys((repo!.profile as { suites?: Record<string, unknown> }).suites ?? {}).sort();
+    const criteria = await tx
+      .select({ id: acceptanceCriteria.id, ref: acceptanceCriteria.ref, text: acceptanceCriteria.text })
+      .from(acceptanceCriteria)
+      .where(eq(acceptanceCriteria.taskId, task.id))
+      .orderBy(asc(acceptanceCriteria.position));
+    // Doc 06: on a fix iteration, the original bug reports are re-validated first.
+    const [failed] = await tx
+      .select({ id: qaReports.id })
+      .from(qaReports)
+      .where(and(eq(qaReports.taskId, task.id), eq(qaReports.verdict, 'FAILED')))
+      .orderBy(desc(qaReports.createdAt))
+      .limit(1);
+    const previousBugs = failed
+      ? (await tx.select({ title: bugReports.title, severity: bugReports.severity, body: bugReports.body }).from(bugReports).where(eq(bugReports.qaReportId, failed.id)))
+        .map((b) => ({ title: b.title, severity: b.severity, stepsToReproduce: b.body.stepsToReproduce, expected: b.body.expected, actual: b.body.actual }))
+      : [];
+    return {
+      context: {
+        project: { name: project!.name, key: project!.key },
+        task: { key: task.key, title: task.title },
+        repository: { full_name: repo!.fullName },
+        pr: { number: pr.number, head_sha: pr.headSha },
+      },
+      taskId: task.id,
+      title: task.title,
+      description: task.description ?? '',
+      pullRequest: { id: pr.id, number: pr.number, headSha: pr.headSha },
+      criteria,
+      workspace: { id: ws.id, branch: ws.branch, baseRef: repo!.defaultBranch, suites },
+      ...(previousBugs.length ? { previousBugs } : {}),
+    };
+  }
+
+  private async onClaimed(tx: Tx, run: AgentRunRow): Promise<void> {
+    if (run.purpose !== PURPOSE || !run.taskId) return;
+    const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
+    if (task?.status !== 'REVIEW_APPROVED') return;
+    await this.workflow.transition({ taskId: task.id, to: 'QA_IN_PROGRESS', actor: QUALITY_ACTOR, expectedVersion: task.version, reason: `QA run ${run.id} claimed` }, tx);
+  }
+
+  private async onCompleting(tx: Tx, run: AgentRunRow, result: AgentRunResult): Promise<{ error?: RunError } | void> {
+    if (run.purpose !== PURPOSE || !run.taskId) return;
+    let report: QAReport;
+    try {
+      assertContract('QAReport', result.output);
+      report = result.output as unknown as QAReport;
+    } catch (e) {
+      if (e instanceof ContractViolationError) return { error: { class: 'OUTPUT_SCHEMA_VIOLATION', code: 'REPORT_INVALID', message: clip(e.message) } };
+      throw e;
+    }
+    const input = run.input as { pullRequest?: { id?: string; headSha?: string }; workspace?: { id?: string } };
+    const pinned = input.pullRequest;
+    if (!pinned?.id || report.pullRequestId !== pinned.id || report.headSha !== pinned.headSha) {
+      return blocked('QA_HEAD_MISMATCH', `the report is of ${report.pullRequestId}@${report.headSha}, the run was for ${pinned?.id}@${pinned?.headSha}`);
+    }
+    if (report.verdict === 'PASSED' && report.bugReports.length) return blocked('QA_INCONSISTENT', `PASSED with ${report.bugReports.length} bug report(s)`);
+    // Evidence (doc 05 §5.8, never fabricated): the signed test runs this run produced in the task's workspace on the head.
+    const evidence = await this.evidenceOf(tx, run.id, input.workspace?.id, report.headSha);
+    for (const b of report.bugReports) {
+      const tr = evidence.get(b.testRunId);
+      if (!tr || (tr.exitCode === 0 && !tr.timedOut)) {
+        return blocked('QA_EVIDENCE_INVALID', `bug "${b.title}" cites ${b.testRunId}, which is not a failing test run of this QA run on ${report.headSha}`);
+      }
+    }
+    const criteria = await tx.select({ id: acceptanceCriteria.id }).from(acceptanceCriteria).where(eq(acceptanceCriteria.taskId, run.taskId));
+    const verifiedRun = (id: string) => {
+      const tr = evidence.get(id);
+      return !!tr && tr.exitCode === 0 && !tr.timedOut && !tr.dirty && !tr.scriptsChanged;
+    };
+    const allCriteriaVerified = criteria.every((c) => report.scenarios.some((s) => s.criterionId === c.id && s.status === 'pass' && verifiedRun(s.testRunId)));
+    const [pr] = await tx.select().from(pullRequests).where(eq(pullRequests.id, pinned.id)).for('update');
+    const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
+    const stale = !pr || pr.state !== 'open' || pr.headSha !== report.headSha || !task || !QA_STATUSES.includes(task.status);
+    const { id: qaReportId } = await insertQaReport(tx, {
+      taskId: run.taskId, pullRequestId: pinned.id, runId: run.id, headSha: report.headSha, verdict: report.verdict,
+      report: report as unknown as Record<string, unknown>, stale, allCriteriaVerified,
+      bugs: report.bugReports.map((b) => ({ title: b.title, severity: b.severity, body: b as unknown as Record<string, unknown>, testRunId: b.testRunId })),
+    });
+    if (stale) {
+      this.logger.log(`QA run ${run.id}: the pull request or task moved past ${report.headSha.slice(0, 7)}; the report is stale`);
+      return;
+    }
+    try {
+      let current = task!;
+      if (current.status === 'REVIEW_APPROVED') {
+        current = (await this.workflow.transition({ taskId: current.id, to: 'QA_IN_PROGRESS', actor: QUALITY_ACTOR, expectedVersion: current.version, reason: `QA run ${run.id}` }, tx)).task;
+      }
+      const to = report.verdict === 'PASSED' ? 'QA_PASSED' : 'QA_FAILED';
+      await this.workflow.transition({ taskId: current.id, to, actor: QUALITY_ACTOR, expectedVersion: current.version, reason: `QA report ${qaReportId}` }, tx);
+    } catch (e) {
+      // Thrown, not returned (IN-93): the savepoint drops the report with the refused move.
+      if (e instanceof ProblemException && e.getStatus() < 500) {
+        throw new ProblemException(409, 'QA_REFUSED', 'The QA report cannot move the task', clip(e.detail ?? e.message), { runErrorClass: 'AGENT_BLOCKED' });
+      }
+      throw e;
+    }
+    if (report.verdict === 'FAILED') {
+      await this.outbox.enqueue(tx, { type: REPRODUCE_EFFECT, destination: `workflow:${REPRODUCE_EFFECT}`, payload: { qaReportId } });
+    }
+  }
+
+  private async evidenceOf(tx: Tx, runId: string, workspaceId: string | undefined, headSha: string) {
+    if (!workspaceId) return new Map<string, typeof testRuns.$inferSelect>();
+    const rows = await tx
+      .select()
+      .from(testRuns)
+      .where(and(eq(testRuns.runId, runId), eq(testRuns.workspaceId, workspaceId), eq(testRuns.headSha, headSha)));
+    return new Map(rows.map((r) => [r.id, r]));
+  }
+
+  private async onCompleted(tx: Tx, run: AgentRunRow): Promise<void> {
+    if (run.purpose !== PURPOSE || !run.taskId || run.status === 'SUCCEEDED') return;
+    const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
+    if (!task || !QA_STATUSES.includes(task.status)) return;
+    const code = (run.error as { code?: string } | null)?.code ?? 'UNKNOWN';
+    this.logger.warn(`QA run ${run.id} ended ${run.status} (${code}): blocking task ${task.id}`);
+    await this.workflow.transition({ taskId: task.id, to: 'BLOCKED', actor: QUALITY_ACTOR, expectedVersion: task.version, reason: `QA run ${run.status}: ${code}` }, tx);
+  }
+}
