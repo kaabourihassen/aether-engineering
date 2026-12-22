@@ -4,7 +4,7 @@ import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { ProblemException } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
-import { acceptanceCriteria, type AgentRunRow, agentRuns, agents, assignments, repositories, type TaskRow, tasks, workspaces } from '../database/schema.js';
+import { acceptanceCriteria, type AgentRunRow, agentRuns, agents, assignments, projects, repositories, type TaskRow, tasks, workspaces } from '../database/schema.js';
 import { countRuns, UNFINISHED_RUN } from '../planning/plan-runs.service.js';
 import { RunsService } from '../runs/runs.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
@@ -86,20 +86,31 @@ export class DevelopmentPolicy implements OnModuleInit {
   }
 
   private async input(tx: Tx, task: TaskRow, ws: typeof workspaces.$inferSelect): Promise<Record<string, unknown>> {
-    const [repo] = await tx.select({ fullName: repositories.fullName, defaultBranch: repositories.defaultBranch }).from(repositories).where(eq(repositories.id, ws.repositoryId));
+    const [repo] = await tx
+      .select({ fullName: repositories.fullName, defaultBranch: repositories.defaultBranch, profile: repositories.executionProfile })
+      .from(repositories)
+      .where(eq(repositories.id, ws.repositoryId));
+    const [project] = await tx.select({ name: projects.name, key: projects.key }).from(projects).where(eq(projects.id, task.projectId));
+    // The suites T5 needs green (IN-63), so the agent's own verify checks the same set.
+    const suites = Object.keys((repo!.profile as { suites?: Record<string, unknown> }).suites ?? {}).sort();
     const criteria = await tx
       .select({ id: acceptanceCriteria.id, ref: acceptanceCriteria.ref, text: acceptanceCriteria.text })
       .from(acceptanceCriteria)
       .where(eq(acceptanceCriteria.taskId, task.id))
       .orderBy(asc(acceptanceCriteria.position));
     return {
-      context: { task: { key: task.key, title: task.title }, repository: { full_name: repo!.fullName }, workspace: { branch: ws.branch } },
+      context: {
+        project: { name: project!.name, key: project!.key }, // the constitution renders them
+        task: { key: task.key, title: task.title },
+        repository: { full_name: repo!.fullName },
+        workspace: { branch: ws.branch },
+      },
       taskId: task.id,
       title: task.title,
       description: task.description ?? '',
       criteria,
       spec: task.spec ?? {},
-      workspace: { id: ws.id, branch: ws.branch, baseRef: repo!.defaultBranch },
+      workspace: { id: ws.id, branch: ws.branch, baseRef: repo!.defaultBranch, suites },
       deliveryMode: 'local', // M3: no push, no PR
     };
   }

@@ -207,8 +207,11 @@ describe('developer runs (IN-64)', () => {
     expect(runs[0]!.input).toMatchObject({
       taskId: task.id, title: 'Build it', deliveryMode: 'local',
       criteria: [{ id: criterion!.id, ref: 'AC1', text: 'works' }],
-      workspace: { id: workspaceId, baseRef: 'main' },
-      context: { task: { key: task.key, title: 'Build it' }, repository: { full_name: expect.stringMatching(/^acme\/dv/) } },
+      workspace: { id: workspaceId, baseRef: 'main', suites: ['lint', 'unit'] },
+      context: {
+        project: { key: expect.stringMatching(/^DV\d+$/), name: expect.stringMatching(/^Development /) },
+        task: { key: task.key, title: 'Build it' }, repository: { full_name: expect.stringMatching(/^acme\/dv/) },
+      },
     });
   });
 

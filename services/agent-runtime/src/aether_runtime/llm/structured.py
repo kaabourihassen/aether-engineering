@@ -9,7 +9,7 @@ from typing import Any
 import jsonschema
 
 from aether_runtime.agents.base import AgentError
-from aether_runtime.llm.client import ModelClient, ModelResponse
+from aether_runtime.llm.client import ModelClient, ModelResponse, ToolSpec
 
 MAX_REPAIRS = 2
 
@@ -38,13 +38,24 @@ async def structured_complete(
     max_tokens: int,
     effort: str,
     on_call: Callable[[ModelResponse], Awaitable[None]],
+    history: list[dict[str, Any]] | None = None,
+    tools: list[ToolSpec] | None = None,
 ) -> dict[str, Any]:
+    """``history`` (IN-66) is an earlier conversation the request continues; ``tools`` must then be the tools that
+    conversation used (the API requires them while the history holds tool_use blocks)."""
     validator = jsonschema.Draft202012Validator(schema)
-    messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
+    messages: list[dict[str, Any]] = [*(history or []), {"role": "user", "content": user}]
     problem = ""
+    extra: dict[str, Any] = {"tools": tools} if tools else {}
     for _attempt in range(1 + MAX_REPAIRS):
         resp = await client.complete(
-            model=model, system=system, messages=messages, output_schema=schema, max_tokens=max_tokens, effort=effort
+            model=model,
+            system=system,
+            messages=messages,
+            output_schema=schema,
+            max_tokens=max_tokens,
+            effort=effort,
+            **extra,
         )
         await on_call(resp)
         value, problem = _problem(resp, validator)
@@ -52,7 +63,8 @@ async def structured_complete(
             return value
         messages = [
             *messages,
-            {"role": "assistant", "content": resp.text or "(empty)"},
+            # In a tool conversation the blocks go back unchanged (thinking included); otherwise the text.
+            {"role": "assistant", "content": resp.content if history and resp.content else (resp.text or "(empty)")},
             {
                 "role": "user",
                 "content": f"Your previous output was rejected: {problem}. "

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 from aether_contracts import RunSpec
 
 from aether_runtime.agents.base import AgentError, BaseAgent
+from aether_runtime.agents.developer import DeveloperAgent
 from aether_runtime.agents.echo import EchoAgent
 from aether_runtime.agents.files import AgentFile, AgentFiles, load_agent_files
 from aether_runtime.agents.llm_agent import DEFAULT_CONTEXT_BUDGET_TOKENS, LlmAgent
@@ -26,10 +28,12 @@ class AgentRegistry:
         model: ModelClient | None,
         *,
         context_budget_tokens: int = DEFAULT_CONTEXT_BUDGET_TOKENS,
+        executor_http: httpx.AsyncClient | None = None,
     ) -> None:
         self._files = files
         self._model = model
         self._context_budget_tokens = context_budget_tokens
+        self._executor_http = executor_http  # IN-66: the executor workspace API, for developer agents
 
     @classmethod
     def load(
@@ -38,8 +42,14 @@ class AgentRegistry:
         *,
         model: ModelClient | None,
         context_budget_tokens: int = DEFAULT_CONTEXT_BUDGET_TOKENS,
+        executor_http: httpx.AsyncClient | None = None,
     ) -> AgentRegistry:
-        return cls(load_agent_files(Path(directory)), model, context_budget_tokens=context_budget_tokens)
+        return cls(
+            load_agent_files(Path(directory)),
+            model,
+            context_budget_tokens=context_budget_tokens,
+            executor_http=executor_http,
+        )
 
     def keys(self) -> list[str]:
         return sorted(self._files.agents)
@@ -71,5 +81,13 @@ class AgentRegistry:
                 "AGENT_BLOCKED",
                 "LLM_NOT_CONFIGURED",
                 "no LLM API key is configured for the agent runtime (infra/compose/secrets/anthropic_api_key)",
+            )
+        if agent.definition.role_class == "developer":
+            return DeveloperAgent(
+                agent,
+                self._files.constitution,
+                self._model,
+                executor_http=self._executor_http,
+                context_budget_tokens=self._context_budget_tokens,
             )
         return LlmAgent(agent, self._files.constitution, self._model, context_budget_tokens=self._context_budget_tokens)

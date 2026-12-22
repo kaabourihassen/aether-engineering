@@ -75,7 +75,7 @@ class RunExecutor:
             self._client, run_id, claim.capability_token, float(claim.lease.heartbeat_interval_sec), progress
         )
         memory = MemoryClient(self._client, lambda: lease.token, self._embedder)
-        ctx = RunContext(spec, sink.emit, lease, memory=memory)
+        ctx = RunContext(spec, sink.emit, lease, memory=memory, capability_token=lambda: lease.token)
         ctx_holder["ctx"] = ctx
 
         await lease.beat()  # first heartbeat immediately: CLAIMED → RUNNING

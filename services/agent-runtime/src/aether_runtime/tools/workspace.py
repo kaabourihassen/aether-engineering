@@ -129,4 +129,4 @@ class WorkspaceTools:
 def _capped(text: str) -> str:
     if len(text) <= RESULT_CAP:
         return text
-    return f"{text[:RESULT_CAP]}…[truncated {len(text) - RESULT_CAP} characters; full result in run events]"
+    return f"{text[:RESULT_CAP]}…[truncated {len(text) - RESULT_CAP} characters; read a narrower range]"
