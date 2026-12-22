@@ -120,6 +120,20 @@ async def test_unavailable_model_is_reported_as_transient_so_the_run_is_retried(
 
 
 @respx.mock
+async def test_unavailable_executor_is_reported_as_transient_so_the_run_is_retried() -> None:
+    from aether_runtime.clients.executor import ExecutorUnavailable
+
+    model = FakeModel(raises=ExecutorUnavailable("executor answered 502"))
+    complete, fail = mock_run_protocol(spec_dict("project-manager", input_=PM_CONTEXT))
+
+    assert await make_executor(model).process(job()) == "requeued"
+
+    assert complete.call_count == 0
+    error = json.loads(fail.calls[0].request.content)["error"]
+    assert (error["class"], error["code"]) == ("TRANSIENT_INFRA", "EXECUTOR_UNAVAILABLE")
+
+
+@respx.mock
 async def test_happy_path_claims_heartbeats_streams_events_and_completes(executor: RunExecutor) -> None:
     claim = respx.post(f"{BASE}/internal/v1/runs/{RUN_ID}/claim").mock(
         return_value=httpx.Response(200, json=claim_body())

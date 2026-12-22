@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="", extra="ignore")
 
     control_plane_url: str = Field(default="http://localhost:3000", alias="CONTROL_PLANE_URL")
+    # M3e (IN-65): the executor workspace API developer runs call with their capability token.
+    executor_url: str = Field(default="http://executor:8000", alias="EXECUTOR_URL")
     redis_host: str = Field(default="localhost", alias="REDIS_HOST")
     redis_port: int = Field(default=6379, alias="REDIS_PORT")
     worker_id: str = Field(default_factory=lambda: f"runtime-{socket.gethostname()}-{os.getpid()}", alias="WORKER_ID")

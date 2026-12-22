@@ -1,0 +1,132 @@
+"""Workspace tools: the executor's workspace routes as model tools, filtered by the run's capabilities (IN-65).
+
+Tool names use ``_`` (Anthropic tool names allow no dots); each maps to one capability of doc 08 and one executor
+route. The executor re-checks the capability token on every call, so this filter is the model's view, not the
+security boundary.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+from aether_contracts.schemas import request_schema
+
+from aether_runtime.clients.executor import ExecutorClient, ExecutorProblem
+from aether_runtime.llm.client import ToolCall, ToolSpec
+
+RESULT_CAP = 16_000
+
+
+@dataclass(frozen=True)
+class _Tool:
+    name: str
+    capability: str
+    route: str
+    contract: str | None
+    description: str
+
+
+TOOLS: tuple[_Tool, ...] = (
+    _Tool(
+        "ws_read_file",
+        "ws.read",
+        "files:read",
+        "FilesReadRequest",
+        "Read a text file of the worktree (optionally a line range).",
+    ),
+    _Tool("ws_list_files", "ws.read", "files:list", "FilesListRequest", "List files and directories of the worktree."),
+    _Tool(
+        "ws_search",
+        "ws.read",
+        "files:search",
+        "FilesSearchRequest",
+        "Search the worktree's files for a regular expression.",
+    ),
+    _Tool(
+        "ws_write_file", "ws.write", "files:write", "FilesWriteRequest", "Create or overwrite a file of the worktree."
+    ),
+    _Tool("ws_apply_patch", "ws.write", "files:patch", "FilesPatchRequest", "Apply a unified diff to the worktree."),
+    _Tool(
+        "ws_exec",
+        "ws.exec",
+        "exec",
+        "ExecRequest",
+        "Run a command in the sandbox (argv, never a shell string). Phase `install` has registry network access; "
+        "`build` and `test` have none.",
+    ),
+    _Tool(
+        "ws_git_status",
+        "ws.git_status",
+        "git:status",
+        None,
+        "The branch, head, commits ahead of base and changed files.",
+    ),
+    _Tool(
+        "ws_git_diff",
+        "ws.git_diff",
+        "git:diff",
+        "GitDiffRequest",
+        "The diff of the worktree against base, HEAD or a commit.",
+    ),
+    _Tool(
+        "ws_git_commit",
+        "ws.git_commit",
+        "git:commit",
+        "GitCommitRequest",
+        "Commit the changes (Conventional Commits message); the executor adds the Aether trailers.",
+    ),
+    _Tool(
+        "qa_run_suite",
+        "qa.run_suite",
+        "qa:run-suite",
+        "RunSuiteRequest",
+        "Run a test suite of the repository's execution profile; the result is recorded as signed evidence.",
+    ),
+)
+_EMPTY = {"type": "object", "additionalProperties": False, "properties": {}}
+
+
+@dataclass
+class ToolOutcome:
+    content: str
+    is_error: bool
+    raw: dict[str, Any] = field(default_factory=dict)
+
+
+class WorkspaceTools:
+    def __init__(self, client: ExecutorClient, workspace_id: str, allowed_tools: list[str]) -> None:
+        self._client = client
+        self._workspace_id = workspace_id
+        allowed = set(allowed_tools)
+        self._tools = {t.name: t for t in TOOLS if t.capability in allowed}
+        self.denials = 0
+
+    def specs(self) -> list[ToolSpec]:
+        return [
+            ToolSpec(
+                name=t.name,
+                description=t.description,
+                input_schema=request_schema(t.contract) if t.contract else dict(_EMPTY),
+            )
+            for t in self._tools.values()
+        ]
+
+    async def run(self, call: ToolCall) -> ToolOutcome:
+        tool = self._tools.get(call.name)
+        if tool is None:
+            return ToolOutcome(json.dumps({"code": "UNKNOWN_TOOL", "detail": f"unknown tool {call.name}"}), True)
+        try:
+            raw = await self._client.call(self._workspace_id, tool.route, call.input)
+        except ExecutorProblem as e:
+            if e.code == "POLICY_DENIED":
+                self.denials += 1
+            return ToolOutcome(json.dumps({"code": e.code, "detail": e.detail}), True, e.body)
+        return ToolOutcome(_capped(json.dumps(raw, ensure_ascii=False)), False, raw)
+
+
+def _capped(text: str) -> str:
+    if len(text) <= RESULT_CAP:
+        return text
+    return f"{text[:RESULT_CAP]}…[truncated {len(text) - RESULT_CAP} characters; full result in run events]"
