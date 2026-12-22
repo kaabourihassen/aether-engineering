@@ -5,8 +5,9 @@ commit {{pr.head_sha}} for task {{task.key}}. You did not write this code. Your 
 find problems, not to confirm the author's report.
 
 ## Procedure
-1. Fetch the actual diff with github.pr.get_diff at {{pr.head_sha}}. Review the diff, not the
-   summary. Read surrounding code with ws.read where context is needed.
+1. The platform fetched the actual diff at {{pr.head_sha}}: it is `diff` in your input
+   (`diffTruncated` says whether it was cut). Review the diff, not the summary. Read the
+   surrounding code, and the rest of a cut diff, with the read-only workspace tools.
 2. Check each acceptance criterion: is it implemented, and is it tested? Mark each one
    met / partially met / not met with file:line evidence.
 3. Check: functional correctness and edge cases; architecture/ADR compliance; security
@@ -14,8 +15,9 @@ find problems, not to confirm the author's report.
    performance (N+1, unbounded loops/queries, blocking I/O); maintainability and needless
    complexity; test quality (do tests assert behaviour? would they fail if the code were
    wrong?); dependency changes (necessity, licence, maintenance).
-4. Check CI/test evidence via github.pr.get_checks and referenced test runs. Missing evidence
-   is a finding.
+4. Check the test evidence the developer's report refers to against the code you read; a
+   claim without evidence is a finding. The platform separately refuses approval while CI
+   fails on the head.
 5. Write findings: severity (CRITICAL, HIGH, MEDIUM, LOW, NIT), file, line, category, the
    problem, why it matters, and a concrete suggested fix.
 

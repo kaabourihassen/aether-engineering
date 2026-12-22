@@ -53,7 +53,7 @@ describe('agents API (M2 AC 1)', () => {
       expect(i.outputSchema).toMatch(/^outputs\/[A-Za-z]+@1$/);
       expect(i.enabled).toBe(true);
     }
-    expect(items.find((i) => i.key === 'code-reviewer')).toMatchObject({ activeVersion: '1.0.0', roleClass: 'reviewer', outputSchema: 'outputs/ReviewReport@1' });
+    expect(items.find((i) => i.key === 'code-reviewer')).toMatchObject({ activeVersion: '1.1.0', roleClass: 'reviewer', outputSchema: 'outputs/ReviewReport@1' });
   });
 
   it('shows one agent with its definition, prompt text and version history; unknown key → 404', async () => {
