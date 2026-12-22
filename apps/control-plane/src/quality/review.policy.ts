@@ -1,6 +1,6 @@
 import { assertContract, type AgentRunResult, ContractViolationError, type ReviewReport } from '@aether/contracts';
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { ProblemException } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
@@ -98,8 +98,8 @@ export class ReviewPolicy implements OnModuleInit {
       const cut = diff.length > REVIEW_DIFF_LIMIT;
       const base = await this.input(tx, now.task, now.pr);
       const shown = cut ? diff.slice(0, REVIEW_DIFF_LIMIT) : diff;
-      await this.security.classify(tx, now.task, now.pr, shown, truncated || cut, now.security, base);
-      if (!now.code) return null;
+      const security = await this.security.classify(tx, now.task, now.pr, shown, truncated || cut, now.security, base);
+      if (security.blocked || !now.code) return null;
       // IN-100: one key per attempt, so a run that failed on this head does not stand in for a new one.
       const n = await countRuns(tx, `${PURPOSE}:${taskId}:${now.pr.headSha}`);
       return this.runs.createForWorkflow(
@@ -171,11 +171,15 @@ export class ReviewPolicy implements OnModuleInit {
       .from(agentRuns)
       .where(and(eq(agentRuns.taskId, taskId), eq(agentRuns.purpose, PURPOSE), inArray(agentRuns.status, [...UNFINISHED_RUN])))
       .limit(1);
+    // Final review I-2: a REJECTED code review blocked the task (T21); a task restored into review needs a new one.
     const done = async (kind: 'code' | 'security') =>
       (await db
         .select({ id: reviews.id })
         .from(reviews)
-        .where(and(eq(reviews.pullRequestId, pr.id), eq(reviews.kind, kind), eq(reviews.headSha, pr.headSha), eq(reviews.stale, false)))
+        .where(and(
+          eq(reviews.pullRequestId, pr.id), eq(reviews.kind, kind), eq(reviews.headSha, pr.headSha), eq(reviews.stale, false),
+          ...(kind === 'code' ? [ne(reviews.outcome, 'REJECTED')] : []),
+        ))
         .limit(1)).length > 0;
     const [securityRunning] = await db
       .select({ id: agentRuns.id })

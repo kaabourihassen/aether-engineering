@@ -3,7 +3,8 @@
 `docker run --rm -v <repo>/services/executor/tests/fixtures/seeded:/src:ro --entrypoint python aether/executor:ci \
     /check/image_scan_check.py /src`
 
-Every scanner must run ok, and the seeded vulnerabilities must come out as findings: semgrep's command injection
+The fixture also carries an ignore file per scanner and inline allow markers; they are removed first, so every
+scanner must run ok, and the seeded vulnerabilities must come out as findings: semgrep's command injection
 (HIGH, CWE-78) in the auth middleware, gitleaks' API key (HIGH, redacted) and osv-scanner's lodash advisories.
 """
 
@@ -13,13 +14,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-from aether_executor.scanners import ScannerSet, run_scanner
+from aether_executor.scanners import ScannerSet, neutralise_suppressions, run_scanner
 
 
 def main(src: str) -> int:
     with tempfile.TemporaryDirectory() as tmp:
         tree = Path(tmp) / "tree"
         shutil.copytree(src, tree)
+        # The fixture carries suppression files and markers that would hide every seeded finding (final review C-1).
+        assert sorted(neutralise_suppressions(tree)) == [".gitleaksignore", ".semgrepignore", "osv-scanner.toml"]
         paths = {n: shutil.which(n) for n in ("gitleaks", "semgrep", "osv-scanner")}
         scanners = ScannerSet(paths=paths, timeout_s=600)
         out = {n: run_scanner(n, tree, scanners) for n in paths}

@@ -51,3 +51,23 @@ describe('securitySensitive', () => {
     expect(s(d('src/export.ts'), false, 'devops')).toEqual({ sensitive: true, reasons: ['devops-task'] });
   });
 });
+
+describe('securitySensitive: what the final review added (C-1, I-3)', () => {
+  const s = (diff: string) => securitySensitive(diff, false, 'backend');
+
+  it('scanner configuration, suppression markers and .gitattributes are sensitive', () => {
+    for (const f of ['.gitleaks.toml', '.gitleaksignore', '.semgrepignore', 'pkg/osv-scanner.toml', '.gitattributes']) {
+      expect(s(d(f)).reasons).toContain('scanner-config');
+    }
+    expect(s(fileLine('src/export.ts', 'const k = "x"; // gitleaks:allow')).reasons).toContain('scanner-config');
+    expect(s(fileLine('src/export.py', 'run(cmd)  # nosemgrep')).reasons).toContain('scanner-config');
+    expect(s(fileLine('src/export.ts', 'const ok = 1;')).reasons).toEqual([]);
+  });
+
+  it('package registry configuration is a dependency change; token and API key files are secrets', () => {
+    for (const f of ['.npmrc', '.yarnrc.yml', 'pip.conf']) expect(s(d(f)).reasons).toContain('dependencies');
+    expect(s(d('src/tokens.ts')).reasons).toEqual(['secrets']);
+    expect(s(d('lib/api_key.py')).reasons).toEqual(['secrets']);
+  });
+});
+const fileLine = (p: string, line: string) => `diff --git a/${p} b/${p}\n--- a/${p}\n+++ b/${p}\n@@ -1 +1,2 @@\n+${line}\n`;

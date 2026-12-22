@@ -39,7 +39,7 @@ from .evidence import EvidenceClient, run_suite_record, scanner_run_record
 from .files import WorkspaceFiles
 from .push import Pusher
 from .sandbox import SandboxManager
-from .scanners import ScannerSet, run_scanner
+from .scanners import ScannerSet, neutralise_suppressions, run_scanner
 from .storage import Storage, checked_id
 from .workspace_git import WorkspaceGit
 from .workspaces import ProvisionJobs, Workspaces
@@ -291,6 +291,7 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
             tree = Path(tmp) / "tree"
             async with ctx.mutation(wid):
                 head = await git_ws().export_head(wid, tree)
+            await asyncio.to_thread(neutralise_suppressions, tree)  # final review C-1
             outcomes = [await asyncio.to_thread(run_scanner, name, tree, ctx.scanners) for name in names]
         store = ArtifactStore(ctx.storage)
         records = []

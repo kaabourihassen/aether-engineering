@@ -13,13 +13,20 @@ const WORDS: readonly [RegExp, string][] = [
   [/^(auth\w*|login|logout|sessions?|oauth\w*|jwt|passport|passwords?|passwd)$/, 'auth'],
   [/^(permissions?|rbac|acls?|authz)$/, 'permissions'],
   [/^(crypto\w*|cipher\w*|encrypt\w*|decrypt\w*)$/, 'crypto'],
-  [/^(secrets?|credentials?)$/, 'secrets'],
+  [/^(secrets?|credentials?|tokens?|apikeys?)$/, 'secrets'],
 ];
+// Final review C-1: the scanners' own suppression files (removed by the executor before a scan, but a change to them is
+// still a change to what is scanned), and .gitattributes (export-ignore decides what the export contains).
+const SCANNER_CONFIG = new Set(['.gitleaks.toml', '.gitleaksignore', '.semgrepignore', 'osv-scanner.toml', '.gitattributes']);
+const ALLOW_MARKER = /gitleaks:allow|nosemgrep/;
 
 function reasonsFor(path: string): string[] {
   const p = path.toLowerCase();
   const base = p.slice(p.lastIndexOf('/') + 1);
   const out: string[] = [];
+  if (SCANNER_CONFIG.has(base)) out.push('scanner-config');
+  if (/^(\.npmrc|\.yarnrc.*|pip\.conf|\.pypirc)$/.test(base)) out.push('dependencies');
+  if (/^api[_-]?keys?$/.test(base.split('.')[0]!)) out.push('secrets');
   if (MANIFESTS.has(base) || /^requirements.*\.txt$/.test(base) || /^(pipfile|gemfile)(\.lock)?$/.test(base) || /^build\.gradle(\.kts)?$/.test(base)) {
     out.push('dependencies');
   }
@@ -74,6 +81,8 @@ export function securitySensitive(diff: string, truncated: boolean, requiredRole
   const files = changedFiles(diff);
   if (files === null) reasons.add('diff-unreadable');
   for (const f of files ?? []) for (const r of reasonsFor(f)) reasons.add(r);
+  // An added line that tells a scanner to look away (final review C-1).
+  if (diff.split('\n').some((l) => l.startsWith('+') && !l.startsWith('+++') && ALLOW_MARKER.test(l))) reasons.add('scanner-config');
   const list = [...reasons].sort();
   return { sensitive: list.length > 0, reasons: list };
 }

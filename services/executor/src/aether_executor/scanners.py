@@ -33,7 +33,7 @@ NAMES: tuple[str, ...] = ("gitleaks", "semgrep", "osv-scanner")
 DEFAULT_RULES = Path(__file__).with_name("semgrep_rules.yml")
 # No project data leaves the host: osv-scanner downloads the advisory databases and matches locally.
 DEFAULT_OSV_ARGS: tuple[str, ...] = ("--offline-vulnerabilities", "--download-offline-databases")
-# Documented "the scan ran" exit codes: semgrep 1 = findings with --error; osv-scanner 1 = vulnerabilities found,
+# Documented "the scan ran" exit codes: semgrep 1 = findings (documented); osv-scanner 1 = vulnerabilities found,
 # 128 = no packages found. gitleaks runs with --exit-code 0.
 OK_EXITS: dict[str, frozenset[int]] = {
     "gitleaks": frozenset({0}),
@@ -181,6 +181,43 @@ def parse_osv(report: object, root: str) -> list[dict[str, Any]]:
 
 PARSERS = {"gitleaks": parse_gitleaks, "semgrep": parse_semgrep, "osv-scanner": parse_osv}
 
+# Final review C-1: files the scanners read from the scanned tree to suppress findings. Only a person may close a
+# scanner finding, so the repository must not configure them away: they are removed from the exported copy.
+SUPPRESSION_FILES = frozenset({".gitleaks.toml", ".gitleaksignore", ".semgrepignore", "osv-scanner.toml"})
+# gitleaks' inline allow marker (semgrep's `nosemgrep` is turned off with --disable-nosem).
+INLINE_ALLOW = b"gitleaks:allow"
+SEMGREP_MAX_TARGET_BYTES = 64 * 1024 * 1024
+# semgrep errors that mean a file was not (fully) scanned: the run is then no evidence (final review I-4).
+_INCOMPLETE = {"Timeout", "OutOfMemory", "Out of memory", "Fatal error", "Stack overflow"}
+
+
+def neutralise_suppressions(tree: Path) -> list[str]:
+    """Removes scanner suppression files and inline allow markers from an exported tree (a copy); returns the
+    removed files' relative paths. Run once, before any scanner."""
+    removed: list[str] = []
+    for path in sorted(tree.rglob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        if path.name in SUPPRESSION_FILES:
+            removed.append(path.relative_to(tree).as_posix())
+            path.unlink()
+            continue
+        data = path.read_bytes()
+        if INLINE_ALLOW in data:
+            path.write_bytes(data.replace(INLINE_ALLOW, b""))
+    return removed
+
+
+def _semgrep_incomplete(report: dict[str, Any]) -> bool:
+    for err in report.get("errors") or []:
+        if not isinstance(err, dict):
+            return True
+        kind = err.get("type")
+        name = kind[0] if isinstance(kind, list) and kind else kind
+        if err.get("level") == "error" or (isinstance(name, str) and name in _INCOMPLETE):
+            return True
+    return False
+
 
 def _argv(name: str, tree: Path, scanners: ScannerSet) -> list[str]:
     if name == "gitleaks":
@@ -199,7 +236,7 @@ def _argv(name: str, tree: Path, scanners: ScannerSet) -> list[str]:
     if name == "semgrep":
         return [
             "scan", "--config", str(scanners.semgrep_rules), "--json", "--metrics", "off", "--disable-version-check",
-            "--quiet", str(tree),
+            "--disable-nosem", "--max-target-bytes", str(SEMGREP_MAX_TARGET_BYTES), "--quiet", str(tree),
         ]  # fmt: skip
     return ["scan", "source", "-r", str(tree), "--format", "json", *scanners.osv_args]
 
@@ -268,6 +305,8 @@ def run_scanner(name: str, tree: Path, scanners: ScannerSet) -> ScanOutcome:
         findings = PARSERS[name](report, str(tree))
     except (ValueError, KeyError, TypeError, AttributeError):
         return done("failed", exit_code=proc.returncode, report=failure)
+    if name == "semgrep" and _semgrep_incomplete(report):
+        return done("failed", exit_code=proc.returncode, report=_strip_semgrep_lines(report)[:MAX_FAILURE_BYTES])
     findings.sort(key=lambda f: SEVERITY_RANK[f["severity"]])
     stored = _strip_semgrep_lines(report) if name == "semgrep" else proc.stdout
     return done(

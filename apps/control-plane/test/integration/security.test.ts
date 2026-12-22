@@ -281,3 +281,42 @@ describe('security findings go to the developer and onto the pull request (IN-10
     expect((await q<{ github_review_id: number | null }>('SELECT github_review_id FROM reviews WHERE run_id = $1', [f.security!.id]))[0]!.github_review_id).not.toBeNull();
   });
 });
+
+describe('final review: no task is left waiting, and a security review stays required (I-1, I-2, I-3)', () => {
+  it('I-1: a sensitive head with the security-engineer disabled blocks the task instead of waiting forever', async () => {
+    await q("UPDATE agents SET enabled = false WHERE key = 'security-engineer'");
+    try {
+      const f = await underReview(AUTH_DIFF);
+      expect(f.security).toBeUndefined();
+      expect((await taskRow(f.task.id)).status).toBe('BLOCKED');
+      const [t] = await q<{ reason: string }>(
+        "SELECT reason FROM task_transitions WHERE task_id = $1 AND to_status = 'BLOCKED' ORDER BY occurred_at DESC LIMIT 1", [f.task.id]);
+      expect(t!.reason).toContain('SECURITY_AGENT_UNAVAILABLE');
+    } finally {
+      await q("UPDATE agents SET enabled = true WHERE key = 'security-engineer'");
+    }
+  });
+
+  it('I-2: restoring a task a REJECTED code review blocked gets a new code review of the head', async () => {
+    const f = await underReview(PLAIN_DIFF);
+    await finish(f.review.id, codeReport(f.pr.id, { outcome: 'REJECTED', summary: 'Wrong approach.' }), REVIEW);
+    const blocked = await taskRow(f.task.id);
+    expect(blocked.status).toBe('BLOCKED');
+    await h.t.app.get(WorkflowService).transition({ taskId: f.task.id, to: 'IN_REVIEW', actor: h.po, expectedVersion: blocked.version });
+    await h.relay();
+    await drainGithubSync(h.t);
+    expect((await runsOf(f.task.id, 'review')).map((r) => r.status)).toEqual(['SUCCEEDED', 'QUEUED']);
+  });
+
+  it('I-3: once a PR needed a security review, every later head does, though its diff alone would not', async () => {
+    const f = await securityBlocked();
+    h.fake.diffs[`${f.repo.full}#${f.pr.number}`] = PLAIN_DIFF;
+    const res = await finishDev(f.task.id, f.workspace.id, H2);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    await deliver(); // ensure pushes H2 → T6 → runs.review
+    await deliver();
+    const runs = await runsOf(f.task.id, 'security');
+    expect(runs).toHaveLength(2);
+    expect(runs[1]!.input).toMatchObject({ pullRequest: { headSha: H2 }, sensitiveReasons: ['previously-reviewed'] });
+  });
+});

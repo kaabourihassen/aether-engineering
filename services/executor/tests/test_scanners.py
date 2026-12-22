@@ -12,7 +12,9 @@ from pathlib import Path
 import pytest
 from aether_executor.scanners import (
     ScannerSet,
+    _argv,
     extract_tree,
+    neutralise_suppressions,
     osv_severity,
     parse_gitleaks,
     parse_osv,
@@ -150,3 +152,37 @@ def test_export_keeps_files_and_directories_only(tmp_path: Path) -> None:
     found = sorted(p.relative_to(tmp_path / "tree").as_posix() for p in (tmp_path / "tree").rglob("*"))
     assert found == ["a.txt", "src", "src/a.txt"]
     assert not (tmp_path / "escape.txt").exists()
+
+
+def test_the_repository_cannot_configure_the_scanners_away(tmp_path: Path) -> None:
+    """Final review C-1: ignore files and inline allow markers in the tree are removed before any scanner runs."""
+    for rel in [".gitleaks.toml", ".gitleaksignore", ".semgrepignore", "osv-scanner.toml", "pkg/sub/osv-scanner.toml"]:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x", encoding="utf-8")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "auth.ts").write_text(
+        'const key = "hX9q2LmZ7vR4tB8nW3kY6pD1sF5jC0aE"; // gitleaks:allow\n', encoding="utf-8"
+    )
+    (tmp_path / "src" / "keep.ts").write_text("export const a = 1;\n", encoding="utf-8")
+    removed = neutralise_suppressions(tmp_path)
+    assert sorted(removed) == sorted(
+        [".gitleaks.toml", ".gitleaksignore", ".semgrepignore", "osv-scanner.toml", "pkg/sub/osv-scanner.toml"]
+    )
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()) == [
+        "src/auth.ts",
+        "src/keep.ts",
+    ]
+    assert "gitleaks:allow" not in (tmp_path / "src" / "auth.ts").read_text(encoding="utf-8")
+    assert "hX9q2LmZ7vR4tB8nW3kY6pD1sF5jC0aE" in (tmp_path / "src" / "auth.ts").read_text(encoding="utf-8")
+
+
+def test_semgrep_ignores_nosemgrep_comments_and_scans_large_files(tmp_path: Path) -> None:
+    argv = _argv("semgrep", tmp_path, standin())
+    assert "--disable-nosem" in argv
+    assert int(argv[argv.index("--max-target-bytes") + 1]) >= 50 * 1024 * 1024
+
+
+def test_a_semgrep_scan_with_timeouts_or_errors_is_failed_not_ok(tmp_path: Path) -> None:
+    """Final review I-4: a semgrep run that did not finish every file is no evidence (fail closed)."""
+    out = run_scanner("semgrep", tmp_path, standin(semgrep=["replay", "semgrep-incomplete.json", "0"]))
+    assert out.status == "failed"

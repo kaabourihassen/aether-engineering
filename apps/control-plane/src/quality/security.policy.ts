@@ -69,13 +69,16 @@ export class SecurityPolicy implements OnModuleInit {
    */
   async classify(
     tx: Tx, task: TaskRow, pr: PullRequestRow, diff: string, truncated: boolean, wanted: boolean, base: Record<string, unknown>,
-  ): Promise<AgentRunRow | null> {
-    const { sensitive, reasons } = securitySensitive(diff, truncated, task.requiredRole);
-    if (!sensitive) return null;
+  ): Promise<{ run: AgentRunRow | null; blocked: boolean }> {
+    const found = securitySensitive(diff, truncated, task.requiredRole).reasons;
+    // Final review I-3: once a head of this PR needed a security review, every later head does, so a finding is not
+    // dropped because the next diff no longer touches a sensitive path.
+    const reasons = pr.securitySha !== null && !found.length ? ['previously-reviewed'] : found;
+    if (!reasons.length) return { run: null, blocked: false };
     await tx.update(pullRequests).set({ securitySha: pr.headSha, securityReasons: reasons }).where(eq(pullRequests.id, pr.id));
-    if (!wanted) return null;
+    if (!wanted) return { run: null, blocked: false };
     const n = await countRuns(tx, `${SECURITY_PURPOSE}:${task.id}:${pr.headSha}`);
-    return this.runs.createForWorkflow(
+    const run = await this.runs.createForWorkflow(
       tx,
       {
         agentKey: SECURITY_AGENT, purpose: SECURITY_PURPOSE, projectId: task.projectId, taskId: task.id,
@@ -84,6 +87,14 @@ export class SecurityPolicy implements OnModuleInit {
       },
       ACTOR,
     );
+    if (run) return { run, blocked: false };
+    // Final review I-1: no run (the agent is disabled) would leave the task waiting for a review that never comes.
+    this.logger.warn(`task ${task.id}: head ${pr.headSha.slice(0, 7)} needs a security review and no security-engineer run can start`);
+    await this.workflow.transition(
+      { taskId: task.id, to: 'BLOCKED', actor: ACTOR, expectedVersion: task.version, reason: 'SECURITY_AGENT_UNAVAILABLE: the security-engineer agent is disabled' },
+      tx,
+    );
+    return { run: null, blocked: true };
   }
 
   private async onCompleting(tx: Tx, run: AgentRunRow, result: AgentRunResult): Promise<{ error?: RunError } | void> {
