@@ -38,6 +38,14 @@ class Storage:
         return self.root / "sources"
 
     @property
+    def artifacts(self) -> Path:
+        return self.root / "artifacts"
+
+    @property
+    def caches(self) -> Path:
+        return self.root / "caches"
+
+    @property
     def tmp(self) -> Path:
         return self.root / "tmp"
 
