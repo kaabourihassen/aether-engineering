@@ -19,6 +19,7 @@ from aether_runtime.llm import (
     estimate_cost,
     structured_complete,
 )
+from aether_runtime.llm.client import ToolCall, ToolSpec
 
 SCHEMA = {
     "type": "object",
@@ -94,6 +95,7 @@ async def test_adapter_request_shape_and_usage_mapping() -> None:
         cache_read_tokens=2000,
         cache_write_tokens=300,
         latency_ms=resp.latency_ms,
+        content=[{"type": "text", "text": '{"answer": "42"}'}],
     )
     assert resp.latency_ms >= 0
 
@@ -197,3 +199,99 @@ def test_estimate_cost_matches_control_plane_formula() -> None:
     )
     price = {"inputPerMtok": 2, "outputPerMtok": 10, "cachedInputPerMtok": 0.1}
     assert estimate_cost(resp, price) == pytest.approx(2 + 5 + 0.2 + 2.5)
+
+
+# ───────────── M3e: tool calling (IN-65) ─────────────
+
+TOOLS = [
+    ToolSpec(
+        name="ws_read_file",
+        description="Read a file",
+        input_schema={"type": "object", "properties": {"path": {"type": "string"}}},
+    ),
+    ToolSpec(
+        name="ws_exec",
+        description="Run a command",
+        input_schema={"type": "object", "properties": {"argv": {"type": "array"}}},
+    ),
+]
+HISTORY: list[dict[str, Any]] = [
+    {"role": "user", "content": "do it"},
+    {
+        "role": "assistant",
+        "content": [{"type": "tool_use", "id": "toolu_1", "name": "ws_read_file", "input": {"path": "a"}}],
+    },
+    {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "hello"}]},
+]
+
+
+async def tool_call(client: AnthropicModelClient, messages: list[dict[str, Any]] | None = None) -> ModelResponse:
+    return await client.complete(
+        model="claude-sonnet-5-5",
+        system=["CONSTITUTION", "AGENT PROMPT"],
+        messages=messages if messages is not None else HISTORY,
+        output_schema=None,
+        max_tokens=8000,
+        effort="medium",
+        tools=TOOLS,
+    )
+
+
+def capture(seen: dict[str, Any], reply: dict[str, Any] | None = None) -> Callable[[httpx2.Request], httpx2.Response]:
+    def handler(req: httpx2.Request) -> httpx2.Response:
+        seen["body"] = json.loads(req.content)
+        return httpx2.Response(200, json=reply or message("done"))
+
+    return handler
+
+
+async def test_tools_sent_with_names_and_schemas() -> None:
+    seen: dict[str, Any] = {}
+    await tool_call(adapter(capture(seen)))
+    assert seen["body"]["tools"] == [
+        {"name": "ws_read_file", "description": "Read a file", "input_schema": TOOLS[0].input_schema},
+        {"name": "ws_exec", "description": "Run a command", "input_schema": TOOLS[1].input_schema},
+    ]
+    assert "format" not in seen["body"]["output_config"]
+
+
+async def test_single_shot_calls_have_no_message_breakpoint() -> None:
+    seen: dict[str, Any] = {}
+    await call(adapter(capture(seen)))
+    assert seen["body"]["messages"] == [{"role": "user", "content": "{}"}]
+    assert "tools" not in seen["body"]
+
+
+async def test_tool_use_blocks_become_tool_calls_and_content_is_kept() -> None:
+    blocks = [
+        {"type": "thinking", "thinking": "", "signature": "sig"},
+        {"type": "text", "text": "Reading the file."},
+        {"type": "tool_use", "id": "toolu_2", "name": "ws_exec", "input": {"argv": ["npm", "test"]}},
+    ]
+    reply = {**message(""), "content": blocks, "stop_reason": "tool_use"}
+    resp = await tool_call(adapter(capture({}, reply)))
+    assert resp.content == blocks
+    assert resp.tool_calls == [ToolCall(id="toolu_2", name="ws_exec", input={"argv": ["npm", "test"]})]
+    assert resp.stop_reason == "tool_use"
+    assert resp.text == "Reading the file."
+
+
+async def test_tool_choice_never_sent() -> None:
+    seen: dict[str, Any] = {}
+    await tool_call(adapter(capture(seen)))
+    assert "tool_choice" not in seen["body"]
+
+
+async def test_last_message_gets_cache_breakpoint() -> None:
+    seen: dict[str, Any] = {}
+    history = json.loads(json.dumps(HISTORY))
+    await tool_call(adapter(capture(seen)), history)
+    sent = seen["body"]["messages"]
+    assert sent[-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+    assert all("cache_control" not in b for m in sent[:-1] if isinstance(m["content"], list) for b in m["content"])
+    assert history == HISTORY  # the caller's list is not mutated
+    # a plain-string last message is turned into one text block carrying the breakpoint
+    await tool_call(adapter(capture(seen)), [{"role": "user", "content": "hi"}])
+    assert seen["body"]["messages"][-1]["content"] == [
+        {"type": "text", "text": "hi", "cache_control": {"type": "ephemeral"}}
+    ]

@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     # doc 13: the LLM key is an agent-runtime Docker secret (ANTHROPIC_API_KEY_FILE). Optional: without it, LLM agents
     # end needs_human / LLM_NOT_CONFIGURED while the echo agent keeps working.
     anthropic_api_key: str | None = None
+    # IN-65: a ScriptedModelClient script (JSON). Test and eval use only: it replaces the Anthropic model entirely.
+    llm_fake_script: str | None = None
 
     @classmethod
     def load(cls) -> Settings:

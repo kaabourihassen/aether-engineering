@@ -4,7 +4,21 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+
+class ToolSpec(BaseModel):
+    """A client tool the model may call (IN-65): the name matches ``^[a-zA-Z0-9_-]{1,64}$``."""
+
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+
+
+class ToolCall(BaseModel):
+    id: str
+    name: str
+    input: dict[str, Any]
 
 
 class ModelResponse(BaseModel):
@@ -16,6 +30,9 @@ class ModelResponse(BaseModel):
     cache_read_tokens: int
     cache_write_tokens: int
     latency_ms: int
+    # IN-65: the assistant blocks exactly as returned (thinking included), to append to the history unchanged.
+    content: list[dict[str, Any]] = Field(default_factory=list)
+    tool_calls: list[ToolCall] = Field(default_factory=list)
 
 
 class LlmUnavailable(Exception):
@@ -45,4 +62,5 @@ class ModelClient(Protocol):
         output_schema: dict[str, Any] | None,
         max_tokens: int,
         effort: str,
+        tools: list[ToolSpec] | None = None,
     ) -> ModelResponse: ...
