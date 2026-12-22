@@ -53,7 +53,7 @@ describe('agents API (M2 AC 1)', () => {
       expect(i.outputSchema).toMatch(/^outputs\/[A-Za-z]+@1$/);
       expect(i.enabled).toBe(true);
     }
-    expect(items.find((i) => i.key === 'code-reviewer')).toMatchObject({ activeVersion: '1.0.0', roleClass: 'reviewer', outputSchema: 'outputs/ReviewReport@1' });
+    expect(items.find((i) => i.key === 'code-reviewer')).toMatchObject({ activeVersion: '1.1.0', roleClass: 'reviewer', outputSchema: 'outputs/ReviewReport@1' });
   });
 
   it('shows one agent with its definition, prompt text and version history; unknown key → 404', async () => {
@@ -123,7 +123,7 @@ describe('agents API (M2 AC 1)', () => {
         WHERE r.id = $1`,
       [res.body.id],
     );
-    expect(rows[0].version).toBe('1.0.0');
+    expect(rows[0].version).toBe('1.1.0');
     expect(rows[0].prompt_sha256).toBe(rows[0].sha256);
     expect(rows[0].limits).toEqual({ maxSteps: 50, maxCostUsd: 5, wallClockSec: 3600, maxOutputTokens: 200000 });
     const claimed = await claim(res.body.id);

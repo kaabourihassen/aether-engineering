@@ -183,6 +183,8 @@ async function testRun(workspaceId: string, suite: string, headSha: string) {
     repoIdOf: (full: string) => fake.repos.find((r) => r.full_name === full)!.id,
     nextSeq: () => ++seq,
     answerNextPush: (a: { status: number; code: string; detail: string }) => { pushAnswer = a; },
+    /** The head the fake executor reports for a workspace (a new commit by the developer). */
+    setHead: (workspaceId: string, sha: string) => { heads[workspaceId] = sha; },
     onNextPush: (fn: () => Promise<unknown>) => { duringPush = fn; },
   };
 }

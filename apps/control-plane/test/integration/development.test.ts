@@ -206,7 +206,7 @@ describe('developer runs (IN-64)', () => {
     const [criterion] = await q<{ id: string }>('SELECT id FROM acceptance_criteria WHERE task_id = $1', [task.id]);
     expect(runs[0]).toMatchObject({ status: 'QUEUED', agent_key: 'backend-developer' });
     expect(runs[0]!.input).toMatchObject({
-      taskId: task.id, title: 'Build it', deliveryMode: 'local',
+      taskId: task.id, title: 'Build it',
       criteria: [{ id: criterion!.id, ref: 'AC1', text: 'works' }],
       workspace: { id: workspaceId, baseRef: 'main', suites: ['lint', 'unit'] },
       context: {

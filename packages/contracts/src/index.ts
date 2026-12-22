@@ -29,6 +29,8 @@ export interface ContractTypes {
   ArchitectureProposal: T.ArchitectureProposal;
   TaskBreakdown: T.TaskBreakdown;
   ImplementationReport: T.ImplementationReport;
+  ReviewReport: T.ReviewReport;
+  Finding: T.Finding;
   MemoryChunksUpsert: T.MemoryChunksUpsert;
   MemoryIndexJob: T.MemoryIndexJob;
   MemoryDocumentBody: T.MemoryDocumentBody;

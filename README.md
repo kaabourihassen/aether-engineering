@@ -181,7 +181,7 @@ Aether reaches GitHub only through a GitHub App you register yourself; [docs/git
 
 Install the App on selected repositories and give each default branch a ruleset that requires a pull request with one approval. Then connect and enable the repositories from the API.
 
-When a developer task on a GitHub repository is complete, Aether pushes its branch and opens the pull request itself (M4b); merging stays with you. Aether follows each pull request by webhook or a one-minute poll: new commits send reviewed work back to review, and your merge closes the task (M4c).
+When a developer task on a GitHub repository is complete, Aether pushes its branch and opens the pull request itself (M4b); merging stays with you. Aether follows each pull request by webhook or a one-minute poll: new commits send reviewed work back to review, and your merge closes the task (M4c). Each pull request head gets a Code Reviewer run: its review is posted to GitHub (never as an approval), changes go back to the same developer, and a third round of changes escalates to you (M5a).
 
 Without an App, everything else works as before: repositories are local and the GitHub routes answer 503.
 

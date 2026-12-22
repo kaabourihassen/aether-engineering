@@ -103,7 +103,7 @@ describe('agent registry sync (boot)', () => {
   it('resolve() returns the enabled flag, active version, definition and prompt hash; unknown key is 404', async () => {
     const r = await registry.resolve('code-reviewer');
     expect(r.enabled).toBe(true);
-    expect(r.version.version).toBe('1.0.0');
+    expect(r.version.version).toBe('1.1.0');
     expect(r.definition.output_schema).toBe('outputs/ReviewReport@1');
     expect(r.promptSha256).toMatch(/^[a-f0-9]{64}$/);
     await expect(registry.resolve('nobody')).rejects.toMatchObject({ status: 404 });

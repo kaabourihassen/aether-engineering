@@ -3,13 +3,15 @@ import { and, desc, eq, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm
 import { AuditService } from '../audit/audit.service.js';
 import { ProblemException, problems } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
-import { approvals, githubInstallations, prCheckSuites, prCommits, pullRequests, repositories, type PullRequestRow, type PullRequestState, type TaskRow, type TaskStatus, tasks } from '../database/schema.js';
+import { approvals, githubInstallations, reviews, prCheckSuites, prCommits, pullRequests, repositories, type PullRequestRow, type PullRequestState, type TaskRow, type TaskStatus, tasks } from '../database/schema.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { REVIEWED, TERMINAL } from '../workflow/task-state-machine.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
 import { newId } from '../common/ids.js';
 import { GithubApp } from './github-app.js';
 import { GithubError } from './github.client.js';
+import { OutboxService } from '../outbox/outbox.service.js';
+import { GithubSyncQueue } from './github-sync.queue.js';
 import { GITHUB_SYNC } from './pull-requests.service.js';
 
 /** The fields of GitHub's pull request object the sync reads. */
@@ -65,6 +67,8 @@ export class PullRequestSyncService implements OnModuleInit {
     private readonly audit: AuditService,
     private readonly hooks: WorkflowHooks,
     private readonly github: GithubApp,
+    private readonly queue: GithubSyncQueue,
+    private readonly outbox: OutboxService,
   ) {}
 
   onModuleInit(): void {
@@ -130,6 +134,11 @@ export class PullRequestSyncService implements OnModuleInit {
       if (state === 'merged' && stateChanged) await this.onMerged(tx, task, pr, s);
       else if (state === 'closed' && stateChanged) await this.block(tx, task, `PR_CLOSED: closed on GitHub by ${s.closedBy ?? 'someone'}`);
       else if (headChanged && REVIEWED.includes(task.status)) await this.stale(tx, task);
+      // IN-88 (doc 05 §4 pr.synchronized): a review in progress or due is for the new head.
+      else if (headChanged && (task.status === 'PR_OPEN' || task.status === 'IN_REVIEW')) {
+        // After the commit (final review C1): the quality module's effect queues the review job.
+        await this.outbox.enqueue(tx, { type: 'quality.review', destination: 'workflow:quality.review', payload: { taskId: task.id } });
+      }
       return 'updated';
     });
   }
@@ -251,6 +260,10 @@ export class PullRequestSyncService implements OnModuleInit {
         eq(approvals.subjectType, 'task'), eq(approvals.subjectId, taskId), eq(approvals.kind, 'merge'),
         inArray(approvals.status, ['pending', 'approved']), ne(approvals.boundSha, pr.headSha),
       ));
+    // IN-87: reviews of another head no longer count; IN-88: the new head gets its review.
+    const prIds = this.db.select({ id: pullRequests.id }).from(pullRequests).where(eq(pullRequests.taskId, taskId));
+    await this.db.update(reviews).set({ stale: true }).where(and(inArray(reviews.pullRequestId, prIds), eq(reviews.stale, false), ne(reviews.headSha, pr.headSha)));
+    await this.queue.add({ kind: 'review', taskId });
   }
 
   private async recordHead(tx: Tx, pr: PullRequestRow, sha: string): Promise<void> {

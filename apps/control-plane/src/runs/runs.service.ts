@@ -568,7 +568,9 @@ export class RunsService {
     } catch (e) {
       const refusal = clientRefusal(e);
       if (!refusal) throw e;
-      return { class: refusal.code === 'POLICY_DENIED' ? 'POLICY_DENIED' : 'OUTPUT_SCHEMA_VIOLATION', code: refusal.code, message: refusal.message };
+      // A policy may name the run error class of its refusal (M5a final review I2); the savepoint is rolled back either way.
+      const named = e instanceof ProblemException ? (e.extra.runErrorClass as RunError['class'] | undefined) : undefined;
+      return { class: named ?? (refusal.code === 'POLICY_DENIED' ? 'POLICY_DENIED' : 'OUTPUT_SCHEMA_VIOLATION'), code: refusal.code, message: refusal.message };
     }
   }
 

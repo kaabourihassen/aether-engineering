@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Tx } from '../database/database.module.js';
-import { acceptanceCriteria, agentRuns, agents, approvals, assignments, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, testRuns, users, workspaces, pullRequests, prCheckSuites } from '../database/schema.js';
+import { acceptanceCriteria, agentRuns, agents, approvals, assignments, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, testRuns, users, workspaces, pullRequests, prCheckSuites, reviewFindings } from '../database/schema.js';
+import { latestReview } from '../quality/reviews.repo.js';
 import { type EvidenceFacts, REVIEWED } from './task-state-machine.js';
 import type { TaskFacts } from './task-state-machine.js';
 
@@ -177,9 +178,25 @@ async function loadEvidence(tx: Tx, task: TaskRow): Promise<EvidenceFacts | null
         approvedByHuman: approval.status === 'approved' && approval.decidedBy !== null && approval.role === 'owner',
       }
     : null;
+  // IN-87: the latest code review that is not stale, with its open blocking findings.
+  const latest = await latestReview(tx, taskId, 'code');
+  let review: EvidenceFacts['review'] = null;
+  if (latest) {
+    const [reviewer] = await tx.select({ key: agents.key }).from(agents).where(eq(agents.id, latest.reviewerAgentId));
+    const [author] = await tx
+      .select({ key: agents.key })
+      .from(pullRequests)
+      .innerJoin(agents, eq(agents.id, pullRequests.authorAgentId))
+      .where(eq(pullRequests.id, latest.pullRequestId));
+    const [blocking] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(reviewFindings)
+      .where(and(eq(reviewFindings.reviewId, latest.id), eq(reviewFindings.blocking, true), eq(reviewFindings.status, 'open')));
+    review = { outcome: latest.outcome, headSha: latest.headSha, reviewer: reviewer?.key ?? '', author: author?.key ?? '', blockingFindings: blocking?.n ?? 0 };
+  }
   return {
     headSha, commitsAhead: ws.ahead, worktreeDirty: ws.dirty, testRunsGreenOnHead: green,
     prExistsOnHead: pr?.state === 'open' && pr.headSha === ws.headSha, ciFailingOnHead: ciFailing,
-    review: null, secVerdict: null, qa: null, merge,
+    review, secVerdict: null, qa: null, merge,
   };
 }
