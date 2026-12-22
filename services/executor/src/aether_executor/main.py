@@ -2,6 +2,7 @@
 component allowed to reach the Docker API (through docker-socket-proxy).
 
 M3a: worker registration, per-task worktrees (admin API) and the workspace file tools (capability tokens).
+M3b: ws.exec in per-run sandboxes, the install phase through the egress proxy, artifacts.
 """
 
 from __future__ import annotations
@@ -18,9 +19,13 @@ from aether_contracts import WorkerHeartbeat, to_wire
 from fastapi import FastAPI
 
 from .api import ExecutorContext, install
+from .artifacts import ArtifactStore
 from .auth import CapabilityVerifier, RevocationList, cancel_task
+from .docker_client import SandboxDocker
+from .egress import EgressClient
 from .files import WorkspaceFiles
 from .git import Git
+from .sandbox import SandboxManager
 from .settings import Settings, read_secret
 from .storage import Storage
 from .workspaces import Workspaces
@@ -31,18 +36,29 @@ __version__ = "0.1.0"
 log = logging.getLogger("aether_executor")
 
 
-async def heartbeat_loop(settings: Settings, token: str, client: httpx.AsyncClient) -> None:
-    hb = WorkerHeartbeat.model_validate(
-        {
-            "workerId": settings.worker_id,
-            "kind": "executor",
-            "version": __version__,
-            "capacity": settings.sandbox_capacity,
-            "inFlight": 0,
-            "meta": {"milestone": "M1", "sandboxes": "not_implemented"},
-        }
-    )
+async def _running(sandbox: SandboxManager | None) -> int:
+    if sandbox is None:
+        return 0
+    try:
+        return await sandbox.running_count()
+    except Exception:  # Docker unreachable: reported as 0 here, and as an error by /v1/health
+        return 0
+
+
+async def heartbeat_loop(
+    settings: Settings, token: str, client: httpx.AsyncClient, sandbox: SandboxManager | None = None
+) -> None:
     while True:
+        hb = WorkerHeartbeat.model_validate(
+            {
+                "workerId": settings.worker_id,
+                "kind": "executor",
+                "version": __version__,
+                "capacity": settings.sandbox_capacity,
+                "inFlight": await _running(sandbox),
+                "meta": {"milestone": "M3", "sandboxes": "enabled" if sandbox else "not_configured"},
+            }
+        )
         try:
             resp = await client.post(
                 "/internal/v1/workers/heartbeat", json=to_wire(hb), headers={"Authorization": f"Bearer {token}"}
@@ -53,12 +69,48 @@ async def heartbeat_loop(settings: Settings, token: str, client: httpx.AsyncClie
         await asyncio.sleep(settings.heartbeat_seconds)
 
 
+async def reaper_loop(sandbox: SandboxManager, interval_seconds: float = 60.0) -> None:
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            await sandbox.reap_idle()
+        except Exception as exc:
+            log.warning("idle sandbox reaping failed: %s", exc)
+
+
+def build_sandbox(settings: Settings, storage: Storage) -> tuple[SandboxManager | None, httpx.AsyncClient | None]:
+    """The sandbox runtime, when Docker (through docker-socket-proxy) and the images are configured."""
+    if not settings.docker_host or not settings.sandbox_images:
+        return None, None
+    docker = SandboxDocker.connect(
+        settings.docker_host, allowed_images=set(settings.sandbox_images.values()), data_volume=settings.data_volume
+    )
+    egress_http: httpx.AsyncClient | None = None
+    egress: EgressClient | None = None
+    egress_token = read_secret("EGRESS_ADMIN_TOKEN")
+    if settings.egress_admin_url and settings.egress_proxy_container and egress_token:
+        egress_http = httpx.AsyncClient(base_url=settings.egress_admin_url, timeout=10.0)
+        egress = EgressClient(egress_http, egress_token)
+    manager = SandboxManager(
+        docker,
+        storage,
+        ArtifactStore(storage),
+        egress,
+        images=settings.sandbox_images,
+        data_volume=settings.data_volume,
+        proxy_container=settings.egress_proxy_container if egress else None,
+        idle_seconds=settings.idle_container_seconds,
+    )
+    return manager, egress_http
+
+
 def create_app(
     settings: Settings | None = None,
     *,
     start_heartbeats: bool = True,
     http: httpx.AsyncClient | None = None,
     service_token: str | None = None,
+    sandbox: SandboxManager | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     client = http or httpx.AsyncClient(base_url=settings.control_plane_url, timeout=10.0)
@@ -66,7 +118,11 @@ def create_app(
     storage = Storage(settings.data_root)
     storage.ensure_layout()
     git = Git(storage)
-    revocations = RevocationList(client, token)
+    egress_http: httpx.AsyncClient | None = None
+    if sandbox is None:
+        sandbox, egress_http = build_sandbox(settings, storage)
+    manager = sandbox
+    revocations = RevocationList(client, token, on_revoked=manager.remove_run if manager else None)
     ctx = ExecutorContext(
         storage=storage,
         workspaces=Workspaces(storage, git),
@@ -74,6 +130,7 @@ def create_app(
         verifier=CapabilityVerifier(client),
         revocations=revocations,
         service_token=token,
+        sandbox=manager,
     )
 
     @asynccontextmanager
@@ -82,13 +139,17 @@ def create_app(
         if start_heartbeats:
             if not token:
                 raise RuntimeError("EXECUTOR_SERVICE_TOKEN_FILE is required")
-            tasks.append(asyncio.create_task(heartbeat_loop(settings, token, client)))
+            tasks.append(asyncio.create_task(heartbeat_loop(settings, token, client, manager)))
             tasks.append(asyncio.create_task(revocations.run_forever(settings.revocation_poll_seconds)))
+            if manager is not None:
+                tasks.append(asyncio.create_task(reaper_loop(manager)))
         yield
         for task in tasks:
             await cancel_task(task)
         if http is None:
             await client.aclose()
+        if egress_http is not None:
+            await egress_http.aclose()
 
     app = FastAPI(
         title="Aether Executor", version=__version__, lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
@@ -96,7 +157,17 @@ def create_app(
 
     @app.get("/v1/health")
     async def health() -> dict[str, Any]:
-        return {"status": "ok", "version": __version__, "workerId": settings.worker_id, "sandboxes": "not_implemented"}
+        body: dict[str, Any] = {"status": "ok", "version": __version__, "workerId": settings.worker_id}
+        if manager is None:
+            body["sandboxes"] = "not_configured"
+            return body
+        try:
+            body["sandboxes"] = await manager.running_count()
+        except Exception as exc:  # doc 11 §10: Docker down shows here; the scheduler stops dispatching sandbox runs
+            body["status"] = "degraded"
+            body["sandboxes"] = None
+            body["docker"] = f"unreachable: {type(exc).__name__}"
+        return body
 
     install(app, ctx)
     return app

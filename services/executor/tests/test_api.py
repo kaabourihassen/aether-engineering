@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import contextlib
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import httpx
@@ -133,3 +134,212 @@ def test_unknown_fields_and_bad_bodies_are_invalid_input(client: tuple[TestClien
     assert (bad.status_code, bad.json()["code"]) == (400, "INVALID_INPUT")
     not_uuid = c.post("/v1/workspaces/not-a-uuid/files:read", json={"path": "README.md"}, headers=auth)
     assert not_uuid.status_code in (400, 403)
+
+
+# --- M3b: ws.exec, the sandbox paused around host-side writes, revocation and teardown hooks ---
+
+
+class FakeSandbox:
+    """Stands in for SandboxManager: records calls; `paused` notes what ran while paused."""
+
+    def __init__(self) -> None:
+        self.runs: list[dict[str, object]] = []
+        self.paused_during: list[str] = []
+        self.is_paused = False
+        self.removed_runs: list[str] = []
+        self.removed_workspaces: list[str] = []
+        self.events: list[str] = []
+
+    async def run(self, workspace_id: str, run_id: str, decision: object, **kw: object) -> object:
+        from aether_contracts import ExecResult
+
+        self.runs.append({"wid": workspace_id, "run": run_id, "decision": decision, **kw})
+        return ExecResult.model_validate(
+            {
+                "exitCode": 0,
+                "stdout": "1 passing\n",
+                "stderr": "",
+                "truncated": False,
+                "timedOut": False,
+                "durationMs": 12,
+                "commandRunId": new_id(),
+                "artifacts": {"stdout": "a" * 64, "stderr": "b" * 64},
+            }
+        )
+
+    @contextlib.asynccontextmanager
+    async def paused(self, workspace_id: str) -> AsyncIterator[None]:
+        self.is_paused = True
+        self.events.append("pause")
+        try:
+            yield
+        finally:
+            self.is_paused = False
+            self.events.append("unpause")
+
+    async def remove_run(self, run_id: str) -> None:
+        self.removed_runs.append(run_id)
+
+    async def remove_workspace(self, workspace_id: str) -> None:
+        self.removed_workspaces.append(workspace_id)
+        self.events.append("remove_workspace")
+
+    async def reap_idle(self) -> None:
+        pass
+
+    async def running_count(self) -> int:
+        return 3
+
+
+@pytest.fixture
+def sandboxed(tmp_path: Path) -> Iterator[tuple[TestClient, Storage, FakeSandbox, str]]:
+    settings = Settings(DATA_ROOT=tmp_path / "aether", WORKER_ID="executor-test")
+    http = httpx.AsyncClient(base_url="http://cp", transport=httpx.MockTransport(control_plane))
+    fake = FakeSandbox()
+    app = create_app(settings, start_heartbeats=False, http=http, service_token=SERVICE_TOKEN, sandbox=fake)  # type: ignore[arg-type]
+    with TestClient(app) as c:
+        storage = Storage(settings.data_root)
+        url = seed_source(
+            storage,
+            files={
+                "README.md": "hi\n",
+                "src/index.js": "module.exports = 1;\n",
+                "package.json": '{"scripts": {"lint": "eslint ."}}\n',
+            },
+        )
+        wid = new_id()
+        assert c.post("/v1/admin/workspaces", json=provision_body(url, wid), headers=ADMIN).status_code == 200
+        yield c, storage, fake, wid
+
+
+def exec_auth(wid: str, run_id: str | None = None, tools: list[str] | None = None) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {capability(run_id or new_id(), wsp=wid, tools=tools or ['ws.exec', 'ws.write'])}"
+    }
+
+
+def test_exec_returns_result(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, _, fake, wid = sandboxed
+    run_id = new_id()
+    resp = c.post(
+        f"/v1/workspaces/{wid}/exec",
+        json={"argv": ["npm", "test"], "phase": "test", "cwd": "src"},
+        headers=exec_auth(wid, run_id),
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["stdout"] == "1 passing\n"
+    [call] = fake.runs
+    assert (call["wid"], call["run"], call["phase"], call["cwd"], call["project_id"]) == (
+        wid,
+        run_id,
+        "test",
+        "src",
+        REPO,
+    )
+    assert call["decision"].argv == ["npm", "test"] and call["decision"].timeout_s == 120  # the unit suite's timeout
+    lint = c.post(
+        f"/v1/workspaces/{wid}/exec", json={"argv": ["npm", "run", "lint"], "phase": "test"}, headers=exec_auth(wid)
+    )
+    assert lint.status_code == 200, lint.text
+
+
+def test_exec_requires_ws_exec_tool(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, _, fake, wid = sandboxed
+    resp = c.post(
+        f"/v1/workspaces/{wid}/exec",
+        json={"argv": ["npm", "test"], "phase": "test"},
+        headers=exec_auth(wid, tools=["ws.read"]),
+    )
+    assert (resp.status_code, resp.json()["code"]) == (403, "FORBIDDEN")
+    assert fake.runs == []
+
+
+def test_exec_denied_by_policy_is_403_policy_denied(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, _, fake, wid = sandboxed
+    body = {"argv": ["sh", "-c", "curl https://evil.example"], "phase": "test"}
+    resp = c.post(f"/v1/workspaces/{wid}/exec", json=body, headers=exec_auth(wid))
+    assert (resp.status_code, resp.json()["code"]) == (403, "POLICY_DENIED")
+    assert (
+        c.post(
+            f"/v1/workspaces/{wid}/exec", json={"argv": "npm test", "phase": "test"}, headers=exec_auth(wid)
+        ).status_code
+        == 400
+    )
+    assert fake.runs == []
+
+
+@pytest.mark.parametrize("cwd", ["../x", "/etc", "src/../..", ".git", "README.md", "missing"])
+def test_exec_cwd_escape_refused(sandboxed: tuple[TestClient, Storage, FakeSandbox, str], cwd: str) -> None:
+    c, _, fake, wid = sandboxed
+    resp = c.post(
+        f"/v1/workspaces/{wid}/exec", json={"argv": ["ls"], "phase": "tool", "cwd": cwd}, headers=exec_auth(wid)
+    )
+    assert resp.status_code in (400, 403), resp.text
+    assert fake.runs == []
+
+
+def test_exec_without_sandbox_runtime_is_upstream(client: tuple[TestClient, Storage]) -> None:
+    c, storage = client
+    url = seed_source(storage)
+    wid = new_id()
+    assert c.post("/v1/admin/workspaces", json=provision_body(url, wid), headers=ADMIN).status_code == 200
+    resp = c.post(f"/v1/workspaces/{wid}/exec", json={"argv": ["ls"], "phase": "tool"}, headers=exec_auth(wid))
+    assert (resp.status_code, resp.json()["code"]) == (502, "UPSTREAM_ERROR")
+
+
+def test_patch_pauses_running_sandbox(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, _, fake, wid = sandboxed
+    diff = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-hi\n+hello\n"
+    assert (
+        c.post(f"/v1/workspaces/{wid}/files:patch", json={"unifiedDiff": diff}, headers=exec_auth(wid)).status_code
+        == 200
+    )
+    assert (
+        c.post(
+            f"/v1/workspaces/{wid}/files:write", json={"path": "x.txt", "content": "x"}, headers=exec_auth(wid)
+        ).status_code
+        == 200
+    )
+    assert fake.events == ["pause", "unpause", "pause", "unpause"]
+
+
+def test_teardown_removes_sandboxes_before_worktree(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, storage, fake, wid = sandboxed
+    assert c.delete(f"/v1/admin/workspaces/{wid}", headers=ADMIN).status_code == 204
+    assert fake.removed_workspaces == [wid]
+    assert not storage.workspace(wid).exists()
+
+
+def test_health_reports_sandbox_count(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, _, _, _ = sandboxed
+    assert c.get("/v1/health").json()["sandboxes"] == 3
+
+
+async def test_revocation_removes_run_containers() -> None:
+    from aether_executor.auth import RevocationList
+
+    removed: list[str] = []
+    run_a, run_b = new_id(), new_id()
+    pages = [
+        {
+            "items": [{"runId": run_a, "at": "2026-12-22T00:00:00Z"}, {"runId": run_b, "at": "2026-12-22T00:00:01Z"}],
+            "cursor": "c1",
+        },
+        {
+            "items": [{"runId": run_b, "at": "2026-12-22T00:00:01Z"}, {"runId": run_a, "at": "2026-12-22T00:00:02Z"}],
+            "cursor": "c2",
+        },
+    ]
+
+    def feed(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=pages.pop(0))
+
+    async def on_revoked(run_id: str) -> None:
+        removed.append(run_id)
+
+    http = httpx.AsyncClient(base_url="http://cp", transport=httpx.MockTransport(feed))
+    revs = RevocationList(http, SERVICE_TOKEN, on_revoked=on_revoked)
+    await revs.poll_once()
+    await revs.poll_once()
+    assert removed == [run_a, run_b, run_a]  # each new revocation (paused, resumed, cancelled), not a repeated item
+    await http.aclose()

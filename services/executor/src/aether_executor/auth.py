@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import hmac
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -110,11 +111,20 @@ class RevocationList:
     """Runs whose tokens are no longer honoured, from GET /internal/v1/revocations (polled). A token is revoked when
     it was issued at or before its run's revocation time; a resumed run's fresh token is honoured."""
 
-    def __init__(self, http: httpx.AsyncClient, service_token: str) -> None:
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        service_token: str,
+        *,
+        on_revoked: Callable[[str], Awaitable[None]] | None = None,
+    ) -> None:
         self.http = http
         self.service_token = service_token
         self.cursor: str | None = None
         self._revoked_at: dict[str, float] = {}
+        # Called for each new revocation of a run (M3b: its sandbox containers are removed). A run paused, resumed
+        # and cancelled is revoked twice; a repeated feed item is not a new revocation.
+        self.on_revoked = on_revoked
 
     def is_revoked(self, run_id: str, issued_at: int) -> bool:
         at = self._revoked_at.get(run_id)
@@ -131,7 +141,13 @@ class RevocationList:
             for item in page["items"]:
                 at = datetime.fromisoformat(str(item["at"]).replace("Z", "+00:00")).timestamp()
                 run_id = str(item["runId"])
+                newer = at > self._revoked_at.get(run_id, float("-inf"))
                 self._revoked_at[run_id] = max(at, self._revoked_at.get(run_id, 0.0))
+                if newer and self.on_revoked is not None:
+                    try:
+                        await self.on_revoked(run_id)
+                    except Exception as exc:  # a Docker hiccup must not stop the revocation feed
+                        log.warning("cleanup of revoked run %s failed: %s", run_id, exc)
             self.cursor = str(page["cursor"])
             if len(page["items"]) < 500:
                 return

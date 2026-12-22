@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Annotated, Any
 
 from aether_contracts import (
+    ExecRequest,
     FilesListRequest,
     FilesPatchRequest,
     FilesReadRequest,
@@ -20,8 +23,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .auth import Capability, CapabilityVerifier, RevocationList, require, service_token_matches
-from .errors import InvalidInput, ProblemError, Unauthenticated
+from .command_policy import check, package_scripts
+from .errors import InvalidInput, ProblemError, Unauthenticated, Upstream
 from .files import WorkspaceFiles
+from .sandbox import SandboxManager
 from .storage import Storage, checked_id
 from .workspaces import Workspaces
 
@@ -36,6 +41,16 @@ class ExecutorContext:
     verifier: CapabilityVerifier
     revocations: RevocationList
     service_token: str
+    sandbox: SandboxManager | None = None
+
+    @contextlib.asynccontextmanager
+    async def sandbox_paused(self, workspace_id: str) -> AsyncIterator[None]:
+        """Host-side writes run with the workspace's sandboxes frozen (no symlink swaps under git apply)."""
+        if self.sandbox is None:
+            yield
+            return
+        async with self.sandbox.paused(workspace_id):
+            yield
 
 
 def _bearer(request: Request) -> str | None:
@@ -91,6 +106,10 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
 
     @adm.delete("/workspaces/{workspace_id}", status_code=204)
     async def teardown(workspace_id: str) -> Response:
+        if ctx.sandbox is not None:
+            # First the containers (they mount the worktree), then the worktree. A Docker outage fails the call and
+            # the control plane retries, rather than leaving containers on a deleted worktree.
+            await ctx.sandbox.remove_workspace(checked_id(workspace_id, "workspaceId"))
         await ctx.workspaces.teardown(workspace_id)
         return Response(status_code=204)
 
@@ -108,12 +127,14 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
     @ws.post("/files:write")
     async def write(workspace_id: str, body: FilesWriteRequest, cap: Cap) -> dict[str, Any]:
         wid = allowed("ws.write", cap, workspace_id)
-        return {"sha256": await ctx.files.write(wid, body.path, body.content, body.expected_sha256)}
+        async with ctx.sandbox_paused(wid):
+            return {"sha256": await ctx.files.write(wid, body.path, body.content, body.expected_sha256)}
 
     @ws.post("/files:patch")
     async def patch(workspace_id: str, body: FilesPatchRequest, cap: Cap) -> dict[str, Any]:
         wid = allowed("ws.write", cap, workspace_id)
-        return to_wire(await ctx.files.patch(wid, body.unified_diff))
+        async with ctx.sandbox_paused(wid):
+            return to_wire(await ctx.files.patch(wid, body.unified_diff))
 
     @ws.post("/files:list")
     async def list_files(workspace_id: str, body: FilesListRequest, cap: Cap) -> dict[str, Any]:
@@ -124,6 +145,25 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
     async def search(workspace_id: str, body: FilesSearchRequest, cap: Cap) -> dict[str, Any]:
         wid = allowed("ws.read", cap, workspace_id)
         return to_wire(await ctx.files.search(wid, body.pattern, body.max_results, body.glob))
+
+    @ws.post("/exec")
+    async def exec_(workspace_id: str, body: ExecRequest, cap: Cap) -> dict[str, Any]:
+        """doc 07 §6, doc 11 §6-7: argv in the workspace's sandbox, under the phase's command policy and network."""
+        wid = allowed("ws.exec", cap, workspace_id)
+        if ctx.sandbox is None:
+            raise Upstream("the sandbox runtime is not configured on this executor")
+        profile = ctx.workspaces.profile(wid)
+        project = ctx.workspaces.project_of(wid)
+        cwd = ctx.files.directory(wid, str(body.cwd)) if body.cwd else None
+        root = ctx.storage.workspace(wid)
+        scripts = package_scripts(root / cwd if cwd else root)
+        argv = [a.root for a in body.argv]
+        phase = str(body.phase)
+        decision = check(argv, phase, profile, scripts, body.timeout_sec)
+        result = await ctx.sandbox.run(
+            wid, cap.run_id, decision, phase=phase, cwd=cwd, profile=profile, project_id=project
+        )
+        return to_wire(result)
 
     app.include_router(adm)
     app.include_router(ws)

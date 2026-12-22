@@ -173,6 +173,14 @@ class WorkspaceFiles:
             raise NotFound(f"workspace {workspace_id} does not exist")
         return root
 
+    def directory(self, workspace_id: str, rel: str) -> str:
+        """An exec working directory: an existing directory under the worktree, reached without symlinks.
+        Returns it normalised (POSIX, relative)."""
+        root = self._root(workspace_id)
+        if not confine(root, rel).is_dir():
+            raise InvalidInput(f"cwd {rel!r} is not a directory of the workspace")
+        return "/".join(_parts(rel))
+
     async def read(
         self, workspace_id: str, path: str, start_line: int | None = None, end_line: int | None = None
     ) -> FilesReadResult:
