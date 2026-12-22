@@ -45,11 +45,18 @@ class FakeExecutor:
         self.dirty = False
         self.records: list[dict[str, Any]] = []
         self.tokens: list[str | None] = []
+        self.routes: list[str] = []
 
     def handle(self, req: httpx.Request) -> httpx.Response:
         self.tokens.append(req.headers.get("authorization"))
         route = req.url.path.rsplit("/", 1)[-1]
+        self.routes.append(route)
         body = json.loads(req.content or b"{}")
+        if route == "files:read" and body.get("path") in self.files:
+            content = self.files[body["path"]]
+            return httpx.Response(
+                200, json={"path": body["path"], "content": content, "bytes": len(content), "truncated": False}
+            )
         if route == "files:list":
             return httpx.Response(
                 200, json={"entries": [{"path": p, "type": "file"} for p in self.files], "truncated": False}

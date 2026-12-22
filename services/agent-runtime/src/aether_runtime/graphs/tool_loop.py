@@ -43,6 +43,8 @@ class LoopDeps:
     denials: Callable[[], int]
     check: Callable[[], None]
     suites: list[str]
+    # IN-92: what the platform still misses before the run may finish (the reviewer changes nothing: none).
+    missing: Callable[[dict[str, Any], list[dict[str, Any]], list[str]], list[str]] | None = None
     max_verify: int = 2
     max_denials: int = 3
 
@@ -126,7 +128,7 @@ def build_tool_loop(deps: LoopDeps) -> Any:
 
     async def verify(state: LoopState) -> dict[str, Any]:
         status = await deps.status()
-        missing = missing_evidence(status, state["suite_records"], deps.suites)
+        missing = (deps.missing or missing_evidence)(status, state["suite_records"], deps.suites)
         if not missing:
             return {"verified": status}
         attempts = state["verify_attempts"] + 1

@@ -47,6 +47,28 @@ FINAL_PROMPT = (
 
 
 class DeveloperAgent(LlmAgent):
+    """Hooks for agents built on this loop (IN-92): ``final_prompt``, ``branch_state``, ``missing``, ``finish``."""
+
+    final_prompt = FINAL_PROMPT
+
+    async def branch_state(self, client: ExecutorClient, workspace_id: str) -> dict[str, Any]:
+        """The executor's own view of the branch, which verify judges."""
+        return await client.call(workspace_id, "git:status", {})
+
+    def missing(self, status: dict[str, Any], records: list[dict[str, Any]], suites: list[str]) -> list[str]:
+        return missing_evidence(status, records, suites)
+
+    def finish(
+        self, ctx: RunContext, report: dict[str, Any], verified: dict[str, Any], records: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """The facts the platform knows replace the model's."""
+        report["taskId"] = str(ctx.input.get("taskId", report.get("taskId", "")))
+        report["branch"] = verified.get("branch", report.get("branch"))
+        report["headSha"] = verified.get("headSha", report.get("headSha"))
+        passing = passing_records(verified, records)
+        report["testsExecuted"] = [{"testRunId": str(r["id"]), "suite": suite} for suite, r in passing.items()]
+        return report
+
     def __init__(
         self,
         agent: AgentFile,
@@ -63,7 +85,7 @@ class DeveloperAgent(LlmAgent):
         workspace = ctx.input.get("workspace")
         workspace_id = workspace.get("id") if isinstance(workspace, dict) else None
         if not isinstance(workspace_id, str) or not workspace_id:
-            raise AgentError("failed", "FATAL", "NO_WORKSPACE", "a developer run needs input.workspace.id")
+            raise AgentError("failed", "FATAL", "NO_WORKSPACE", "this run needs input.workspace.id")
         if self._executor_http is None or ctx.capability_token is None:
             raise AgentError("failed", "FATAL", "EXECUTOR_NOT_CONFIGURED", "the agent runtime has no executor client")
         suites = (
@@ -116,17 +138,13 @@ class DeveloperAgent(LlmAgent):
             return outcome
 
         async def status() -> dict[str, Any]:
-            return await client.call(workspace_id, "git:status", {})
+            return await self.branch_state(client, workspace_id)
 
         async def finalize(state: LoopState) -> dict[str, Any]:
-            report = await self.complete(ctx, FINAL_PROMPT, extra_system=memory, history=state["messages"], tools=specs)
-            verified = state["verified"] or {}
-            report["taskId"] = str(ctx.input.get("taskId", report.get("taskId", "")))
-            report["branch"] = verified.get("branch", report.get("branch"))
-            report["headSha"] = verified.get("headSha", report.get("headSha"))
-            passing = passing_records(verified, state["suite_records"])
-            report["testsExecuted"] = [{"testRunId": str(r["id"]), "suite": suite} for suite, r in passing.items()]
-            return report
+            report = await self.complete(
+                ctx, self.final_prompt, extra_system=memory, history=state["messages"], tools=specs
+            )
+            return self.finish(ctx, report, state["verified"] or {}, state["suite_records"])
 
         if isinstance(self._model, ToolSessionClient):
             return await self._run_in_session(ctx, self._model, task_input, system, tools, run_tool, status, suites)
@@ -140,6 +158,7 @@ class DeveloperAgent(LlmAgent):
             denials=lambda: tools.denials,
             check=ctx.check,
             suites=suites,
+            missing=self.missing,
         )
         graph = build_tool_loop(deps)
         try:
@@ -183,7 +202,7 @@ class DeveloperAgent(LlmAgent):
                 result = await self._session_turn(ctx, session, prompt)
                 handler.raise_if_stopped(result.stopped)
                 current = await status()
-                missing = missing_evidence(current, handler.records, suites)
+                missing = self.missing(current, handler.records, suites)
                 if not missing:
                     verified = current
                     break
@@ -196,19 +215,14 @@ class DeveloperAgent(LlmAgent):
                 )
             assert verified is not None
             ctx.check()
-            final = await self._session_turn(ctx, session, FINAL_PROMPT, output_schema=report_schema)
+            final = await self._session_turn(ctx, session, self.final_prompt, output_schema=report_schema)
             handler.raise_if_stopped(final.stopped)
         report = final.structured if isinstance(final.structured, dict) else _parse_object(final.text)
         try:
             jsonschema.Draft202012Validator(report_schema).validate(report)
         except jsonschema.ValidationError as e:
             raise AgentError("failed", "OUTPUT_SCHEMA_VIOLATION", "REPORT_INVALID", e.message[:4000]) from e
-        report["taskId"] = str(ctx.input.get("taskId", report.get("taskId", "")))
-        report["branch"] = verified.get("branch", report.get("branch"))
-        report["headSha"] = verified.get("headSha", report.get("headSha"))
-        passing = passing_records(verified, handler.records)
-        report["testsExecuted"] = [{"testRunId": str(r["id"]), "suite": suite} for suite, r in passing.items()]
-        return report
+        return self.finish(ctx, report, verified, handler.records)
 
     async def _session_turn(
         self, ctx: RunContext, session: Any, prompt: str, *, output_schema: dict[str, Any] | None = None

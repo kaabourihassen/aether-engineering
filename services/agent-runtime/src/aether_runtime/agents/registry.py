@@ -12,6 +12,7 @@ from aether_runtime.agents.developer import DeveloperAgent
 from aether_runtime.agents.echo import EchoAgent
 from aether_runtime.agents.files import AgentFile, AgentFiles, load_agent_files
 from aether_runtime.agents.llm_agent import DEFAULT_CONTEXT_BUDGET_TOKENS, LlmAgent
+from aether_runtime.agents.reviewer import ReviewerAgent
 from aether_runtime.llm import ModelClient
 
 # Agents implemented in Python rather than as a generic LLM agent.
@@ -81,6 +82,14 @@ class AgentRegistry:
                 "AGENT_BLOCKED",
                 "LLM_NOT_CONFIGURED",
                 "no LLM API key is configured for the agent runtime (infra/compose/secrets/anthropic_api_key)",
+            )
+        if agent.definition.role_class == "reviewer":
+            return ReviewerAgent(
+                agent,
+                self._files.constitution,
+                self._model,
+                executor_http=self._executor_http,
+                context_budget_tokens=self._context_budget_tokens,
             )
         if agent.definition.role_class == "developer":
             return DeveloperAgent(

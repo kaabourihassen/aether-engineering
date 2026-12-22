@@ -101,7 +101,7 @@ async function finishReview(runId: string, output: Record<string, unknown>) {
 
 describe('review runs (IN-88, IN-89)', () => {
   it('PR_OPEN → a review run for code-reviewer with the diff, criteria and the developer report labelled unverifiedClaim; no token in its input', async () => {
-    const { task, pr, run } = await underReview();
+    const { task, pr, run, workspace } = await underReview();
     expect(run).toBeDefined();
     const [row] = await q<{ agent_key: string }>('SELECT agent_key FROM agent_runs WHERE id = $1', [run.id]);
     expect(row!.agent_key).toBe('code-reviewer');
@@ -109,6 +109,7 @@ describe('review runs (IN-88, IN-89)', () => {
       taskId: task.id, pullRequest: { id: pr.id, number: pr.number, headSha: H }, diff: expect.stringContaining('export const csv'), diffTruncated: false,
       developerReport: { unverifiedClaim: true, report: { taskId: task.id } }, criteria: [{ ref: 'AC1', text: 'has a header row' }],
       context: { pr: { number: pr.number, head_sha: H } },
+      workspace: { id: workspace.id, branch: expect.any(String), baseRef: 'main' },
     });
     expect(JSON.stringify(run.input)).not.toMatch(/ghs_/);
   });

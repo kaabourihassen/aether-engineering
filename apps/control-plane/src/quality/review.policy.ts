@@ -5,7 +5,7 @@ import type { Actor } from '../audit/audit-hash.js';
 import { ProblemException } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import {
-  acceptanceCriteria, type AgentRunRow, agentRuns, agents, projects, pullRequests, type PullRequestRow, repositories, reviewFindings, reviews, type TaskRow, tasks,
+  acceptanceCriteria, type AgentRunRow, agentRuns, agents, projects, pullRequests, type PullRequestRow, repositories, reviewFindings, reviews, type TaskRow, tasks, workspaces,
 } from '../database/schema.js';
 import { GithubSyncQueue } from '../github/github-sync.queue.js';
 import { GithubSyncWorker } from '../github/github-sync.worker.js';
@@ -140,7 +140,16 @@ export class ReviewPolicy implements OnModuleInit {
   }
 
   private async input(tx: Tx, task: TaskRow, pr: PullRequestRow): Promise<Record<string, unknown>> {
-    const [repo] = await tx.select({ fullName: repositories.fullName }).from(repositories).where(eq(repositories.id, pr.repositoryId));
+    const [repo] = await tx
+      .select({ fullName: repositories.fullName, defaultBranch: repositories.defaultBranch })
+      .from(repositories)
+      .where(eq(repositories.id, pr.repositoryId));
+    // IN-92: the reviewer reads the developer's worktree (ws.read only); its token names the same workspace (IN-48).
+    const [ws] = await tx
+      .select({ id: workspaces.id, branch: workspaces.branch })
+      .from(workspaces)
+      .where(and(eq(workspaces.taskId, task.id), eq(workspaces.mode, 'write'), inArray(workspaces.status, ['READY', 'IN_USE'])))
+      .limit(1);
     const [project] = await tx.select({ name: projects.name, key: projects.key }).from(projects).where(eq(projects.id, task.projectId));
     const criteria = await tx
       .select({ id: acceptanceCriteria.id, ref: acceptanceCriteria.ref, text: acceptanceCriteria.text })
@@ -167,6 +176,7 @@ export class ReviewPolicy implements OnModuleInit {
       criteria,
       // Doc 05 §5.7: the developer's report is context, never evidence.
       developerReport: { unverifiedClaim: true, report: impl?.output ?? null },
+      ...(ws ? { workspace: { id: ws.id, branch: ws.branch, baseRef: repo!.defaultBranch } } : {}),
     };
   }
 
