@@ -21,7 +21,7 @@ ALTER TABLE repositories
   ADD COLUMN protection_override_approval_id uuid REFERENCES approvals(id),
   ADD CONSTRAINT repositories_installation_fk FOREIGN KEY (installation_id) REFERENCES github_installations(id);
 
-CREATE UNIQUE INDEX repositories_project_github_repo ON repositories (project_id, github_repo_id) WHERE github_repo_id IS NOT NULL;
+-- (project_id, github_repo_id) is already unique since 0002.
 
 CREATE TABLE webhook_deliveries (
   delivery_id text PRIMARY KEY,

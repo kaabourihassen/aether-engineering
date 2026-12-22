@@ -1,6 +1,7 @@
 import type { Actor } from '../../src/audit/audit-hash.js';
 import { ProblemException } from '../../src/common/problem.js';
 import { ProjectsService, RequirementsService } from '../../src/projects/projects.service.js';
+import { RepositoriesService } from '../../src/repositories/repositories.service.js';
 import { TasksService } from '../../src/tasks/tasks.service.js';
 import { createOwner, type Infra, OWNER, startApp, startInfra, type TestApp } from './harness.js';
 
@@ -55,7 +56,7 @@ describe('projects', () => {
 
   it('registers a repository by hand (IN-12) and numbers requirement revisions', async () => {
     const p = await projects.create({ key: 'REPO', name: 'Repo project' }, po);
-    const repo = await projects.registerRepository(p.id, { fullName: 'acme/api', defaultBranch: 'main', enabled: true }, po);
+    const repo = await t.app.get(RepositoriesService).connect(p.id, { fullName: 'acme/api', defaultBranch: 'main', enabled: true }, po);
     expect(repo).toMatchObject({ projectId: p.id, fullName: 'acme/api', enabled: true, installationId: null });
     const r1 = await requirements.createDraft(p.id, { title: 'v1', bodyMd: '# Req' }, po);
     const r2 = await requirements.createDraft(p.id, { title: 'v2', bodyMd: '# Req 2' }, po);
@@ -95,7 +96,7 @@ describe('tasks', () => {
     const b = await projects.create({ key: 'PB', name: 'B' }, po);
     const storyB = await tasks.create(b.id, { kind: 'story', title: 'B story' }, po);
     const taskB = await tasks.create(b.id, { kind: 'task', title: 'B task' }, po);
-    const repoB = await projects.registerRepository(b.id, { fullName: 'acme/b', defaultBranch: 'main', enabled: true }, po);
+    const repoB = await t.app.get(RepositoriesService).connect(b.id, { fullName: 'acme/b', defaultBranch: 'main', enabled: true }, po);
     await rejectsWith(tasks.create(a.id, { kind: 'task', title: 'x', parentId: storyB.id }, po), 400);
     await rejectsWith(tasks.create(a.id, { kind: 'task', title: 'x', repositoryId: repoB.id }, po), 400);
     const taskA = await tasks.create(a.id, { kind: 'task', title: 'A task' }, po);

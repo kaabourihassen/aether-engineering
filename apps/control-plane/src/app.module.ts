@@ -17,6 +17,8 @@ import { HealthModule } from './health/health.module.js';
 import { OutboxModule } from './outbox/outbox.module.js';
 import { WorkflowHooksModule } from './workflow/policy-hooks.js';
 import { ProjectsModule } from './projects/projects.module.js';
+import { GithubModule } from './github/github.module.js';
+import { RepositoriesModule } from './repositories/repositories.module.js';
 import { QueueModule } from './queue/queue.module.js';
 import { PlanningModule } from './planning/planning.module.js';
 import { SchedulerModule } from './scheduler/scheduler.module.js';
@@ -49,6 +51,8 @@ export class AppModule {
         PlanningModule,
         SchedulerModule,
         ProjectsModule,
+        GithubModule,
+        RepositoriesModule,
         TasksModule,
         WorkflowModule,
         ApprovalsModule,

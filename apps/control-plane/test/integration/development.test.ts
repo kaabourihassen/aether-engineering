@@ -5,6 +5,7 @@ import { DB, type Db } from '../../src/database/database.module.js';
 import type { TaskRow } from '../../src/database/schema.js';
 import { OutboxRelay } from '../../src/outbox/outbox.relay.js';
 import { ProjectsService } from '../../src/projects/projects.service.js';
+import { RepositoriesService } from '../../src/repositories/repositories.service.js';
 import { RunsService } from '../../src/runs/runs.service.js';
 import { SchedulerService } from '../../src/scheduler/scheduler.service.js';
 import { TasksService } from '../../src/tasks/tasks.service.js';
@@ -80,7 +81,7 @@ beforeEach(() => {
 async function assignedTask(): Promise<TaskRow> {
   const projects = t.app.get(ProjectsService);
   const projectId = (await projects.create({ key: `DV${++seq}`, name: `Development ${seq}` }, po)).id;
-  const repo = await projects.registerRepository(projectId, {
+  const repo = await t.app.get(RepositoriesService).connect(projectId, {
     fullName: `acme/dv${seq}`, defaultBranch: 'main', enabled: true, cloneUrl: 'file:///var/lib/aether/sources/hello-node.git', executionProfile: PROFILE,
   }, po);
   const task = await t.app.get(TasksService).create(projectId, {

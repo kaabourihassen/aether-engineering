@@ -1,5 +1,4 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { validatorFor } from '@aether/contracts';
 import { eq, sql } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -7,12 +6,9 @@ import { newId } from '../common/ids.js';
 import { problems } from '../common/problem.js';
 import { DB, type Db, type DbOrTx } from '../database/database.module.js';
 import { isUniqueViolation } from '../database/pg-errors.js';
-import { cloneUrlProblem } from '../workspaces/branch.js';
 import {
   type ProjectRow,
   projects,
-  repositories,
-  type RepositoryRow,
   requirementDocuments,
   type RequirementDocumentRow,
 } from '../database/schema.js';
@@ -61,34 +57,6 @@ export class ProjectsService {
   async list(): Promise<ProjectRow[]> {
     return this.db.select().from(projects).orderBy(projects.key);
   }
-
-  /** IN-12: until the GitHub App arrives (M4) the PO registers repositories by hand. */
-  async registerRepository(
-    projectId: string,
-    input: { fullName: string; defaultBranch: string; enabled: boolean; cloneUrl?: string; executionProfile?: Record<string, unknown> },
-    actor: Actor,
-  ): Promise<RepositoryRow> {
-    if (!/^[\w.-]+\/[\w.-]+$/.test(input.fullName)) throw problems.validation([{ path: 'fullName', message: 'must be owner/name' }]);
-    if (!input.defaultBranch?.trim()) throw problems.validation([{ path: 'defaultBranch', message: 'is required' }]);
-    const execution = validateExecution(input);
-    try {
-      return await this.db.transaction(async (tx) => {
-        await this.get(projectId, tx);
-        const [row] = await tx
-          .insert(repositories)
-          .values({ id: newId(), projectId, fullName: input.fullName, defaultBranch: input.defaultBranch.trim(), enabled: input.enabled, ...execution })
-          .returning();
-        await this.audit.append(tx, {
-          actor, action: 'repository.registered', projectId, subject: { type: 'repository', id: row!.id },
-          data: { fullName: row!.fullName, enabled: row!.enabled, cloneUrl: row!.cloneUrl },
-        });
-        return row!;
-      });
-    } catch (err) {
-      if (isUniqueViolation(err)) throw problems.conflict('ALREADY_EXISTS', `Repository ${input.fullName} is already registered`);
-      throw err;
-    }
-  }
 }
 
 @Injectable()
@@ -128,22 +96,4 @@ export class RequirementsService {
     await this.projects.get(projectId);
     return this.db.select().from(requirementDocuments).where(eq(requirementDocuments.projectId, projectId)).orderBy(requirementDocuments.revision);
   }
-}
-
-/** IN-44: a source needs a valid execution profile; a repository without a source gets no workspaces. */
-function validateExecution(input: { cloneUrl?: string; executionProfile?: Record<string, unknown> }) {
-  if (input.cloneUrl === undefined) {
-    if (input.executionProfile !== undefined) throw problems.validation([{ path: 'cloneUrl', message: 'is required with an executionProfile' }]);
-    return {};
-  }
-  const problem = cloneUrlProblem(input.cloneUrl);
-  if (problem) throw problems.validation([{ path: 'cloneUrl', message: problem }]);
-  if (input.executionProfile === undefined) throw problems.validation([{ path: 'executionProfile', message: 'is required with a cloneUrl' }]);
-  const validate = validatorFor('ExecutionProfile');
-  if (!validate(input.executionProfile)) {
-    throw problems.validation(
-      (validate.errors ?? []).map((e) => ({ path: `executionProfile${e.instancePath.replace(/\//g, '.')}`, message: e.message ?? 'is invalid' })),
-    );
-  }
-  return { cloneUrl: input.cloneUrl, executionProfile: input.executionProfile };
 }

@@ -3,6 +3,7 @@ import { AssignmentsService } from '../../src/agents/assignments.service.js';
 import { ProblemException } from '../../src/common/problem.js';
 import type { TaskRow } from '../../src/database/schema.js';
 import { ProjectsService } from '../../src/projects/projects.service.js';
+import { RepositoriesService } from '../../src/repositories/repositories.service.js';
 import { TasksService } from '../../src/tasks/tasks.service.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
 import { createOwner, type Infra, OWNER, startApp, startInfra, type TestApp } from './harness.js';
@@ -29,7 +30,7 @@ beforeAll(async () => {
   tasksSvc = t.app.get(TasksService);
   const projects = t.app.get(ProjectsService);
   projectId = (await projects.create({ key: 'AS', name: 'Assignments' }, po)).id;
-  repoId = (await projects.registerRepository(projectId, { fullName: 'acme/as', defaultBranch: 'main', enabled: true }, po)).id;
+  repoId = (await t.app.get(RepositoriesService).connect(projectId, { fullName: 'acme/as', defaultBranch: 'main', enabled: true }, po)).id;
 });
 afterAll(async () => {
   await t?.close();
