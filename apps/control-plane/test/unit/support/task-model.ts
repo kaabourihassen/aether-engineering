@@ -28,6 +28,7 @@ export function arbEvidence(): fc.Arbitrary<EvidenceFacts> {
     worktreeDirty: mostly(0.1),
     testRunsGreenOnHead: mostly(),
     prExistsOnHead: mostly(),
+    ciFailingOnHead: mostly(0.1),
     review: fc.option(
       fc.record({
         outcome: fc.constantFrom('APPROVED', 'APPROVED', 'APPROVED_WITH_COMMENTS', 'CHANGES_REQUESTED', 'REJECTED'),

@@ -35,6 +35,7 @@ function ev(over: Partial<EvidenceFacts> = {}): EvidenceFacts {
     worktreeDirty: false,
     testRunsGreenOnHead: true,
     prExistsOnHead: true,
+    ciFailingOnHead: false,
     review: { outcome: 'APPROVED', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0 },
     secVerdict: null,
     qa: { verdict: 'PASSED', headSha: SHA, allCriteriaVerified: true, bugCount: 0 },
@@ -150,6 +151,15 @@ describe('decide — transition table (doc 12 §2)', () => {
     const blocking = ev({ review: { outcome: 'APPROVED_WITH_COMMENTS', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 1 } });
     expect(decide(f({ ...s, evidence: blocking }), 'REVIEW_APPROVED', 'SYS').ok).toBe(false);
     expect(decide(f({ ...s, evidence: ev({ secVerdict: 'BLOCK' }) }), 'REVIEW_APPROVED', 'SYS').ok).toBe(false);
+  });
+
+  it('T8 and T12 refuse while CI is failing on the head (IN-85)', () => {
+    const failing = ev({ ciFailingOnHead: true });
+    const t8 = decide(f({ status: 'IN_REVIEW', evidence: failing }), 'REVIEW_APPROVED', 'SYS');
+    expect(t8).toMatchObject(denied('GUARD_FAILED'));
+    expect(JSON.stringify(t8)).toContain('CI checks are failing on the head SHA');
+    expect(decide(f({ status: 'REVIEW_APPROVED', evidence: failing }), 'QA_IN_PROGRESS', 'SYS').ok).toBe(false);
+    expect(decide(f({ status: 'REVIEW_APPROVED', evidence: ev() }), 'QA_IN_PROGRESS', 'SYS').ok).toBe(true);
   });
 
   it('T9 IN_REVIEW → CHANGES_REQUESTED increments review_cycles', () => {

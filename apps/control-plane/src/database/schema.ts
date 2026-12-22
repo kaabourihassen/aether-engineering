@@ -18,6 +18,7 @@ import {
   pgSchema,
   pgTable,
   primaryKey,
+  unique,
   text,
   timestamp,
   uuid,
@@ -590,6 +591,10 @@ export const pullRequests = pgTable('pull_requests', {
   mergedByLogin: text('merged_by_login'),
   mergedAt: tz('merged_at'),
   lastSyncedAt: tz('last_synced_at').notNull(),
+  /** IN-84: the ETags of the last pull request and check-suites answers, and GitHub's `updated_at` (ordering). */
+  etag: text('etag'),
+  checksEtag: text('checks_etag'),
+  githubUpdatedAt: tz('github_updated_at'),
   createdAt: tz('created_at').notNull().defaultNow(),
   updatedAt: tz('updated_at').notNull().defaultNow(),
 });
@@ -602,9 +607,21 @@ export const prCommits = pgTable('pr_commits', {
   pushedAt: tz('pushed_at').notNull(),
 }, (t) => [primaryKey({ columns: [t.pullRequestId, t.sha] })]);
 
+/** IN-85: the CI check suites GitHub reports on a pull request's head. */
+export const prCheckSuites = pgTable('pr_check_suites', {
+  id: uuid('id').primaryKey(),
+  pullRequestId: uuid('pull_request_id').notNull(),
+  headSha: text('head_sha').notNull(),
+  githubSuiteId: bigint('github_suite_id', { mode: 'number' }).notNull(),
+  appSlug: text('app_slug').notNull(),
+  status: text('status').notNull(),
+  conclusion: text('conclusion'),
+  updatedAt: tz('updated_at').notNull().defaultNow(),
+}, (t) => [unique().on(t.pullRequestId, t.githubSuiteId)]);
+
 export const schema = {
   users, userSessions, agentRuns, runEvents, outboxEvents, deadLetters, workerHeartbeats, auditEvents,
   projects, approvals, requirementDocuments, repositories, tasks, acceptanceCriteria, taskDependencies, taskTransitions,
   agents, promptVersions, agentVersions, assignments, llmCalls, modelPrices, memoryDocuments, memoryChunks, workspaces,
-  artifacts, testRuns, githubInstallations, webhookDeliveries, pullRequests, prCommits,
+  artifacts, testRuns, githubInstallations, webhookDeliveries, pullRequests, prCommits, prCheckSuites,
 };

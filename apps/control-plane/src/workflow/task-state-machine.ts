@@ -15,6 +15,8 @@ export interface EvidenceFacts {
   worktreeDirty: boolean;
   testRunsGreenOnHead: boolean;
   prExistsOnHead: boolean;
+  /** IN-85: a stored check suite on the head SHA concluded failure, timed_out, cancelled or action_required. */
+  ciFailingOnHead: boolean;
   review: { outcome: string; headSha: string; reviewer: string; author: string; blockingFindings: number } | null;
   secVerdict: 'PASS' | 'PASS_WITH_FINDINGS' | 'BLOCK' | null;
   qa: { verdict: 'PASSED' | 'FAILED'; headSha: string; allCriteriaVerified: boolean; bugCount: number } | null;
@@ -182,6 +184,7 @@ const headMoved: Guard = (f) => {
   const recorded = [e.review?.headSha, e.qa?.headSha, e.merge?.approvalBoundSha].filter((s): s is string => !!s);
   return need(recorded.some((s) => s !== e.headSha), 'PR head SHA has not changed');
 };
+const ciNotFailing: Guard = (f) => need(ev(f)?.ciFailingOnHead !== true, 'CI checks are failing on the head SHA');
 const reasonGiven: Guard = (_f, reason) => need(!!reason?.trim(), 'a reason is required');
 const pmNeedsApproval =
   (actor: ActorClass | null): Guard =>
@@ -200,7 +203,7 @@ const ENTRY_GUARDS: Partial<Record<TaskStatus, readonly Guard[]>> = {
 
 // ───────────── Transition table (doc 12 §2) ─────────────
 const ACTIVE: readonly TaskStatus[] = ['ASSIGNED', 'IN_PROGRESS', 'IN_REVIEW', 'QA_IN_PROGRESS'];
-const REVIEWED: readonly TaskStatus[] = ['REVIEW_APPROVED', 'QA_IN_PROGRESS', 'QA_FAILED', 'QA_PASSED', 'AWAITING_HUMAN_APPROVAL'];
+export const REVIEWED: readonly TaskStatus[] = ['REVIEW_APPROVED', 'QA_IN_PROGRESS', 'QA_FAILED', 'QA_PASSED', 'AWAITING_HUMAN_APPROVAL'];
 const ANY_AGENT_SYS_PO: readonly ActorClass[] = ['PO', 'PM', 'TL', 'DEV', 'REV', 'QA', 'SEC', 'SYS'];
 
 const TABLE: readonly TransitionDef[] = [
@@ -211,14 +214,14 @@ const TABLE: readonly TransitionDef[] = [
   { id: 'T5', from: 'IN_PROGRESS', to: 'IMPLEMENTATION_COMPLETE', actors: ['DEV'], guards: [hasEvidence, aheadOfBase, cleanWorktree, testsGreen], effects: [{ type: 'github.pr.ensure' }] },
   { id: 'T6', from: 'IMPLEMENTATION_COMPLETE', to: 'PR_OPEN', actors: ['SYS'], guards: [prOnHead], effects: [{ type: 'runs.review' }] },
   { id: 'T7', from: 'PR_OPEN', to: 'IN_REVIEW', actors: ['SYS'], guards: [hasEvidence, prOnHead], effects: [] },
-  { id: 'T8', from: 'IN_REVIEW', to: 'REVIEW_APPROVED', actors: ['SYS'], guards: [reviewApproved], effects: [{ type: 'runs.qa' }] },
+  { id: 'T8', from: 'IN_REVIEW', to: 'REVIEW_APPROVED', actors: ['SYS'], guards: [reviewApproved, ciNotFailing], effects: [{ type: 'runs.qa' }] },
   {
     id: 'T9', from: 'IN_REVIEW', to: 'CHANGES_REQUESTED', actors: ['SYS'], guards: [changesRequested],
     effects: [{ type: 'workflow.changes_requested' }], increments: { reviewCycles: 1 },
   },
   { id: 'T10', from: 'IN_REVIEW', to: 'REJECTED', actors: ['SYS'], guards: [reviewRejected, scopeChangeApproved], effects: [{ type: 'github.pr.close' }, { type: 'notify.tl' }, { type: 'workspace.teardown' }] },
   { id: 'T11', from: 'CHANGES_REQUESTED', to: 'IN_PROGRESS', actors: ['SYS'], guards: [], effects: [{ type: 'runs.dev' }], escalateOn: 'reviewCycles' },
-  { id: 'T12', from: 'REVIEW_APPROVED', to: 'QA_IN_PROGRESS', actors: ['SYS'], guards: [hasEvidence], effects: [] },
+  { id: 'T12', from: 'REVIEW_APPROVED', to: 'QA_IN_PROGRESS', actors: ['SYS'], guards: [hasEvidence, ciNotFailing], effects: [] },
   { id: 'T13', from: 'QA_IN_PROGRESS', to: 'QA_PASSED', actors: ['SYS'], guards: [qaPassed], effects: [{ type: 'approvals.request_merge' }] },
   { id: 'T14', from: 'QA_IN_PROGRESS', to: 'QA_FAILED', actors: ['SYS'], guards: [qaFailed], effects: [], increments: { qaCycles: 1 } },
   { id: 'T15', from: 'QA_FAILED', to: 'IN_PROGRESS', actors: ['SYS'], guards: [], effects: [{ type: 'runs.dev' }], escalateOn: 'qaCycles' },
