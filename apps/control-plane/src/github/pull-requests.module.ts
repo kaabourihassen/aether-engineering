@@ -16,6 +16,6 @@ import { PullRequestsService } from './pull-requests.service.js';
   imports: [GithubModule, WorkspacesModule, WorkflowModule],
   controllers: [PullRequestsController],
   providers: [PullRequestsService, PullRequestSyncService, GithubSyncQueue, GithubSyncWorker, PrPoller, GithubEventsWorker, PullRequestReviewsService],
-  exports: [PullRequestsService, PullRequestSyncService, PullRequestReviewsService, GithubSyncQueue],
+  exports: [PullRequestsService, PullRequestSyncService, PullRequestReviewsService, GithubSyncQueue, GithubSyncWorker],
 })
 export class PullRequestsModule {}

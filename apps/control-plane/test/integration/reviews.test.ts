@@ -2,6 +2,9 @@ import type { Finding } from '@aether/contracts';
 import { DB, type Db } from '../../src/database/database.module.js';
 import { type PrSnapshot, PullRequestSyncService } from '../../src/github/pull-request-sync.service.js';
 import { insertReview } from '../../src/quality/reviews.repo.js';
+import { ReviewPolicy } from '../../src/quality/review.policy.js';
+import { drainGithubSync, waitingGithubSyncJobIds } from '../support/drain-queue.js';
+import { claim, complete } from './runtime-sim.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
 import { H, usePrHarness } from './pr-harness.js';
 
@@ -67,5 +70,111 @@ describe('review records and the review fact (IN-87)', () => {
     await h.relay();
     expect((await q('SELECT stale FROM reviews WHERE id = $1', [id]))[0]).toEqual({ stale: true });
     await expect(approve(task.id)).rejects.toMatchObject({ detail: expect.stringContaining('evidence source unavailable') });
+  });
+});
+
+const REPORT = 'outputs/ReviewReport@1';
+interface ReviewRun { id: string; status: string; input: Record<string, unknown>; error: { code?: string } | null }
+const reviewRuns = (taskId: string) =>
+  q<ReviewRun>("SELECT id, status, input, error FROM agent_runs WHERE task_id = $1 AND purpose = 'review' ORDER BY queued_at", [taskId]);
+
+/** A task whose PR is open and whose review run has been created (T6's runs.review effect, then the review job). */
+async function underReview() {
+  const done = await completedTask();
+  const [ws] = await q<{ branch: string }>('SELECT branch FROM workspaces WHERE id = $1', [done.workspace.id]);
+  await deliver(); // ensure → T6
+  const [pr] = await q<{ id: string; number: number }>('SELECT id, number FROM pull_requests WHERE task_id = $1', [done.task.id]);
+  h.fake.diffs[`${done.repo.full}#${pr!.number}`] = `diff --git a/src/export.ts b/src/export.ts\n+export const csv = () => 'a,b';\n`;
+  void ws;
+  await deliver(); // runs.review → review job → run
+  const [run] = await reviewRuns(done.task.id);
+  return { ...done, pr: pr!, run: run! };
+}
+const reportFor = (prId: string, over: Record<string, unknown> = {}) => ({
+  pullRequestId: prId, headSha: H, outcome: 'APPROVED', summary: 'Correct and tested.', criteriaAssessment: [], findings: [], ...over,
+});
+async function finishReview(runId: string, output: Record<string, unknown>) {
+  const res = await complete(h.t, runId, await claim(h.t, runId), output, REPORT);
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  await drainGithubSync(h.t);
+}
+
+describe('review runs (IN-88, IN-89)', () => {
+  it('PR_OPEN → a review run for code-reviewer with the diff, criteria and the developer report labelled unverifiedClaim; no token in its input', async () => {
+    const { task, pr, run } = await underReview();
+    expect(run).toBeDefined();
+    const [row] = await q<{ agent_key: string }>('SELECT agent_key FROM agent_runs WHERE id = $1', [run.id]);
+    expect(row!.agent_key).toBe('code-reviewer');
+    expect(run.input).toMatchObject({
+      taskId: task.id, pullRequest: { id: pr.id, number: pr.number, headSha: H }, diff: expect.stringContaining('export const csv'), diffTruncated: false,
+      developerReport: { unverifiedClaim: true, report: { taskId: task.id } }, criteria: [{ ref: 'AC1', text: 'has a header row' }],
+      context: { pr: { number: pr.number, head_sha: H } },
+    });
+    expect(JSON.stringify(run.input)).not.toMatch(/ghs_/);
+  });
+
+  it('claiming the review run moves the task to IN_REVIEW (T7)', async () => {
+    const { task, run } = await underReview();
+    await claim(h.t, run.id);
+    expect((await taskRow(task.id)).status).toBe('IN_REVIEW');
+  });
+
+  it('APPROVED → REVIEW_APPROVED (T8), one reviews row with the run, head and outcome', async () => {
+    const { task, pr, run } = await underReview();
+    await finishReview(run.id, reportFor(pr.id));
+    expect((await taskRow(task.id)).status).toBe('REVIEW_APPROVED');
+    expect(await q('SELECT run_id, head_sha, outcome, kind, stale FROM reviews WHERE pull_request_id = $1', [pr.id])).toEqual([
+      { run_id: run.id, head_sha: H, outcome: 'APPROVED', kind: 'code', stale: false },
+    ]);
+  });
+
+  it('CHANGES_REQUESTED → T9 and review_cycles 1', async () => {
+    const { task, pr, run } = await underReview();
+    await finishReview(run.id, reportFor(pr.id, { outcome: 'CHANGES_REQUESTED', findings: [{ severity: 'HIGH', category: 'correctness', title: 'no header', rationale: 'AC1', suggestion: 'add one', blocking: true }] }));
+    const [t9] = await q("SELECT 1 FROM audit.events WHERE action = 'task.transitioned' AND subject_id = $1 AND data->>'transition' = 'T9'", [task.id]);
+    expect(t9).toBeDefined();
+    expect((await q<{ review_cycles: number }>('SELECT review_cycles FROM tasks WHERE id = $1', [task.id]))[0]!.review_cycles).toBe(1);
+  });
+
+  it("REJECTED → BLOCKED 'REVIEW_REJECTED: <summary>'", async () => {
+    const { task, pr, run } = await underReview();
+    await finishReview(run.id, reportFor(pr.id, { outcome: 'REJECTED', summary: 'Solves the wrong problem.' }));
+    expect(await taskRow(task.id)).toMatchObject({ status: 'BLOCKED', blocked_reason: 'REVIEW_REJECTED: Solves the wrong problem.' });
+  });
+
+  it('APPROVED with a CRITICAL finding → the run fails REVIEW_INCONSISTENT and the task is BLOCKED', async () => {
+    const { task, pr, run } = await underReview();
+    await finishReview(run.id, reportFor(pr.id, { findings: [{ severity: 'CRITICAL', category: 'security', title: 'SQL injection', rationale: 'r', suggestion: 's', blocking: false }] }));
+    expect((await reviewRuns(task.id))[0]).toMatchObject({ status: 'FAILED', error: { code: 'REVIEW_INCONSISTENT' } });
+    expect((await taskRow(task.id)).status).toBe('BLOCKED');
+    expect(await q('SELECT 1 FROM reviews WHERE pull_request_id = $1', [pr.id])).toHaveLength(0);
+  });
+
+  it("a review whose headSha is not the run's head → REVIEW_HEAD_MISMATCH", async () => {
+    const { task, pr, run } = await underReview();
+    await finishReview(run.id, reportFor(pr.id, { headSha: H2 }));
+    expect((await reviewRuns(task.id))[0]).toMatchObject({ status: 'FAILED', error: { code: 'REVIEW_HEAD_MISMATCH' } });
+  });
+
+  it('the PR head moved during the review → the review is stale, no transition, and a new review run on the new head', async () => {
+    const { task, pr, run } = await underReview();
+    const token = await claim(h.t, run.id);
+    await q('UPDATE pull_requests SET head_sha = $2 WHERE id = $1', [pr.id, H2]);
+    const res = await complete(h.t, run.id, token, reportFor(pr.id), REPORT);
+    expect(res.status).toBe(200);
+    expect(await q('SELECT stale FROM reviews WHERE pull_request_id = $1', [pr.id])).toEqual([{ stale: true }]);
+    expect((await taskRow(task.id)).status).toBe('IN_REVIEW');
+    expect(await waitingGithubSyncJobIds(h.t)).toContain(`review-${task.id}`);
+    await drainGithubSync(h.t);
+    const runs = await reviewRuns(task.id);
+    expect(runs).toHaveLength(2);
+    expect(runs[1]!.input).toMatchObject({ pullRequest: { headSha: H2 } });
+  });
+
+  it('two review jobs for the same head → one run', async () => {
+    const { task } = await underReview();
+    await h.t.app.get(ReviewPolicy).startReview(task.id);
+    await h.t.app.get(ReviewPolicy).startReview(task.id);
+    expect(await reviewRuns(task.id)).toHaveLength(1);
   });
 });

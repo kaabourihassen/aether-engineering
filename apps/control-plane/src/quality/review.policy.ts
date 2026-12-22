@@ -1,0 +1,202 @@
+import { assertContract, type AgentRunResult, ContractViolationError, type ReviewReport } from '@aether/contracts';
+import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import type { Actor } from '../audit/audit-hash.js';
+import { ProblemException } from '../common/problem.js';
+import { DB, type Db, type Tx } from '../database/database.module.js';
+import {
+  acceptanceCriteria, type AgentRunRow, agentRuns, agents, projects, pullRequests, type PullRequestRow, repositories, reviews, type TaskRow, tasks,
+} from '../database/schema.js';
+import { GithubSyncQueue } from '../github/github-sync.queue.js';
+import { GithubSyncWorker } from '../github/github-sync.worker.js';
+import { PullRequestsService } from '../github/pull-requests.service.js';
+import { UNFINISHED_RUN } from '../planning/plan-runs.service.js';
+import { RunsService } from '../runs/runs.service.js';
+import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
+import { WorkflowService } from '../workflow/workflow.service.js';
+import { insertReview } from './reviews.repo.js';
+
+export const QUALITY_ACTOR: Actor = { type: 'system', component: 'quality' };
+const PURPOSE = 'review';
+const REVIEWER = 'code-reviewer';
+/** IN-88: the diff in a review run's input is cut here (the rest is read with ws.read). */
+export const REVIEW_DIFF_LIMIT = 200_000;
+const REVIEWABLE: readonly string[] = ['PR_OPEN', 'IN_REVIEW'];
+const MESSAGE_MAX = 4000;
+const clip = (m: string) => m.slice(0, MESSAGE_MAX);
+const blocked = (code: string, message: string): { error: RunError } => ({ error: { class: 'AGENT_BLOCKED', code, message: clip(message) } });
+
+/**
+ * M5a Code Reviewer runs (IN-88, IN-89; doc 05 §4 pr.opened/pr.synchronized, §5.7; doc 12 T6–T9, T21):
+ * - a `review` github-sync job creates one run per task and PR head (T6's runs.review, a new head, T20);
+ * - T7 when the run is claimed;
+ * - on success the ReviewReport is checked (contract, head, CRITICAL ⇒ no approval), recorded, and moves the task:
+ *   APPROVED* → T8, CHANGES_REQUESTED → T9, REJECTED → T21; a review of a head the PR no longer has is kept stale
+ *   and the new head gets its own review;
+ * - any other final outcome blocks the task.
+ */
+@Injectable()
+export class ReviewPolicy implements OnModuleInit {
+  private readonly logger = new Logger(ReviewPolicy.name);
+
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly hooks: WorkflowHooks,
+    private readonly runs: RunsService,
+    private readonly workflow: WorkflowService,
+    private readonly prs: PullRequestsService,
+    private readonly queue: GithubSyncQueue,
+    private readonly worker: GithubSyncWorker,
+  ) {}
+
+  onModuleInit(): void {
+    this.hooks.onEffect('runs.review', (p) => this.queue.add({ kind: 'review', taskId: String(p.taskId) }));
+    this.worker.handle('review', (job) => this.startReview(job.taskId));
+    this.worker.handle('review-post', (job) => this.postReview(job.reviewId));
+    this.hooks.onRunClaimed((tx, run) => this.onClaimed(tx, run));
+    this.hooks.onRunCompleting((tx, run, result) => this.onCompleting(tx, run, result));
+    this.hooks.onRunCompleted((tx, run) => this.onCompleted(tx, run));
+  }
+
+  /** The `review` job: the run for the PR's current head, unless one is running or a review of that head exists. */
+  async startReview(taskId: string): Promise<AgentRunRow | null> {
+    const before = await this.reviewable(this.db, taskId);
+    if (!before) return null;
+    const { diff, truncated } = await this.prs.diff(before.pr.id); // outside any transaction (IN-82)
+    return this.db.transaction(async (tx) => {
+      const now = await this.reviewable(tx, taskId, true);
+      if (!now || now.pr.headSha !== before.pr.headSha) return null; // moved meanwhile: that change adds its own job
+      const cut = diff.length > REVIEW_DIFF_LIMIT;
+      return this.runs.createForWorkflow(
+        tx,
+        {
+          agentKey: REVIEWER, purpose: PURPOSE, projectId: now.task.projectId, taskId, idempotencyKey: `${PURPOSE}:${taskId}:${now.pr.headSha}`,
+          input: { ...(await this.input(tx, now.task, now.pr)), diff: cut ? diff.slice(0, REVIEW_DIFF_LIMIT) : diff, diffTruncated: truncated || cut },
+        },
+        QUALITY_ACTOR,
+      );
+    });
+  }
+
+  /** The `review-post` job (IN-91). */
+  postReview(reviewId: string): Promise<void> {
+    this.logger.debug(`review ${reviewId}: posting is not wired yet`);
+    return Promise.resolve();
+  }
+
+  private async reviewable(db: Db | Tx, taskId: string, lock = false): Promise<{ task: TaskRow; pr: PullRequestRow } | null> {
+    const q = db.select().from(tasks).where(eq(tasks.id, taskId));
+    const [task] = lock ? await q.for('update') : await q;
+    if (!task || !REVIEWABLE.includes(task.status)) return null;
+    const [pr] = await db.select().from(pullRequests).where(eq(pullRequests.taskId, taskId)).orderBy(desc(pullRequests.createdAt)).limit(1);
+    if (pr?.state !== 'open') return null;
+    const [running] = await db
+      .select({ id: agentRuns.id })
+      .from(agentRuns)
+      .where(and(eq(agentRuns.taskId, taskId), eq(agentRuns.purpose, PURPOSE), inArray(agentRuns.status, [...UNFINISHED_RUN])))
+      .limit(1);
+    if (running) return null;
+    const [done] = await db
+      .select({ id: reviews.id })
+      .from(reviews)
+      .where(and(eq(reviews.pullRequestId, pr.id), eq(reviews.kind, 'code'), eq(reviews.headSha, pr.headSha), eq(reviews.stale, false)))
+      .limit(1);
+    return done ? null : { task, pr };
+  }
+
+  private async input(tx: Tx, task: TaskRow, pr: PullRequestRow): Promise<Record<string, unknown>> {
+    const [repo] = await tx.select({ fullName: repositories.fullName }).from(repositories).where(eq(repositories.id, pr.repositoryId));
+    const [project] = await tx.select({ name: projects.name, key: projects.key }).from(projects).where(eq(projects.id, task.projectId));
+    const criteria = await tx
+      .select({ id: acceptanceCriteria.id, ref: acceptanceCriteria.ref, text: acceptanceCriteria.text })
+      .from(acceptanceCriteria)
+      .where(eq(acceptanceCriteria.taskId, task.id))
+      .orderBy(asc(acceptanceCriteria.position));
+    const [impl] = await tx
+      .select({ output: agentRuns.output })
+      .from(agentRuns)
+      .where(and(eq(agentRuns.taskId, task.id), eq(agentRuns.purpose, 'implementation'), eq(agentRuns.status, 'SUCCEEDED')))
+      .orderBy(desc(agentRuns.finishedAt))
+      .limit(1);
+    return {
+      context: {
+        project: { name: project!.name, key: project!.key },
+        task: { key: task.key, title: task.title },
+        repository: { full_name: repo!.fullName },
+        pr: { number: pr.number, head_sha: pr.headSha },
+      },
+      taskId: task.id,
+      title: task.title,
+      description: task.description ?? '',
+      pullRequest: { id: pr.id, number: pr.number, headSha: pr.headSha, url: pr.url },
+      criteria,
+      // Doc 05 §5.7: the developer's report is context, never evidence.
+      developerReport: { unverifiedClaim: true, report: impl?.output ?? null },
+    };
+  }
+
+  private async onClaimed(tx: Tx, run: AgentRunRow): Promise<void> {
+    if (run.purpose !== PURPOSE || !run.taskId) return;
+    const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
+    if (task?.status !== 'PR_OPEN') return;
+    await this.workflow.transition({ taskId: task.id, to: 'IN_REVIEW', actor: QUALITY_ACTOR, expectedVersion: task.version, reason: `review run ${run.id} claimed` }, tx);
+  }
+
+  private async onCompleting(tx: Tx, run: AgentRunRow, result: AgentRunResult): Promise<{ error?: RunError } | void> {
+    if (run.purpose !== PURPOSE || !run.taskId) return;
+    let report: ReviewReport;
+    try {
+      assertContract('ReviewReport', result.output);
+      report = result.output as unknown as ReviewReport;
+    } catch (e) {
+      if (e instanceof ContractViolationError) return { error: { class: 'OUTPUT_SCHEMA_VIOLATION', code: 'REPORT_INVALID', message: clip(e.message) } };
+      throw e;
+    }
+    const pinned = (run.input as { pullRequest?: { id?: string; headSha?: string } }).pullRequest;
+    if (!pinned?.id || report.headSha !== pinned.headSha || report.pullRequestId !== pinned.id) {
+      return blocked('REVIEW_HEAD_MISMATCH', `the review is of ${report.pullRequestId}@${report.headSha}, the run was for ${pinned?.id}@${pinned?.headSha}`);
+    }
+    const approves = report.outcome === 'APPROVED' || report.outcome === 'APPROVED_WITH_COMMENTS';
+    const blocker = report.findings.find((f) => f.severity === 'CRITICAL' || f.blocking);
+    if (approves && blocker) {
+      // Doc 05 §5.7: "any CRITICAL finding forces CHANGES_REQUESTED or REJECTED".
+      return blocked('REVIEW_INCONSISTENT', `${report.outcome} with the ${blocker.severity} blocking finding "${blocker.title}"`);
+    }
+    const [pr] = await tx.select().from(pullRequests).where(eq(pullRequests.id, pinned.id)).for('update');
+    const [reviewer] = await tx.select({ id: agents.id }).from(agents).where(eq(agents.key, run.agentKey));
+    const stale = !pr || pr.state !== 'open' || pr.headSha !== report.headSha;
+    const reviewId = await insertReview(tx, {
+      pullRequestId: pinned.id, runId: run.id, reviewerAgentId: reviewer!.id, kind: 'code', headSha: report.headSha, outcome: report.outcome,
+      summary: report.summary, report: report as unknown as Record<string, unknown>, stale, findings: report.findings,
+    });
+    if (stale) {
+      this.logger.log(`review run ${run.id}: the pull request moved past ${report.headSha.slice(0, 7)}; the review is stale`);
+      await this.queue.add({ kind: 'review', taskId: run.taskId });
+      return;
+    }
+    await this.queue.add({ kind: 'review-post', reviewId });
+    const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
+    if (!task) return;
+    const agentActor: Actor = { type: 'agent', agent: run.agentKey, runId: run.id };
+    try {
+      if (report.outcome === 'REJECTED') {
+        await this.workflow.transition({ taskId: task.id, to: 'BLOCKED', actor: agentActor, expectedVersion: task.version, reason: clip(`REVIEW_REJECTED: ${report.summary}`).slice(0, 1000) }, tx);
+      } else {
+        const to = approves ? 'REVIEW_APPROVED' : 'CHANGES_REQUESTED';
+        await this.workflow.transition({ taskId: task.id, to, actor: QUALITY_ACTOR, expectedVersion: task.version, reason: `review ${reviewId}` }, tx);
+      }
+    } catch (e) {
+      if (e instanceof ProblemException && e.getStatus() < 500) return blocked('REVIEW_REFUSED', e.detail ?? e.message);
+      throw e;
+    }
+  }
+
+  private async onCompleted(tx: Tx, run: AgentRunRow): Promise<void> {
+    if (run.purpose !== PURPOSE || !run.taskId || run.status === 'SUCCEEDED') return;
+    const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
+    if (!task || !REVIEWABLE.includes(task.status)) return;
+    const code = (run.error as { code?: string } | null)?.code ?? 'UNKNOWN';
+    this.logger.warn(`review run ${run.id} ended ${run.status} (${code}): blocking task ${task.id}`);
+    await this.workflow.transition({ taskId: task.id, to: 'BLOCKED', actor: QUALITY_ACTOR, expectedVersion: task.version, reason: `review run ${run.status}: ${code}` }, tx);
+  }
+}

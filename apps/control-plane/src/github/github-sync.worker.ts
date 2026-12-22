@@ -45,12 +45,24 @@ export class GithubSyncWorker implements OnModuleInit, OnApplicationShutdown {
     if (job.kind === 'ensure') await this.prs.giveUp(job.taskId, message);
   }
 
+  /** Handlers for job kinds owned by modules that depend on this one (M5a: `review`, `review-post`). */
+  private readonly handlers = new Map<GithubSyncJob['kind'], (job: GithubSyncJob) => Promise<unknown>>();
+
+  handle<K extends GithubSyncJob['kind']>(kind: K, handler: (job: Extract<GithubSyncJob, { kind: K }>) => Promise<unknown>): void {
+    this.handlers.set(kind, handler as (job: GithubSyncJob) => Promise<unknown>);
+  }
+
   async process(job: GithubSyncJob): Promise<void> {
     switch (job.kind) {
       case 'ensure':
         return this.prs.ensure(job.taskId);
       case 'sync':
         return this.sync.poll(job.pullRequestId);
+      default: {
+        const handler = this.handlers.get(job.kind);
+        if (!handler) throw new Error(`no handler for github-sync job ${job.kind}`);
+        await handler(job);
+      }
     }
   }
 }

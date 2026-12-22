@@ -3,11 +3,25 @@ import type { Queue } from 'bullmq';
 import { GITHUB_SYNC_QUEUE } from '../queue/queue.module.js';
 
 /** IN-82: the GitHub sync jobs. Job data never carries a token: the worker mints its own. */
-export type GithubSyncJob = { kind: 'ensure'; taskId: string } | { kind: 'sync'; pullRequestId: string };
+export type GithubSyncJob =
+  | { kind: 'ensure'; taskId: string }
+  | { kind: 'sync'; pullRequestId: string }
+  // M5a (IN-88, IN-91): start a task's code review; post a recorded review to GitHub.
+  | { kind: 'review'; taskId: string }
+  | { kind: 'review-post'; reviewId: string };
 
 export function syncJobId(job: GithubSyncJob): string {
   // BullMQ refuses ':' in custom ids.
-  return job.kind === 'ensure' ? `ensure-${job.taskId}` : `sync-${job.pullRequestId}`;
+  switch (job.kind) {
+    case 'ensure':
+      return `ensure-${job.taskId}`;
+    case 'sync':
+      return `sync-${job.pullRequestId}`;
+    case 'review':
+      return `review-${job.taskId}`;
+    case 'review-post':
+      return `review-post-${job.reviewId}`;
+  }
 }
 
 @Injectable()
