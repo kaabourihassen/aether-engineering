@@ -414,3 +414,100 @@ async def test_command_that_closes_its_output_is_stopped_live(live: Any) -> None
     assert m.docker.list_managed({"aether.workspace": wid}) == []
     after = await mexec(m, wid, project, ["node", "-e", "console.log('fresh')"])
     assert (after.exit_code, after.stdout) == (0, "fresh\n")
+
+
+# --- M3c: host-side git and signed evidence against a real daemon (M3 AC 4-6) ---
+
+PACKAGE_JSON = '{"name":"live","version":"1.0.0","scripts":{"test":"node --test"}}\n'
+PASSING_TEST = "const test = require('node:test');\ntest('adds', () => { if (1 + 1 !== 2) throw new Error('no'); });\n"
+SUITE_PROFILE = ExecutionProfile.model_validate({"sandboxImage": "node", "suites": {"unit": {"argv": ["npm", "test"]}}})
+
+
+def seed_volume_files(client: docker.DockerClient, volume: str, workspace_id: str) -> None:
+    """Test setup only: the sandbox side of the worktree. Host-side git here works on host storage, which a
+    native test cannot share with a Docker volume; the compose live check runs both on one volume."""
+    root = f"/d/workspaces/{workspace_id}"
+    script = (
+        f"mkdir -p {root}/test && printf '%s' \"$PKG\" > {root}/package.json"
+        f" && printf '%s' \"$TEST\" > {root}/test/a.test.js && chown -R 10001:10001 {root}"
+    )
+    client.containers.run(
+        IMAGE,
+        ["sh", "-c", script],
+        user="0",
+        environment={"PKG": PACKAGE_JSON, "TEST": PASSING_TEST},
+        volumes={volume: {"bind": "/d", "mode": "rw"}},
+        remove=True,
+    )
+
+
+async def test_commit_and_suite_live(live: Any, client: docker.DockerClient, volume: str, tmp_path: Path) -> None:
+    import shutil
+
+    from aether_contracts import WorkspaceProvisionRequest
+    from aether_executor.command_policy import check
+    from aether_executor.evidence import run_suite_record, sign
+    from aether_executor.git import Git
+    from aether_executor.workspace_git import WorkspaceGit
+    from aether_executor.workspaces import Workspaces
+    from executor_fixtures import git, seed_source
+
+    m, wid, project, _ = live
+    # The sandbox has no git, and the policy refuses it before any container is touched.
+    probe = await mexec(m, wid, project, ["sh", "-c", "command -v git || echo no-git"])
+    assert probe.stdout.strip() == "no-git"
+    with pytest.raises(PolicyDenied):
+        check(["git", "status"], "test", SUITE_PROFILE, {}, None)
+
+    storage = m.storage
+    url = seed_source(storage, "live", {"package.json": PACKAGE_JSON, "test/a.test.js": PASSING_TEST})
+    workspaces = Workspaces(storage, Git(storage))
+    request = {
+        "workspaceId": wid,
+        "repositoryId": project,
+        "projectId": project,
+        "cloneUrl": url,
+        "baseRef": "main",
+        "branch": f"aether/hn-1-{wid[:8]}",
+        "mode": "write",
+        "executionProfile": SUITE_PROFILE.model_dump(by_alias=True, exclude_none=True),
+        "taskKey": "HN-1",
+    }
+    await workspaces.provision(WorkspaceProvisionRequest.model_validate(request))
+    g = WorkspaceGit(storage, Git(storage), workspaces, gitleaks=shutil.which("gitleaks"))
+    tree = storage.workspace(wid)
+
+    (tree / "notes.md").write_text("live\n", encoding="utf-8")
+    agent = "backend-developer@1.0.0"
+    await g.commit(wid, message="docs: notes", paths=None, task="HN-1", run_id=RUN_ID, agent=agent)
+    body = git(*g.tree_args(wid), "log", "-1", "--format=%B")
+    assert f"Aether-Task: HN-1\nAether-Run: {RUN_ID}\nAether-Agent: {agent}" in body
+
+    (tree / "config.js").write_text("module.exports = 'ghp_" + "A1b2C3d4" * 4 + "Zz9Y';\n", encoding="utf-8")
+    with pytest.raises(PolicyDenied) as denied:
+        await g.commit(wid, message="feat: config", paths=None, task="HN-1", run_id=RUN_ID, agent=agent)
+    assert denied.value.reason == "SECRET_DETECTED"
+    (tree / "config.js").unlink()
+
+    seed_volume_files(client, volume, wid)
+    key = b"live-evidence-key"
+    record = await run_suite_record(
+        git=g,
+        sandbox=m,
+        artifacts=m.artifacts,
+        workspace_id=wid,
+        run_id=RUN_ID,
+        suite_name="unit",
+        suite=SUITE_PROFILE.suites["unit"],
+        profile=SUITE_PROFILE,
+        base=workspaces.base_of(wid),
+        project_id=project,
+        key=key,
+    )
+    flags = (record["exitCode"], record["timedOut"], record["dirty"], record["scriptsChanged"])
+    assert flags == (0, False, False, False)
+    assert record["headSha"] == await g.head(wid)
+    assert record["sandboxImage"] == IMAGE
+    assert record["executorSignature"] == sign(key, record)
+    stdout = m.artifacts.path(record["artifacts"]["stdout"]["sha256"])
+    assert stdout is not None and b"pass 1" in stdout.read_bytes()

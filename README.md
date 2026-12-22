@@ -133,6 +133,20 @@ Agents run commands with `POST /v1/workspaces/{id}/exec` on the executor, using 
   - full output (and the egress log) stored as artifacts;
   - a command over its timeout (test 600 s, install 900 s, tool 60 s) is killed with its container.
 
+#### Git and test evidence
+
+Agents use git only through the executor, which runs it on the host side of the worktree:
+
+| Route (executor) | Tool | Does |
+|---|---|---|
+| `POST /v1/workspaces/{id}/git:status` | `ws.git_status` | Branch, head, base, commits ahead, changed files (at most 5 000) |
+| `POST /v1/workspaces/{id}/git:diff` | `ws.git_diff` | Diff against `base`, `HEAD` or a commit SHA (at most 1 MiB) |
+| `POST /v1/workspaces/{id}/git:commit` | `ws.git_commit` | Commits the changes (or `paths`) with the `Aether-Task/Run/Agent` trailers |
+| `POST /v1/workspaces/{id}/qa:run-suite` | `qa.run_suite` | Runs the profile's suite and returns its signed `TestRunRecord` |
+
+- **Commits are refused** (403 `POLICY_DENIED` with a `reason`) for anything under `.git`, a symlink leaving the worktree, a file over 10 MiB, a secret file name such as `.env` or `id_rsa`, or a secret in the staged diff (`SECRET_DETECTED`, built-in patterns plus gitleaks). Nothing stays staged after a refusal. A message may not carry its own `Aether-*` trailers.
+- **Test evidence** exists only as executor-signed records. The suite's command comes from the execution profile, never from the agent. A record is `dirty` when the worktree had uncommitted changes or the head moved during the run, and `scriptsChanged` when the branch changed the `package.json` scripts. The control plane verifies the signature (`evidence_signing_key`, shared by both services) and that the run belongs to the workspace's task, then stores it in `test_runs` with its output artifacts.
+
 ## Test
 
 ```sh

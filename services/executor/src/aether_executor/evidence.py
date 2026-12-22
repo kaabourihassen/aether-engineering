@@ -11,11 +11,23 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-from typing import Any
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from .command_policy import PHASE_TIMEOUTS, Decision
 from .errors import Upstream
+
+if TYPE_CHECKING:
+    from aether_contracts import ExecutionProfile
+    from aether_contracts.models import ExecutionSuite
+
+    from .artifacts import ArtifactStore
+    from .sandbox import SandboxManager
+    from .workspace_git import WorkspaceGit
 
 SIGNATURE_FIELD = "executorSignature"
 
@@ -66,3 +78,57 @@ class EvidenceClient:
             raise Upstream(f"the control plane did not take the test run: {exc}") from exc
         if resp.status_code not in (200, 201):
             raise Upstream(f"the control plane refused the test run ({resp.status_code}): {resp.text[:300]}")
+
+
+async def run_suite_record(
+    *,
+    git: WorkspaceGit,
+    sandbox: SandboxManager,
+    artifacts: ArtifactStore,
+    workspace_id: str,
+    run_id: str,
+    suite_name: str,
+    suite: ExecutionSuite,
+    profile: ExecutionProfile,
+    base: str,
+    project_id: str,
+    key: bytes,
+    active: Callable[[], bool] = lambda: True,
+) -> dict[str, Any]:
+    """doc 11 §8: runs the profile's suite in the sandbox, bracketed by head and dirty checks, and returns the signed
+    TestRunRecord. The head is read before and after: a commit or an uncommitted change on either side marks it
+    dirty."""
+    head0, dirty0 = await git.head(workspace_id), await git.is_dirty(workspace_id)
+    argv = [a.root for a in suite.argv]
+    decision = Decision(argv=argv, timeout_s=suite.timeout_sec or PHASE_TIMEOUTS["test"], shell_text=None)
+    started = datetime.now(UTC)
+    result = await sandbox.run(
+        workspace_id, run_id, decision, phase="test", cwd=None, profile=profile, project_id=project_id, active=active
+    )
+    head1, dirty1 = await git.head(workspace_id), await git.is_dirty(workspace_id)
+    changed = scripts_changed(
+        await git.show(workspace_id, base, "package.json"), await git.show(workspace_id, head0, "package.json")
+    )
+
+    def ref(sha: str) -> dict[str, Any]:
+        path = artifacts.path(sha)
+        return {"sha256": sha, "sizeBytes": path.stat().st_size if path else 0}
+
+    record: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "workspaceId": workspace_id,
+        "runId": run_id,
+        "headSha": head0,
+        "suite": suite_name,
+        "argv": argv,
+        "sandboxImage": sandbox.image_for(profile),
+        "startedAt": started.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        "durationMs": result.duration_ms,
+        "exitCode": result.exit_code,
+        "timedOut": result.timed_out,
+        "dirty": dirty0 or dirty1 or head0 != head1,
+        "scriptsChanged": changed,
+        "artifacts": {"stdout": ref(str(result.artifacts.stdout)), "stderr": ref(str(result.artifacts.stderr))},
+    }
+    record[SIGNATURE_FIELD] = sign(key, record)
+    return record
