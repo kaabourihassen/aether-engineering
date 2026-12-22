@@ -51,6 +51,7 @@ export class ReviewPolicy implements OnModuleInit {
 
   onModuleInit(): void {
     this.hooks.onEffect('runs.review', (p) => this.queue.add({ kind: 'review', taskId: String(p.taskId) }));
+    this.hooks.onEffect('workflow.changes_requested', (p) => this.returnToDeveloper(String(p.taskId)));
     this.worker.handle('review', (job) => this.startReview(job.taskId));
     this.worker.handle('review-post', (job) => this.postReview(job.reviewId));
     this.hooks.onRunClaimed((tx, run) => this.onClaimed(tx, run));
@@ -75,6 +76,18 @@ export class ReviewPolicy implements OnModuleInit {
         },
         QUALITY_ACTOR,
       );
+    });
+  }
+
+  /**
+   * IN-90 (doc 12 T11): changes go back to the developer; DevelopmentPolicy starts the same author's run on
+   * IN_PROGRESS, with the review in its input. The state machine turns T11 into BLOCKED(ESCALATED) at MAX_CYCLES.
+   */
+  async returnToDeveloper(taskId: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const [task] = await tx.select().from(tasks).where(eq(tasks.id, taskId)).for('update');
+      if (task?.status !== 'CHANGES_REQUESTED') return; // a replayed effect, or someone already moved it
+      await this.workflow.transition({ taskId, to: 'IN_PROGRESS', actor: QUALITY_ACTOR, expectedVersion: task.version, reason: 'changes requested by review' }, tx);
     });
   }
 

@@ -145,7 +145,6 @@ def run_input() -> dict[str, Any]:
         "criteria": [{"id": CRIT, "ref": "AC-1", "text": "works"}],
         "spec": {},
         "workspace": {"id": WID, "branch": BRANCH, "baseRef": "main", "suites": ["unit"]},
-        "deliveryMode": "local",
     }
 
 

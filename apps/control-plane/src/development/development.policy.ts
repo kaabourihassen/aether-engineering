@@ -4,7 +4,8 @@ import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { ProblemException, problems } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
-import { acceptanceCriteria, type AgentRunRow, agentRuns, agents, assignments, projects, repositories, type TaskRow, tasks, workspaces } from '../database/schema.js';
+import { acceptanceCriteria, type AgentRunRow, agentRuns, agents, assignments, projects, repositories, reviewFindings, type TaskRow, tasks, workspaces } from '../database/schema.js';
+import { latestReview } from '../quality/reviews.repo.js';
 import { countRuns, UNFINISHED_RUN } from '../planning/plan-runs.service.js';
 import { RunsService } from '../runs/runs.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
@@ -120,8 +121,22 @@ export class DevelopmentPolicy implements OnModuleInit {
       criteria,
       spec: task.spec ?? {},
       workspace: { id: ws.id, branch: ws.branch, baseRef: repo!.defaultBranch, suites },
-      deliveryMode: 'local', // M3: no push, no PR
+      // IN-90: the changes a code review asked for, when that is why the developer is back.
+      ...(await this.requestedChanges(tx, task.id)),
     };
+  }
+
+  private async requestedChanges(tx: Tx, taskId: string): Promise<{ review?: Record<string, unknown> }> {
+    const review = await latestReview(tx, taskId, 'code');
+    if (review?.outcome !== 'CHANGES_REQUESTED') return {};
+    const findings = await tx
+      .select({
+        severity: reviewFindings.severity, category: reviewFindings.category, file: reviewFindings.file, line: reviewFindings.line, title: reviewFindings.title,
+        rationale: reviewFindings.rationale, suggestion: reviewFindings.suggestion, blocking: reviewFindings.blocking,
+      })
+      .from(reviewFindings)
+      .where(eq(reviewFindings.reviewId, review.id));
+    return { review: { headSha: review.headSha, summary: review.summary, findings } };
   }
 
   private async onClaimed(tx: Tx, run: AgentRunRow): Promise<void> {

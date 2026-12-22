@@ -178,3 +178,71 @@ describe('review runs (IN-88, IN-89)', () => {
     expect(await reviewRuns(task.id)).toHaveLength(1);
   });
 });
+
+/** The developer's next implementation run: claimed, a green suite on `sha`, completed with a report on `sha`. */
+async function finishDev(taskId: string, workspaceId: string, sha: string) {
+  const runs = await q<{ id: string; input: Record<string, unknown> }>(
+    "SELECT id, input FROM agent_runs WHERE task_id = $1 AND purpose = 'implementation' AND status = 'QUEUED'", [taskId]);
+  expect(runs).toHaveLength(1);
+  h.setHead(workspaceId, sha);
+  const token = await claim(h.t, runs[0]!.id);
+  await h.testRun(workspaceId, 'unit', sha);
+  const [ws] = await q<{ branch: string }>('SELECT branch FROM workspaces WHERE id = $1', [workspaceId]);
+  const [criterion] = await q<{ id: string }>('SELECT id FROM acceptance_criteria WHERE task_id = $1', [taskId]);
+  const res = await complete(h.t, runs[0]!.id, token, {
+    taskId, branch: ws!.branch, headSha: sha, objective: 'Fix the review', summary: 'Adds the header row', filesChanged: [{ path: 'src/export.ts', changeType: 'modified', purpose: 'header' }],
+    technicalDecisions: [], testsExecuted: [], acceptanceCriteria: [{ criterionId: criterion!.id, status: 'met', evidence: 'export.spec.ts' }],
+    addressedFindings: [], knownLimitations: [], newDependencies: [],
+  }, 'outputs/ImplementationReport@1');
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  return runs[0]!;
+}
+const HIGH: Finding = { severity: 'HIGH', category: 'correctness', file: 'src/export.ts', line: 1, title: 'no header row', rationale: 'AC1 is not met', suggestion: 'emit a header', blocking: true };
+const sha = (n: number) => String(n).repeat(40).slice(0, 40);
+
+describe('change cycles (IN-90)', () => {
+  it('CHANGES_REQUESTED returns to the same developer: T11 to IN_PROGRESS and a new implementation run with the findings and head', async () => {
+    const { task, pr, run } = await underReview();
+    await finishReview(run.id, reportFor(pr.id, { outcome: 'CHANGES_REQUESTED', summary: 'AC1 is not met.', findings: [HIGH] }));
+    await h.relay();
+    expect((await taskRow(task.id)).status).toBe('IN_PROGRESS');
+    const dev = await q<{ agent_key: string; input: Record<string, unknown> }>(
+      "SELECT agent_key, input FROM agent_runs WHERE task_id = $1 AND purpose = 'implementation' ORDER BY queued_at", [task.id]);
+    expect(dev).toHaveLength(2);
+    expect(dev[1]!.agent_key).toBe(dev[0]!.agent_key);
+    expect(dev[1]!.input).toMatchObject({
+      review: { headSha: H, summary: 'AC1 is not met.', findings: [{ severity: 'HIGH', file: 'src/export.ts', line: 1, title: 'no header row', blocking: true }] },
+    });
+    expect(dev[1]!.input).not.toHaveProperty('deliveryMode');
+  });
+
+  it('after the developer completes again, the re-review targets the new SHA', async () => {
+    const { task, pr, run, workspace } = await underReview();
+    await finishReview(run.id, reportFor(pr.id, { outcome: 'CHANGES_REQUESTED', findings: [HIGH] }));
+    await h.relay();
+    await finishDev(task.id, workspace.id, H2);
+    await deliver(); // ensure pushes H2 → T6 → runs.review → the review job
+    await deliver();
+    const runs = await reviewRuns(task.id);
+    expect(runs).toHaveLength(2);
+    expect(runs[1]!.input).toMatchObject({ pullRequest: { headSha: H2 } });
+  });
+
+  it('the third change request escalates to BLOCKED ESCALATED instead of a fourth cycle (doc 12 T11: review_cycles < 3)', async () => {
+    const { task, pr, run, workspace } = await underReview();
+    let review = run;
+    for (let cycle = 1; cycle <= 3; cycle++) {
+      const head = cycle === 1 ? H : sha(cycle);
+      await finishReview(review.id, reportFor(pr.id, { headSha: head, outcome: 'CHANGES_REQUESTED', findings: [HIGH] }));
+      await h.relay();
+      if (cycle === 3) break;
+      await finishDev(task.id, workspace.id, sha(cycle + 1));
+      await deliver();
+      await deliver();
+      review = (await reviewRuns(task.id))[cycle]!;
+      expect(review.input).toMatchObject({ pullRequest: { headSha: sha(cycle + 1) } });
+    }
+    expect(await taskRow(task.id)).toMatchObject({ status: 'BLOCKED', blocked_reason: 'ESCALATED' });
+    expect(await q("SELECT 1 FROM agent_runs WHERE task_id = $1 AND purpose = 'implementation'", [task.id])).toHaveLength(3);
+  });
+});
