@@ -146,6 +146,13 @@ Agents use git only through the executor, which runs it on the host side of the 
 
 - **Commits are refused** (403 `POLICY_DENIED` with a `reason`) for anything under `.git`, a symlink leaving the worktree, a file over 10 MiB, a secret file name such as `.env` or `id_rsa`, or a secret in the staged diff (`SECRET_DETECTED`, built-in patterns plus gitleaks). Nothing stays staged after a refusal. A message may not carry its own `Aether-*` trailers.
 - **Test evidence** exists only as executor-signed records. The suite's command comes from the execution profile, never from the agent. A record is `dirty` when the worktree had uncommitted changes or the head moved during the run, and `scriptsChanged` when the branch changed the `package.json` scripts. The control plane verifies the signature (`evidence_signing_key`, shared by both services) and that the run belongs to the workspace's task, then stores it in `test_runs` with its output artifacts.
+- **Fresh suites:** by default a suite first removes the gitignored files (in the sandbox) and re-runs the profile's install, and the record says `freshInstall: true`. Send `{"suite": "unit", "fresh": false}` to skip that.
+
+#### Quotas and recovery
+
+- **Sandbox limits** (executor env): `SANDBOX_CAPACITY` (4 containers and concurrent commands), `SANDBOX_MAX_PER_PROJECT` (2), `SANDBOX_MEMORY_BUDGET_MB` (16384), `SANDBOX_CPU_BUDGET` (8). Idle sandboxes are evicted to make room; otherwise an exec gets 429 `SANDBOX_BUSY` with `Retry-After`.
+- **Disk:** at `DISK_WATERMARK_PCT` (85) of the data volume, provisioning answers 507 and waits; `/v1/health` turns `degraded` and the audit log gets `executor.disk_watermark`. GC (`GC_INTERVAL_SECONDS`) cleans `tmp/`, prunes mirrors and evicts the least recently used package caches down to `DISK_GC_TARGET_PCT` (75).
+- **Restarts:** a restarted executor removes every sandbox container left by its previous run, then reconciles with the control plane every `RECONCILE_INTERVAL_SECONDS` (300). A worktree the control plane no longer knows is deleted only if it has nothing unpushed and no changes; otherwise it is kept and listed in the `workspace.reconciled` audit event. After a Docker restart, stopped sandboxes are removed and recreated on the next command. Run one executor per Docker daemon.
 
 ## Test
 

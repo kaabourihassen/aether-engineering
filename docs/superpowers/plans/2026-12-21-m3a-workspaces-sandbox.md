@@ -22,7 +22,7 @@
 | M3b Exec + network | Per-run sandbox lifecycle, `exec` with argv-only command policy per phase, timeouts and output caps, artifacts store, install phase through the egress proxy (allowlist, CONNECT log), per-project caches | 2 (network none outside install), 3 (exec/network rows) |
 | M3c Git + evidence | `git:status/diff/commit` with trailers, pre-commit checks (`.git`, symlinks, size, gitleaks), `qa:run-suite` → signed `TestRunRecord` → `/internal/v1/evidence/test-runs`, dirty flag | 4, 5, 6 |
 | M3d Quotas + recovery | Global/per-project sandbox limits, disk watermark, GC, startup reconciliation, executor and Docker-daemon restart recovery | 8 |
-| M3e Developer agents | Workspace tools in the runtime (LangGraph tool loop), BE/FE/AI/DevOps runs against a READY workspace, fixture NestJS repo + eval item, scripted-fake e2e | 7 |
+| M3e Developer agents | Workspace tools in the runtime (LangGraph tool loop), BE/FE/AI/DevOps runs against a READY workspace, fixture NestJS repo + eval item, scripted-fake e2e; the sandbox dispatch gate (runs stay `QUEUED` on 429 `SANDBOX_BUSY`, no sandbox runs dispatched while the executor reports `meta.docker` down; IN-58) | 7 |
 
 Order: M3a → M3b → M3c → M3d → M3e. M3c needs M3b's sandbox exec only for `qa:run-suite`.
 
