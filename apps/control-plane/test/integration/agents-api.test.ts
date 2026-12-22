@@ -123,7 +123,7 @@ describe('agents API (M2 AC 1)', () => {
         WHERE r.id = $1`,
       [res.body.id],
     );
-    expect(rows[0].version).toBe('1.0.0');
+    expect(rows[0].version).toBe('1.1.0');
     expect(rows[0].prompt_sha256).toBe(rows[0].sha256);
     expect(rows[0].limits).toEqual({ maxSteps: 50, maxCostUsd: 5, wallClockSec: 3600, maxOutputTokens: 200000 });
     const claimed = await claim(res.body.id);
