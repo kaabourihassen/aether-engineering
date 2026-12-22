@@ -28,6 +28,7 @@ from .git import Git
 from .sandbox import SandboxManager
 from .settings import Settings, read_secret
 from .storage import Storage
+from .workspace_git import WorkspaceGit
 from .workspaces import Workspaces
 
 __all__ = ["Settings", "create_app", "read_secret", "run"]
@@ -125,9 +126,11 @@ def create_app(
         sandbox, egress_http = build_sandbox(settings, storage)
     manager = sandbox
     revocations = RevocationList(client, token, on_revoked=manager.remove_run if manager else None)
+    workspaces = Workspaces(storage, git)
     ctx = ExecutorContext(
         storage=storage,
-        workspaces=Workspaces(storage, git),
+        workspaces=workspaces,
+        git_ws=WorkspaceGit(storage, git, workspaces),
         files=WorkspaceFiles(storage, git),
         verifier=CapabilityVerifier(client),
         revocations=revocations,

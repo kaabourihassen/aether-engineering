@@ -15,6 +15,7 @@ from aether_contracts import (
     FilesReadRequest,
     FilesSearchRequest,
     FilesWriteRequest,
+    GitDiffRequest,
     WorkspaceProvisionRequest,
     to_wire,
 )
@@ -27,6 +28,7 @@ from .command_policy import check
 from .errors import InvalidInput, ProblemError, Unauthenticated, Upstream
 from .files import WorkspaceFiles
 from .sandbox import SandboxManager
+from .workspace_git import WorkspaceGit
 from .storage import Storage, checked_id
 from .workspaces import Workspaces
 
@@ -42,6 +44,7 @@ class ExecutorContext:
     revocations: RevocationList
     service_token: str
     sandbox: SandboxManager | None = None
+    git_ws: WorkspaceGit | None = None
 
     @contextlib.asynccontextmanager
     async def sandbox_paused(self, workspace_id: str) -> AsyncIterator[None]:
@@ -145,6 +148,22 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
     async def search(workspace_id: str, body: FilesSearchRequest, cap: Cap) -> dict[str, Any]:
         wid = allowed("ws.read", cap, workspace_id)
         return to_wire(await ctx.files.search(wid, body.pattern, body.max_results, body.glob))
+
+    def git_ws() -> WorkspaceGit:
+        if ctx.git_ws is None:
+            raise Upstream("host-side git is not configured on this executor")
+        return ctx.git_ws
+
+    @ws.post("/git:status")
+    async def git_status(workspace_id: str, cap: Cap) -> dict[str, Any]:
+        """doc 07 §6: host-side git status of the workspace (explicit git-dir; the sandbox has no git)."""
+        wid = allowed("ws.git_status", cap, workspace_id)
+        return to_wire(await git_ws().status(wid))
+
+    @ws.post("/git:diff")
+    async def git_diff(workspace_id: str, body: GitDiffRequest, cap: Cap) -> dict[str, Any]:
+        wid = allowed("ws.git_diff", cap, workspace_id)
+        return to_wire(await git_ws().diff(wid, str(getattr(body.against, "root", body.against))))
 
     @ws.post("/exec")
     async def exec_(workspace_id: str, body: ExecRequest, cap: Cap) -> dict[str, Any]:

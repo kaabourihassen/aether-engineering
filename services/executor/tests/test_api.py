@@ -405,3 +405,30 @@ async def test_reaper_sweeps_at_startup() -> None:
     with contextlib.suppress(asyncio.CancelledError):
         await task
     assert calls == [1]
+
+
+def test_git_status_and_diff_routes(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, storage, _, wid = sandboxed
+    (storage.workspace(wid) / "README.md").write_text("changed\n", encoding="utf-8")
+    auth = exec_auth(wid, tools=["ws.git_status", "ws.git_diff"])
+    status = c.post(f"/v1/workspaces/{wid}/git:status", json={}, headers=auth)
+    assert status.status_code == 200, status.text
+    assert status.json()["dirty"] is True and status.json()["files"] == [{"path": "README.md", "status": " M"}]
+    diff = c.post(f"/v1/workspaces/{wid}/git:diff", json={"against": "base"}, headers=auth)
+    assert diff.status_code == 200, diff.text
+    assert "+changed" in diff.json()["diff"]
+    bad = c.post(f"/v1/workspaces/{wid}/git:diff", json={"against": "main"}, headers=auth)
+    assert bad.status_code == 400
+
+
+@pytest.mark.parametrize(("route", "tool"), [("git:status", "ws.git_status"), ("git:diff", "ws.git_diff")])
+def test_git_routes_need_their_tool_and_workspace(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str], route: str, tool: str
+) -> None:
+    c, _, _, wid = sandboxed
+    body = {"against": "HEAD"} if route == "git:diff" else {}
+    assert (
+        c.post(f"/v1/workspaces/{wid}/{route}", json=body, headers=exec_auth(wid, tools=["ws.read"])).status_code == 403
+    )
+    other = exec_auth(new_id(), tools=[tool])
+    assert c.post(f"/v1/workspaces/{wid}/{route}", json=body, headers=other).status_code == 403
