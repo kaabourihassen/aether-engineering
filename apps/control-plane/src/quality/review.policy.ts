@@ -11,6 +11,7 @@ import { GithubSyncQueue } from '../github/github-sync.queue.js';
 import { GithubSyncWorker } from '../github/github-sync.worker.js';
 import { PullRequestReviewsService } from '../github/pull-request-reviews.service.js';
 import { PullRequestsService } from '../github/pull-requests.service.js';
+import { OutboxService } from '../outbox/outbox.service.js';
 import { UNFINISHED_RUN } from '../planning/plan-runs.service.js';
 import { RunsService } from '../runs/runs.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
@@ -24,6 +25,9 @@ const REVIEWER = 'code-reviewer';
 /** IN-88: the diff in a review run's input is cut here (the rest is read with ws.read). */
 export const REVIEW_DIFF_LIMIT = 200_000;
 const REVIEWABLE: readonly string[] = ['PR_OPEN', 'IN_REVIEW'];
+/** Outbox effects for jobs decided inside a transaction (final review C1). */
+export const REVIEW_EFFECT = 'quality.review';
+const POST_EFFECT = 'quality.review_post';
 const MESSAGE_MAX = 4000;
 const clip = (m: string) => m.slice(0, MESSAGE_MAX);
 const blocked = (code: string, message: string): { error: RunError } => ({ error: { class: 'AGENT_BLOCKED', code, message: clip(message) } });
@@ -50,11 +54,15 @@ export class ReviewPolicy implements OnModuleInit {
     private readonly queue: GithubSyncQueue,
     private readonly worker: GithubSyncWorker,
     private readonly reviews: PullRequestReviewsService,
+    private readonly outbox: OutboxService,
   ) {}
 
   onModuleInit(): void {
     this.hooks.onEffect('runs.review', (p) => this.queue.add({ kind: 'review', taskId: String(p.taskId) }));
     this.hooks.onEffect('workflow.changes_requested', (p) => this.returnToDeveloper(String(p.taskId)));
+    // Final review C1: jobs decided inside a transaction leave through the outbox, so they run after it commits.
+    this.hooks.onEffect(REVIEW_EFFECT, (p) => this.queue.add({ kind: 'review', taskId: String(p.taskId) }));
+    this.hooks.onEffect(POST_EFFECT, (p) => this.queue.add({ kind: 'review-post', reviewId: String(p.reviewId) }));
     this.worker.handle('review', (job) => this.startReview(job.taskId));
     this.worker.handle('review-post', (job) => this.postReview(job.reviewId));
     this.hooks.onRunClaimed((tx, run) => this.onClaimed(tx, run));
@@ -69,7 +77,10 @@ export class ReviewPolicy implements OnModuleInit {
     const { diff, truncated } = await this.prs.diff(before.pr.id); // outside any transaction (IN-82)
     return this.db.transaction(async (tx) => {
       const now = await this.reviewable(tx, taskId, true);
-      if (!now || now.pr.headSha !== before.pr.headSha) return null; // moved meanwhile: that change adds its own job
+      if (!now) return null;
+      // Final review I1: the job for the new head has this job's id and is a no-op while this one runs, so fail
+      // and let the queue retry this one on the new head.
+      if (now.pr.headSha !== before.pr.headSha) throw new Error(`pull request head moved to ${now.pr.headSha} during the diff fetch`);
       const cut = diff.length > REVIEW_DIFF_LIMIT;
       return this.runs.createForWorkflow(
         tx,
@@ -216,10 +227,9 @@ export class ReviewPolicy implements OnModuleInit {
     });
     if (stale) {
       this.logger.log(`review run ${run.id}: the pull request moved past ${report.headSha.slice(0, 7)}; the review is stale`);
-      await this.queue.add({ kind: 'review', taskId: run.taskId });
+      await this.outbox.enqueue(tx, { type: REVIEW_EFFECT, destination: `workflow:${REVIEW_EFFECT}`, payload: { taskId: run.taskId } });
       return;
     }
-    await this.queue.add({ kind: 'review-post', reviewId });
     const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
     if (!task) return;
     const agentActor: Actor = { type: 'agent', agent: run.agentKey, runId: run.id };
@@ -231,9 +241,13 @@ export class ReviewPolicy implements OnModuleInit {
         await this.workflow.transition({ taskId: task.id, to, actor: QUALITY_ACTOR, expectedVersion: task.version, reason: `review ${reviewId}` }, tx);
       }
     } catch (e) {
-      if (e instanceof ProblemException && e.getStatus() < 500) return blocked('REVIEW_REFUSED', e.detail ?? e.message);
+      // Final review I2: thrown, not returned, so the savepoint drops the review with the refused move.
+      if (e instanceof ProblemException && e.getStatus() < 500) {
+        throw new ProblemException(409, 'REVIEW_REFUSED', 'The review cannot move the task', clip(e.detail ?? e.message), { runErrorClass: 'AGENT_BLOCKED' });
+      }
       throw e;
     }
+    await this.outbox.enqueue(tx, { type: POST_EFFECT, destination: `workflow:${POST_EFFECT}`, payload: { reviewId } });
   }
 
   private async onCompleted(tx: Tx, run: AgentRunRow): Promise<void> {

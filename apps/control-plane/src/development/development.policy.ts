@@ -166,6 +166,12 @@ export class DevelopmentPolicy implements OnModuleInit {
     }
     const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
     if (!task) return;
+    // Final review I3: a change cycle must change the head, or the same head would only meet its own review again.
+    const asked = await latestReview(tx, task.id, 'code');
+    const head = (result.output as { headSha?: string }).headSha;
+    if (asked?.outcome === 'CHANGES_REQUESTED' && asked.headSha === head) {
+      return { error: { class: 'AGENT_BLOCKED', code: 'NO_CHANGES_SINCE_REVIEW', message: `the head is still ${head}, the commit the review asked to change` } };
+    }
     try {
       await this.workflow.transition(
         { taskId: task.id, to: 'IMPLEMENTATION_COMPLETE', actor: { type: 'agent', agent: run.agentKey, runId: run.id }, expectedVersion: task.version, reason: `run ${run.id}` },

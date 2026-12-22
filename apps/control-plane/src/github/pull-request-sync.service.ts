@@ -10,6 +10,7 @@ import { WorkflowService } from '../workflow/workflow.service.js';
 import { newId } from '../common/ids.js';
 import { GithubApp } from './github-app.js';
 import { GithubError } from './github.client.js';
+import { OutboxService } from '../outbox/outbox.service.js';
 import { GithubSyncQueue } from './github-sync.queue.js';
 import { GITHUB_SYNC } from './pull-requests.service.js';
 
@@ -67,6 +68,7 @@ export class PullRequestSyncService implements OnModuleInit {
     private readonly hooks: WorkflowHooks,
     private readonly github: GithubApp,
     private readonly queue: GithubSyncQueue,
+    private readonly outbox: OutboxService,
   ) {}
 
   onModuleInit(): void {
@@ -133,7 +135,10 @@ export class PullRequestSyncService implements OnModuleInit {
       else if (state === 'closed' && stateChanged) await this.block(tx, task, `PR_CLOSED: closed on GitHub by ${s.closedBy ?? 'someone'}`);
       else if (headChanged && REVIEWED.includes(task.status)) await this.stale(tx, task);
       // IN-88 (doc 05 §4 pr.synchronized): a review in progress or due is for the new head.
-      else if (headChanged && (task.status === 'PR_OPEN' || task.status === 'IN_REVIEW')) await this.queue.add({ kind: 'review', taskId: task.id });
+      else if (headChanged && (task.status === 'PR_OPEN' || task.status === 'IN_REVIEW')) {
+        // After the commit (final review C1): the quality module's effect queues the review job.
+        await this.outbox.enqueue(tx, { type: 'quality.review', destination: 'workflow:quality.review', payload: { taskId: task.id } });
+      }
       return 'updated';
     });
   }

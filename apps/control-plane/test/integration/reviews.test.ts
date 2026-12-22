@@ -3,6 +3,8 @@ import { DB, type Db } from '../../src/database/database.module.js';
 import { type PrSnapshot, PullRequestSyncService } from '../../src/github/pull-request-sync.service.js';
 import { insertReview } from '../../src/quality/reviews.repo.js';
 import { ReviewPolicy } from '../../src/quality/review.policy.js';
+import { PullRequestsService } from '../../src/github/pull-requests.service.js';
+import { vi } from 'vitest';
 import { drainGithubSync, waitingGithubSyncJobIds } from '../support/drain-queue.js';
 import { claim, complete } from './runtime-sim.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
@@ -96,6 +98,7 @@ const reportFor = (prId: string, over: Record<string, unknown> = {}) => ({
 async function finishReview(runId: string, output: Record<string, unknown>) {
   const res = await complete(h.t, runId, await claim(h.t, runId), output, REPORT);
   expect(res.status, JSON.stringify(res.body)).toBe(200);
+  await h.relay(); // the review's jobs leave through the outbox, after the completion commits (final review C1)
   await drainGithubSync(h.t);
 }
 
@@ -165,6 +168,8 @@ describe('review runs (IN-88, IN-89)', () => {
     expect(res.status).toBe(200);
     expect(await q('SELECT stale FROM reviews WHERE pull_request_id = $1', [pr.id])).toEqual([{ stale: true }]);
     expect((await taskRow(task.id)).status).toBe('IN_REVIEW');
+    expect(await waitingGithubSyncJobIds(h.t)).not.toContain(`review-${task.id}`); // not before the commit (C1)
+    await h.relay();
     expect(await waitingGithubSyncJobIds(h.t)).toContain(`review-${task.id}`);
     await drainGithubSync(h.t);
     const runs = await reviewRuns(task.id);
@@ -285,5 +290,51 @@ describe('posting reviews (IN-91)', () => {
     await complete(h.t, run.id, token, reportFor(pr.id, { outcome: 'CHANGES_REQUESTED', findings: [HIGH] }), REPORT);
     await drainGithubSync(h.t);
     expect(h.fake.reviews).toHaveLength(0);
+  });
+});
+
+describe('final review fixes', () => {
+  it('C1: the review-post job is queued only once the completion has committed', async () => {
+    const { pr, run } = await underReview();
+    const res = await complete(h.t, run.id, await claim(h.t, run.id), reportFor(pr.id, { outcome: 'CHANGES_REQUESTED', findings: [HIGH] }), REPORT);
+    expect(res.status).toBe(200);
+    expect((await waitingGithubSyncJobIds(h.t)).filter((id) => id.startsWith('review-post-'))).toHaveLength(0);
+    await h.relay();
+    expect((await waitingGithubSyncJobIds(h.t)).filter((id) => id.startsWith('review-post-'))).toHaveLength(1);
+  });
+
+  it('I1: a review job that finds the head moved during the diff fetch fails so the queue retries it, then reviews the new head', async () => {
+    const { task, pr } = await openTask();
+    await deliver(); // runs.review effect → job; leave it, start by hand below
+    await q("DELETE FROM agent_runs WHERE task_id = $1 AND purpose = 'review'", [task.id]);
+    const prs = h.t.app.get(PullRequestsService);
+    vi.spyOn(prs, 'diff').mockImplementationOnce(async () => {
+      await q('UPDATE pull_requests SET head_sha = $2 WHERE id = $1', [pr.id, H2]);
+      return { diff: '', truncated: false };
+    });
+    const policy = h.t.app.get(ReviewPolicy);
+    await expect(policy.startReview(task.id)).rejects.toThrow(/moved/);
+    const run = await policy.startReview(task.id);
+    expect(run?.input).toMatchObject({ pullRequest: { headSha: H2 } });
+  });
+
+  it('I2: a refused transition rolls the review back: the run fails, nothing is recorded or posted, the task blocks', async () => {
+    const { task, pr, run } = await underReview();
+    await q("INSERT INTO pr_check_suites (id, pull_request_id, head_sha, github_suite_id, app_slug, status, conclusion) VALUES (gen_random_uuid(), $1, $2, 1, 'github-actions', 'completed', 'failure')", [pr.id, H]);
+    await finishReview(run.id, reportFor(pr.id));
+    expect((await reviewRuns(task.id))[0]).toMatchObject({ status: 'FAILED', error: { code: 'REVIEW_REFUSED' } });
+    expect(await q('SELECT 1 FROM reviews WHERE pull_request_id = $1', [pr.id])).toHaveLength(0);
+    expect(h.fake.reviews).toHaveLength(0);
+    expect((await taskRow(task.id)).status).toBe('BLOCKED');
+  });
+
+  it('I3: a developer cycle that ends on the head the review asked to change fails and blocks the task', async () => {
+    const { task, pr, run, workspace } = await underReview();
+    await finishReview(run.id, reportFor(pr.id, { outcome: 'CHANGES_REQUESTED', findings: [HIGH] }));
+    await h.relay();
+    const dev = await finishDev(task.id, workspace.id, H);
+    const [row] = await q<{ status: string; error: { code?: string } }>('SELECT status, error FROM agent_runs WHERE id = $1', [dev.id]);
+    expect(row).toMatchObject({ status: 'FAILED', error: { code: 'NO_CHANGES_SINCE_REVIEW' } });
+    expect((await taskRow(task.id)).status).toBe('BLOCKED');
   });
 });

@@ -37,6 +37,7 @@ export type ErrorCode =
   | 'UPSTREAM_GITHUB'
   | 'GITHUB_NOT_CONFIGURED'
   | 'STALE_HEAD'
+  | 'REVIEW_REFUSED'
   | 'INTERNAL';
 
 export class ProblemException extends HttpException {
