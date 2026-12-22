@@ -5,7 +5,8 @@ import { AuditService } from '../audit/audit.service.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { newId } from '../common/ids.js';
 import { DB, type Db, type DbOrTx, type Tx } from '../database/database.module.js';
-import { repositories, type TaskRow, tasks, type TaskStatus, workspaces, type WorkspaceRow, type WorkspaceStatus } from '../database/schema.js';
+import { githubInstallations, repositories, type TaskRow, tasks, type TaskStatus, workspaces, type WorkspaceRow, type WorkspaceStatus } from '../database/schema.js';
+import { GithubApp } from '../github/github-app.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { platformBranch, workspaceHostPath } from './branch.js';
 import { ExecutorClient, ExecutorRejected } from './executor.client.js';
@@ -41,6 +42,7 @@ export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
     private readonly hooks: WorkflowHooks,
     private readonly executor: ExecutorClient,
     private readonly audit: AuditService,
+    private readonly github: GithubApp,
   ) {}
 
   /** Every workspace that is not DELETED, for the executor's reconciliation (doc 11 §9). */
@@ -136,14 +138,20 @@ export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
       .select({
         projectId: tasks.projectId, taskKey: tasks.key, cloneUrl: repositories.cloneUrl,
         defaultBranch: repositories.defaultBranch, executionProfile: repositories.executionProfile,
+        source: repositories.source, githubRepoId: repositories.githubRepoId, installation: githubInstallations.installationId,
       })
       .from(tasks)
       .innerJoin(repositories, eq(repositories.id, ws.repositoryId))
+      .leftJoin(githubInstallations, eq(githubInstallations.id, repositories.installationId))
       .where(eq(tasks.id, taskId));
     if (!row?.cloneUrl) {
       await this.setStatus(ws.id, 'PROVISIONING', 'ERROR', { error: 'repository has no source' });
       return;
     }
+    // IN-78: a GitHub repository is fetched with a contents:read token limited to it (private repositories need one).
+    const token = row.source === 'github' && row.installation !== null && row.githubRepoId !== null
+      ? await this.github.require().broker.token({ installationId: row.installation, repositoryIds: [row.githubRepoId], permissions: { contents: 'read' } })
+      : undefined;
     try {
       const result = await this.executor.provision({
         workspaceId: ws.id, repositoryId: ws.repositoryId, projectId: row.projectId, cloneUrl: row.cloneUrl,
@@ -151,6 +159,7 @@ export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
         // Validated at registration (ExecutionProfile@1); the executor keeps this snapshot for the workspace's life.
         executionProfile: row.executionProfile as unknown as ExecutionProfile,
         taskKey: row.taskKey, // the Aether-Task commit trailer (M3c)
+        ...(token ? { token } : {}),
       });
       if (result === null) return; // still running on the executor: the reconcile tick submits it again
       // IN-64: READY and the developer run it allows commit together; a failing hook rolls READY back, so the

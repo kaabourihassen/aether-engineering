@@ -1,4 +1,4 @@
-import { assertContract, type GitStatusResult, type WorkspaceProvisionRequest, type WorkspaceProvisionResult } from '@aether/contracts';
+import { assertContract, type GitPushRequest, type GitPushResult, type GitStatusResult, type WorkspaceProvisionRequest, type WorkspaceProvisionResult } from '@aether/contracts';
 import { Inject, Injectable } from '@nestjs/common';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 
@@ -7,6 +7,8 @@ export class ExecutorRejected extends Error {
   constructor(
     readonly status: number,
     readonly detail: string,
+    /** The problem's code (e.g. a push refusal's BRANCH_POLICY, IN-78). */
+    readonly code = '',
   ) {
     super(`executor rejected the request (${status}): ${detail}`);
   }
@@ -38,12 +40,18 @@ export class ExecutorClient {
     return assertContract('GitStatusResult', await res.json());
   }
 
+  /** IN-78: the policy-checked push of the task branch. The token is in the body only; it is never logged. */
+  async push(workspaceId: string, req: GitPushRequest): Promise<GitPushResult> {
+    const res = await this.call('POST', `/v1/admin/workspaces/${encodeURIComponent(workspaceId)}/git:push`, assertContract('GitPushRequest', req), [], 120_000);
+    return assertContract('GitPushResult', await res.json());
+  }
+
   /** A workspace the executor does not know is already gone: 404 counts as done. */
   async teardown(workspaceId: string): Promise<void> {
     await this.call('DELETE', `/v1/admin/workspaces/${encodeURIComponent(workspaceId)}`, undefined, [404]);
   }
 
-  private async call(method: string, path: string, body: unknown, accept: number[] = []): Promise<Response> {
+  private async call(method: string, path: string, body: unknown, accept: number[] = [], timeoutMs = TIMEOUT_MS): Promise<Response> {
     let res: Response;
     try {
       res = await fetch(new URL(path, this.config.EXECUTOR_URL), {
@@ -53,25 +61,26 @@ export class ExecutorClient {
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
       throw new ExecutorUnavailable(`executor unreachable: ${(err as Error).message}`);
     }
     if (res.ok || accept.includes(res.status)) return res;
-    const detail = await problemDetail(res);
-    if (res.status >= 400 && res.status < 500) throw new ExecutorRejected(res.status, detail);
+    const { detail, code } = await problemDetail(res);
+    if (res.status >= 400 && res.status < 500) throw new ExecutorRejected(res.status, detail, code);
     throw new ExecutorUnavailable(`executor answered ${res.status}: ${detail}`);
   }
 }
 
-async function problemDetail(res: Response): Promise<string> {
+async function problemDetail(res: Response): Promise<{ detail: string; code: string }> {
   const text = await res.text().catch(() => '');
   try {
-    const p = JSON.parse(text) as { detail?: unknown; title?: unknown };
-    if (typeof p.detail === 'string') return p.detail;
-    return typeof p.title === 'string' ? p.title : res.statusText;
+    const p = JSON.parse(text) as { detail?: unknown; title?: unknown; code?: unknown };
+    const code = typeof p.code === 'string' ? p.code : '';
+    if (typeof p.detail === 'string') return { detail: p.detail, code };
+    return { detail: typeof p.title === 'string' ? p.title : res.statusText, code };
   } catch {
-    return text.slice(0, 500) || res.statusText;
+    return { detail: text.slice(0, 500) || res.statusText, code: '' };
   }
 }

@@ -37,7 +37,30 @@ export interface RecordedRequest {
   body: unknown;
 }
 
+export interface FakePull {
+  number: number;
+  node_id: string;
+  html_url: string;
+  title: string;
+  body: string;
+  state: 'open' | 'closed';
+  draft: boolean;
+  merged: boolean;
+  head: { ref: string; sha: string; label: string };
+  base: { ref: string; sha: string };
+  maintainer_can_modify: boolean;
+  repo: string;
+}
+
 export class FakeGithub {
+  /** Pull requests per `owner/repo` (doc 10 §6): list by head, create (422 on a second open PR of a head), get, patch. */
+  pulls: FakePull[] = [];
+  /** The SHA a branch's head is at on "GitHub" (the fake has no git): set by tests that push through a fake executor. */
+  branchHeads: Record<string, string> = {};
+  /** Ruleset details per id (GET /repos/{o}/{r}/rulesets/{id}). */
+  rulesets: Record<number, { id: number; name: string; current_user_can_bypass?: string }> = {};
+  /** Unified diffs per `owner/repo#number` (Accept: application/vnd.github.diff). */
+  diffs: Record<string, string> = {};
   readonly privateKeyPem: string;
   private readonly publicKeyPem: string;
   readonly appId = 4242;
@@ -52,6 +75,7 @@ export class FakeGithub {
   readonly minted: { token: string; body: unknown }[] = [];
   private readonly tokens = new Map<string, MintedToken>();
   private failures: { status: number; headers: Record<string, string>; body: unknown }[] = [];
+  private targeted: { method: string; path: RegExp; status: number; left: number }[] = [];
   private server?: Server;
   url = '';
 
@@ -78,10 +102,23 @@ export class FakeGithub {
     for (let i = 0; i < times; i++) this.failures.push({ status, headers, body });
   }
 
+  /** Requests matching `method` and `path` answer `status`, the next `times` times (0 clears the rule). */
+  failWhen(method: string, path: RegExp, status: number, times: number): void {
+    this.targeted = this.targeted.filter((f) => !(f.method === method && f.path.source === path.source));
+    if (times > 0) this.targeted.push({ method, path, status, left: times });
+  }
+
   reset(): void {
     this.failures = [];
+    this.targeted = [];
     this.requests.length = 0;
     this.minted.length = 0;
+  }
+
+  /** The head SHA a fake push left for `owner/repo:branch`, and on its open PR (GitHub moves the PR with the branch). */
+  setHead(fullName: string, branch: string, sha: string): void {
+    this.branchHeads[`${fullName}:${branch}`] = sha;
+    for (const p of this.pulls) if (p.repo === fullName && p.head.ref === branch && p.state === 'open') p.head.sha = sha;
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -89,7 +126,8 @@ export class FakeGithub {
     for await (const c of req) chunks.push(c as Buffer);
     const raw = Buffer.concat(chunks).toString('utf8');
     const body = raw ? (JSON.parse(raw) as unknown) : undefined;
-    const path = new URL(req.url ?? '/', 'http://x').pathname;
+    const url = new URL(req.url ?? '/', 'http://x');
+    const path = url.pathname;
     this.requests.push({ method: req.method ?? 'GET', path, authorization: req.headers.authorization, body });
     const send = (status: number, data: unknown, headers: Record<string, string> = {}) => {
       res.writeHead(status, { 'content-type': 'application/json', 'x-ratelimit-remaining': '4999', ...headers });
@@ -97,6 +135,11 @@ export class FakeGithub {
     };
     const failure = this.failures.shift();
     if (failure) return send(failure.status, failure.body, failure.headers);
+    const target = this.targeted.find((f) => f.left > 0 && f.method === req.method && f.path.test(path));
+    if (target) {
+      target.left--;
+      return send(target.status, { message: 'injected failure' });
+    }
     try {
       const auth = req.headers.authorization ?? '';
       if (path.startsWith('/app/')) {
@@ -132,6 +175,57 @@ export class FakeGithub {
       if (rules) {
         if (!visible.some((r) => r.full_name === rules[1])) return send(404, { message: 'Not Found' });
         return send(200, this.rules[`${rules[1]}:${decodeURIComponent(rules[2]!)}`] ?? []);
+      }
+      const pulls = /^\/repos\/([^/]+\/[^/]+)\/pulls(?:\/(\d+))?$/.exec(path);
+      if (pulls) {
+        const full = pulls[1]!;
+        const repo = visible.find((r) => r.full_name === full);
+        if (!repo) return send(404, { message: 'Not Found' });
+        const write = minted.permissions.pull_requests === 'write';
+        const mine = this.pulls.filter((p) => p.repo === full);
+        if (!pulls[2] && req.method === 'GET') {
+          const head = url.searchParams.get('head');
+          const state = url.searchParams.get('state') ?? 'open';
+          return send(200, mine.filter((p) => (!head || p.head.label === head) && (state === 'all' || p.state === state)));
+        }
+        if (!write && req.method !== 'GET') return send(403, { message: 'Resource not accessible by integration' });
+        if (!pulls[2] && req.method === 'POST') {
+          const b = body as { title: string; head: string; base: string; body?: string; maintainer_can_modify?: boolean; draft?: boolean };
+          const owner = full.split('/')[0]!;
+          if (mine.some((p) => p.state === 'open' && p.head.ref === b.head)) {
+            return send(422, { message: 'Validation Failed', errors: [{ message: `A pull request already exists for ${owner}:${b.head}.` }] });
+          }
+          const number = this.pulls.length + 1;
+          const pr: FakePull = {
+            number, node_id: `PR_${number}`, html_url: `https://github.com/${full}/pull/${number}`, title: b.title, body: b.body ?? '',
+            state: 'open', draft: b.draft ?? false, merged: false, maintainer_can_modify: b.maintainer_can_modify ?? true, repo: full,
+            head: { ref: b.head, sha: this.branchHeads[`${full}:${b.head}`] ?? '0'.repeat(40), label: `${owner}:${b.head}` },
+            base: { ref: b.base, sha: 'b'.repeat(40) },
+          };
+          this.pulls.push(pr);
+          return send(201, pr);
+        }
+        const pr = mine.find((p) => p.number === Number(pulls[2]));
+        if (!pr) return send(404, { message: 'Not Found' });
+        if (req.method === 'GET') {
+          if (req.headers.accept === 'application/vnd.github.diff') {
+            res.writeHead(200, { 'content-type': 'text/x-diff' });
+            return void res.end(this.diffs[`${full}#${pr.number}`] ?? '');
+          }
+          return send(200, pr);
+        }
+        if (req.method === 'PATCH') {
+          const b = body as { title?: string; body?: string };
+          if (b.title !== undefined) pr.title = b.title;
+          if (b.body !== undefined) pr.body = b.body;
+          return send(200, pr);
+        }
+        return send(404, { message: 'Not Found' });
+      }
+      const ruleset = /^\/repos\/([^/]+\/[^/]+)\/rulesets\/(\d+)$/.exec(path);
+      if (ruleset) {
+        const r = this.rulesets[Number(ruleset[2])];
+        return r ? send(200, r) : send(404, { message: 'Not Found' });
       }
       const classic = /^\/repos\/([^/]+\/[^/]+)\/branches\/(.+)\/protection$/.exec(path);
       if (classic) {

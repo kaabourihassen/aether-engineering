@@ -18,6 +18,7 @@ import { OutboxModule } from './outbox/outbox.module.js';
 import { WorkflowHooksModule } from './workflow/policy-hooks.js';
 import { ProjectsModule } from './projects/projects.module.js';
 import { GithubModule } from './github/github.module.js';
+import { PullRequestsModule } from './github/pull-requests.module.js';
 import { RepositoriesModule } from './repositories/repositories.module.js';
 import { QueueModule } from './queue/queue.module.js';
 import { PlanningModule } from './planning/planning.module.js';
@@ -61,6 +62,7 @@ export class AppModule {
         MemoryModule,
         EvidenceModule,
         DevelopmentModule,
+        PullRequestsModule,
         RealtimeModule,
         OpenApiModule.forRoot(() => collectControllers(app)),
         ...(opts.extraModules ?? []),
