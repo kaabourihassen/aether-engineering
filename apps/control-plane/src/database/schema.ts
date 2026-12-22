@@ -607,6 +607,42 @@ export const prCommits = pgTable('pr_commits', {
   pushedAt: tz('pushed_at').notNull(),
 }, (t) => [primaryKey({ columns: [t.pullRequestId, t.sha] })]);
 
+// ───────────── M5a: reviews (IN-87) ─────────────
+export type ReviewKind = 'code' | 'security';
+export type ReviewOutcome = 'APPROVED' | 'APPROVED_WITH_COMMENTS' | 'CHANGES_REQUESTED' | 'REJECTED' | 'PASS' | 'PASS_WITH_FINDINGS' | 'BLOCK';
+export const reviews = pgTable('reviews', {
+  id: uuid('id').primaryKey(),
+  pullRequestId: uuid('pull_request_id').notNull(),
+  runId: uuid('run_id').notNull(),
+  reviewerAgentId: uuid('reviewer_agent_id').notNull(),
+  kind: text('kind').$type<ReviewKind>().notNull(),
+  headSha: text('head_sha').notNull(),
+  outcome: text('outcome').$type<ReviewOutcome>().notNull(),
+  summary: text('summary').notNull(),
+  report: jsonb('report').$type<Record<string, unknown>>().notNull(),
+  githubReviewId: bigint('github_review_id', { mode: 'number' }),
+  stale: boolean('stale').notNull().default(false),
+  createdAt: tz('created_at').notNull().defaultNow(),
+});
+export type ReviewRow = typeof reviews.$inferSelect;
+
+export const reviewFindings = pgTable('review_findings', {
+  id: uuid('id').primaryKey(),
+  reviewId: uuid('review_id').notNull(),
+  severity: text('severity').notNull(),
+  category: text('category').notNull(),
+  file: text('file'),
+  line: integer('line'),
+  title: text('title').notNull(),
+  rationale: text('rationale').notNull(),
+  suggestion: text('suggestion'),
+  blocking: boolean('blocking').notNull(),
+  status: text('status').notNull().default('open'),
+  resolvedInSha: text('resolved_in_sha'),
+  resolutionNote: text('resolution_note'),
+});
+export type ReviewFindingRow = typeof reviewFindings.$inferSelect;
+
 /** IN-85: the CI check suites GitHub reports on a pull request's head. */
 export const prCheckSuites = pgTable('pr_check_suites', {
   id: uuid('id').primaryKey(),
@@ -623,5 +659,5 @@ export const schema = {
   users, userSessions, agentRuns, runEvents, outboxEvents, deadLetters, workerHeartbeats, auditEvents,
   projects, approvals, requirementDocuments, repositories, tasks, acceptanceCriteria, taskDependencies, taskTransitions,
   agents, promptVersions, agentVersions, assignments, llmCalls, modelPrices, memoryDocuments, memoryChunks, workspaces,
-  artifacts, testRuns, githubInstallations, webhookDeliveries, pullRequests, prCommits, prCheckSuites,
+  artifacts, testRuns, githubInstallations, webhookDeliveries, pullRequests, prCommits, prCheckSuites, reviews, reviewFindings,
 };

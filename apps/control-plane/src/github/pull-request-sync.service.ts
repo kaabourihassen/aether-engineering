@@ -3,7 +3,7 @@ import { and, desc, eq, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm
 import { AuditService } from '../audit/audit.service.js';
 import { ProblemException, problems } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
-import { approvals, githubInstallations, prCheckSuites, prCommits, pullRequests, repositories, type PullRequestRow, type PullRequestState, type TaskRow, type TaskStatus, tasks } from '../database/schema.js';
+import { approvals, githubInstallations, reviews, prCheckSuites, prCommits, pullRequests, repositories, type PullRequestRow, type PullRequestState, type TaskRow, type TaskStatus, tasks } from '../database/schema.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { REVIEWED, TERMINAL } from '../workflow/task-state-machine.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
@@ -251,6 +251,9 @@ export class PullRequestSyncService implements OnModuleInit {
         eq(approvals.subjectType, 'task'), eq(approvals.subjectId, taskId), eq(approvals.kind, 'merge'),
         inArray(approvals.status, ['pending', 'approved']), ne(approvals.boundSha, pr.headSha),
       ));
+    // IN-87: reviews of another head no longer count.
+    const prIds = this.db.select({ id: pullRequests.id }).from(pullRequests).where(eq(pullRequests.taskId, taskId));
+    await this.db.update(reviews).set({ stale: true }).where(and(inArray(reviews.pullRequestId, prIds), eq(reviews.stale, false), ne(reviews.headSha, pr.headSha)));
   }
 
   private async recordHead(tx: Tx, pr: PullRequestRow, sha: string): Promise<void> {
