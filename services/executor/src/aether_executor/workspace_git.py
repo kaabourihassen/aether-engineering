@@ -162,6 +162,18 @@ class WorkspaceGit:
             }
         )
 
+    async def show(self, workspace_id: str, commit: str, path: str, *, max_bytes: int = 1024 * 1024) -> bytes | None:
+        """A file's content at a commit, or None when it does not exist there (bounded)."""
+        wid = checked_id(workspace_id, "workspaceId")
+        tree = self.tree_args(wid)
+        probe = await self.git.run([*tree, "cat-file", "-e", f"{commit}:{path}"], cwd=self._root(wid), check=False)
+        if probe.returncode != 0:
+            return None
+        data, cut = await self.git.capped(
+            [*tree, "cat-file", "blob", f"{commit}:{path}"], cwd=self._root(wid), max_bytes=max_bytes
+        )
+        return None if cut else data
+
     # --- commit -----------------------------------------------------------------------------------------------------
 
     async def commit(

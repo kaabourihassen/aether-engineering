@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import contextlib
+import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from aether_contracts import (
@@ -17,6 +19,7 @@ from aether_contracts import (
     FilesWriteRequest,
     GitCommitRequest,
     GitDiffRequest,
+    RunSuiteRequest,
     WorkspaceProvisionRequest,
     to_wire,
 )
@@ -24,9 +27,11 @@ from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from .artifacts import ArtifactStore
 from .auth import Capability, CapabilityVerifier, RevocationList, require, service_token_matches
-from .command_policy import check
-from .errors import Forbidden, InvalidInput, ProblemError, Unauthenticated, Upstream
+from .command_policy import PHASE_TIMEOUTS, Decision, check
+from .errors import Forbidden, InvalidInput, NotFound, ProblemError, Unauthenticated, Upstream
+from .evidence import EvidenceClient, scripts_changed, sign
 from .files import WorkspaceFiles
 from .sandbox import SandboxManager
 from .storage import Storage, checked_id
@@ -46,6 +51,8 @@ class ExecutorContext:
     service_token: str
     sandbox: SandboxManager | None = None
     git_ws: WorkspaceGit | None = None
+    evidence: EvidenceClient | None = None
+    evidence_key: bytes | None = None
 
     @contextlib.asynccontextmanager
     async def sandbox_paused(self, workspace_id: str) -> AsyncIterator[None]:
@@ -180,6 +187,60 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
                 wid, message=body.message, paths=paths, task=task, run_id=cap.run_id, agent=cap.agt
             )
         return {"sha": sha}
+
+    @ws.post("/qa:run-suite")
+    async def run_suite(workspace_id: str, body: RunSuiteRequest, cap: Cap) -> dict[str, Any]:
+        """doc 11 §8: the profile's suite (never an agent's command line), bracketed by head and dirty checks; the
+        record is signed and registered as evidence before the agent gets its copy."""
+        wid = allowed("qa.run_suite", cap, workspace_id)
+        if ctx.sandbox is None or ctx.evidence is None or not ctx.evidence_key:
+            raise Upstream("test evidence is not configured on this executor (sandbox and signing key)")
+        profile = ctx.workspaces.profile(wid)
+        suite = profile.suites.get(str(body.suite))
+        if suite is None:
+            raise NotFound(f"the execution profile has no suite {body.suite!r}")
+        g = git_ws()
+        base = ctx.workspaces.base_of(wid)
+        head0, dirty0 = await g.head(wid), await g.is_dirty(wid)
+        argv = [a.root for a in suite.argv]
+        decision = Decision(argv=argv, timeout_s=suite.timeout_sec or PHASE_TIMEOUTS["test"], shell_text=None)
+        started = datetime.now(UTC)
+        result = await ctx.sandbox.run(
+            wid,
+            cap.run_id,
+            decision,
+            phase="test",
+            cwd=None,
+            profile=profile,
+            project_id=ctx.workspaces.project_of(wid),
+            active=lambda: not ctx.revocations.is_revoked(cap.run_id, cap.iat),
+        )
+        head1, dirty1 = await g.head(wid), await g.is_dirty(wid)
+        changed = scripts_changed(await g.show(wid, base, "package.json"), await g.show(wid, head0, "package.json"))
+
+        def ref(sha: str) -> dict[str, Any]:
+            path = ArtifactStore(ctx.storage).path(sha)
+            return {"sha256": sha, "sizeBytes": path.stat().st_size if path else 0}
+
+        record: dict[str, Any] = {
+            "id": str(uuid.uuid4()),
+            "workspaceId": wid,
+            "runId": cap.run_id,
+            "headSha": head0,
+            "suite": str(body.suite),
+            "argv": argv,
+            "sandboxImage": ctx.sandbox.image_for(profile),
+            "startedAt": started.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "durationMs": result.duration_ms,
+            "exitCode": result.exit_code,
+            "timedOut": result.timed_out,
+            "dirty": dirty0 or dirty1 or head0 != head1,
+            "scriptsChanged": changed,
+            "artifacts": {"stdout": ref(str(result.artifacts.stdout)), "stderr": ref(str(result.artifacts.stderr))},
+        }
+        record["executorSignature"] = sign(ctx.evidence_key, record)
+        await ctx.evidence.post_test_run(record)
+        return record
 
     @ws.post("/exec")
     async def exec_(workspace_id: str, body: ExecRequest, cap: Cap) -> dict[str, Any]:

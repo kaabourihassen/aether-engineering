@@ -23,6 +23,7 @@ from .artifacts import ArtifactStore
 from .auth import CapabilityVerifier, RevocationList, cancel_task
 from .docker_client import SandboxDocker
 from .egress import EgressClient
+from .evidence import EvidenceClient
 from .files import WorkspaceFiles
 from .git import Git
 from .sandbox import SandboxManager
@@ -114,6 +115,7 @@ def create_app(
     http: httpx.AsyncClient | None = None,
     service_token: str | None = None,
     sandbox: SandboxManager | None = None,
+    evidence_key: bytes | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     client = http or httpx.AsyncClient(base_url=settings.control_plane_url, timeout=10.0)
@@ -145,6 +147,8 @@ def create_app(
         revocations=revocations,
         service_token=token,
         sandbox=manager,
+        evidence=EvidenceClient(client, token),
+        evidence_key=evidence_key or (read_secret("EVIDENCE_SIGNING_KEY") or "").encode("utf-8") or None,
     )
 
     @asynccontextmanager

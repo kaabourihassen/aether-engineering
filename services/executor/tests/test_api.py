@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import AsyncIterator, Iterator
+import json
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -18,7 +20,14 @@ from fastapi.testclient import TestClient
 REPO = "0193f2c1-7b2a-7cc0-8f00-0000000000a3"
 
 
+EVIDENCE: list[dict[str, Any]] = []  # test runs POSTed to the control plane
+EVIDENCE_STATUS = [201]
+
+
 def control_plane(request: httpx.Request) -> httpx.Response:
+    if request.url.path == "/internal/v1/evidence/test-runs":
+        EVIDENCE.append({"auth": request.headers.get("authorization"), "body": json.loads(request.content)})
+        return httpx.Response(EVIDENCE_STATUS[0], json={"id": "x"})
     if request.url.path == "/internal/v1/.well-known/jwks.json":
         return httpx.Response(200, json=JWKS)
     if request.url.path == "/internal/v1/revocations":
@@ -151,11 +160,17 @@ class FakeSandbox:
         self.removed_runs: list[str] = []
         self.removed_workspaces: list[str] = []
         self.events: list[str] = []
+        self.on_run: Callable[[str], None] | None = None
+
+    def image_for(self, profile: object) -> str:
+        return "aether/sandbox-node:0.1.0"
 
     async def run(self, workspace_id: str, run_id: str, decision: object, **kw: object) -> object:
         from aether_contracts import ExecResult
 
         self.runs.append({"wid": workspace_id, "run": run_id, "decision": decision, **kw})
+        if self.on_run is not None:
+            self.on_run(workspace_id)
         return ExecResult.model_validate(
             {
                 "exitCode": 0,
@@ -198,7 +213,16 @@ def sandboxed(tmp_path: Path) -> Iterator[tuple[TestClient, Storage, FakeSandbox
     settings = Settings(DATA_ROOT=tmp_path / "aether", WORKER_ID="executor-test")
     http = httpx.AsyncClient(base_url="http://cp", transport=httpx.MockTransport(control_plane))
     fake = FakeSandbox()
-    app = create_app(settings, start_heartbeats=False, http=http, service_token=SERVICE_TOKEN, sandbox=fake)  # type: ignore[arg-type]
+    app = create_app(
+        settings,
+        start_heartbeats=False,
+        http=http,
+        service_token=SERVICE_TOKEN,
+        sandbox=fake,  # type: ignore[arg-type]
+        evidence_key=EVIDENCE_KEY,
+    )
+    EVIDENCE.clear()
+    EVIDENCE_STATUS[0] = 201
     with TestClient(app) as c:
         storage = Storage(settings.data_root)
         url = seed_source(
@@ -465,3 +489,76 @@ def test_git_commit_needs_its_tool(sandboxed: tuple[TestClient, Storage, FakeSan
         f"/v1/workspaces/{wid}/git:commit", json={"message": "x"}, headers=commit_auth(wid, tools=["ws.write"])
     )
     assert denied.status_code == 403
+
+
+EVIDENCE_KEY = b"test-evidence-key"
+
+
+def suite_auth(wid: str, run_id: str | None = None) -> dict[str, str]:
+    return {"Authorization": f"Bearer {capability(run_id or new_id(), wsp=wid, tools=['qa.run_suite'])}"}
+
+
+def test_run_suite_posts_a_signed_record(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    from aether_executor.evidence import sign
+
+    c, _, fake, wid = sandboxed
+    run_id = new_id()
+    base = c.post(f"/v1/workspaces/{wid}/git:status", json={}, headers=exec_auth(wid, tools=["ws.git_status"]))
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid, run_id))
+    assert resp.status_code == 200, resp.text
+    record = resp.json()
+    [posted] = EVIDENCE
+    assert posted["body"] == record and posted["auth"] == f"Bearer {SERVICE_TOKEN}"
+    assert sign(EVIDENCE_KEY, record) == record["executorSignature"]
+    assert (record["suite"], record["argv"], record["runId"], record["workspaceId"]) == (
+        "unit",
+        ["npm", "test"],
+        run_id,
+        wid,
+    )
+    assert (record["dirty"], record["scriptsChanged"], record["exitCode"]) == (False, False, 0)
+    assert record["headSha"] == base.json()["headSha"]
+    assert record["sandboxImage"] == "aether/sandbox-node:0.1.0"
+    [call] = fake.runs
+    assert call["decision"].argv == ["npm", "test"] and call["decision"].timeout_s == 120 and call["phase"] == "test"
+
+
+def test_run_suite_unknown_suite_is_404(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, _, _, wid = sandboxed
+    assert (
+        c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "e2e"}, headers=suite_auth(wid)).status_code == 404
+    )
+    assert EVIDENCE == []
+
+
+def test_run_suite_ignores_agent_argv(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, _, fake, wid = sandboxed
+    body = {"suite": "unit", "argv": ["sh", "-c", "exit 0"]}
+    assert c.post(f"/v1/workspaces/{wid}/qa:run-suite", json=body, headers=suite_auth(wid)).status_code == 400
+    assert fake.runs == []
+
+
+def test_run_suite_flags_changes_during_the_run(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, storage, fake, wid = sandboxed
+    fake.on_run = lambda w: (storage.workspace(w) / "written-during-run.txt").write_text("x", encoding="utf-8")
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["dirty"] is True
+
+
+def test_run_suite_flags_changed_scripts(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, storage, _, wid = sandboxed
+    (storage.workspace(wid) / "package.json").write_text('{"scripts": {"lint": "exit 0"}}\n', encoding="utf-8")
+    committed = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "chore: lint"}, headers=commit_auth(wid))
+    assert committed.status_code == 200, committed.text
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["scriptsChanged"], resp.json()["dirty"]) == (True, False)
+
+
+def test_run_suite_evidence_post_failure_is_502(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, _, _, wid = sandboxed
+    EVIDENCE_STATUS[0] = 500
+    assert (
+        c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid)).status_code == 502
+    )

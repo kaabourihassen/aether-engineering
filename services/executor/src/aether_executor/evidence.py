@@ -13,6 +13,10 @@ import hmac
 import json
 from typing import Any
 
+import httpx
+
+from .errors import Upstream
+
 SIGNATURE_FIELD = "executorSignature"
 
 
@@ -31,3 +35,34 @@ def canonical_json(value: Any) -> bytes:
 def sign(key: bytes, record: dict[str, Any]) -> str:
     unsigned = {k: v for k, v in record.items() if k != SIGNATURE_FIELD}
     return hmac.new(key, canonical_json(unsigned), hashlib.sha256).hexdigest()
+
+
+def scripts_changed(base_json: bytes | None, head_json: bytes | None) -> bool:
+    """Whether the root package.json scripts differ between the workspace's base and HEAD (a suite such as `npm
+    test` runs a script the branch can rewrite: reviewers must see that)."""
+    from .command_policy import scripts_of
+
+    def scripts(data: bytes | None) -> dict[str, str] | None:
+        return None if data is None else scripts_of(data)
+
+    return scripts(base_json) != scripts(head_json)
+
+
+class EvidenceClient:
+    """Registers signed evidence with the control plane (doc 09 internal /evidence/test-runs)."""
+
+    def __init__(self, http: httpx.AsyncClient, service_token: str) -> None:
+        self.http = http
+        self.service_token = service_token
+
+    async def post_test_run(self, record: dict[str, Any]) -> None:
+        try:
+            resp = await self.http.post(
+                "/internal/v1/evidence/test-runs",
+                json=record,
+                headers={"Authorization": f"Bearer {self.service_token}"},
+            )
+        except httpx.HTTPError as exc:
+            raise Upstream(f"the control plane did not take the test run: {exc}") from exc
+        if resp.status_code not in (200, 201):
+            raise Upstream(f"the control plane refused the test run ({resp.status_code}): {resp.text[:300]}")
