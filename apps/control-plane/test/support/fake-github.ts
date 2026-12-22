@@ -87,6 +87,11 @@ export class FakeGithub {
   tokenTtlMs = 60 * 60 * 1000;
   readonly requests: RecordedRequest[] = [];
   readonly minted: { token: string; body: unknown }[] = [];
+  /** Every token minted since start (not cleared by reset): the token scan looks for each (M4 AC 4). */
+  readonly everMinted: string[] = [];
+  /** Reviews submitted (doc 10 §7), per `owner/repo#number`; never cleared. An APPROVE is refused and counted. */
+  readonly reviews: { repo: string; number: number; commit_id?: string; event: string; body?: string; comments?: unknown[] }[] = [];
+  approveAttempts = 0;
   private readonly tokens = new Map<string, MintedToken>();
   private failures: { status: number; headers: Record<string, string>; body: unknown }[] = [];
   private targeted: { method: string; path: RegExp; status: number; left: number }[] = [];
@@ -127,6 +132,12 @@ export class FakeGithub {
     this.targeted = [];
     this.requests.length = 0;
     this.minted.length = 0;
+  }
+
+  /** The scope a request's `authorization` token was minted with (undefined for an unknown token). */
+  scopeOf(authorization: string | undefined): { repositoryIds: number[] | null; permissions: Record<string, string> } | undefined {
+    const t = this.tokens.get((authorization ?? '').replace(/^(token|Bearer) /, ''));
+    return t && { repositoryIds: t.repositoryIds, permissions: t.permissions };
   }
 
   /** The head SHA a fake push left for `owner/repo:branch`, and on its open PR (GitHub moves the PR with the branch). */
@@ -182,6 +193,7 @@ export class FakeGithub {
           const token = `ghs_${randomBytes(18).toString('hex')}`;
           this.tokens.set(token, { installationId: inst.id, repositoryIds: b.repository_ids ?? null, permissions: b.permissions ?? inst.permissions });
           this.minted.push({ token, body });
+          this.everMinted.push(token);
           return send(201, { token, expires_at: new Date(Date.now() + this.tokenTtlMs).toISOString(), permissions: b.permissions ?? inst.permissions });
         }
         return send(404, { message: 'Not Found' });
@@ -245,6 +257,18 @@ export class FakeGithub {
           return send(200, pr);
         }
         return send(404, { message: 'Not Found' });
+      }
+      const reviews = /^\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)\/reviews$/.exec(path);
+      if (reviews && req.method === 'POST') {
+        if (!visible.some((r) => r.full_name === reviews[1])) return send(404, { message: 'Not Found' });
+        if (minted.permissions.pull_requests !== 'write') return send(403, { message: 'Resource not accessible by integration' });
+        const b = body as { commit_id?: string; event: string; body?: string; comments?: unknown[] };
+        if (b.event === 'APPROVE') {
+          this.approveAttempts++;
+          return send(422, { message: 'Aether must never approve' });
+        }
+        this.reviews.push({ repo: reviews[1]!, number: Number(reviews[2]), ...b });
+        return send(200, { id: 5000 + this.reviews.length, state: b.event === 'COMMENT' ? 'COMMENTED' : 'CHANGES_REQUESTED', commit_id: b.commit_id });
       }
       const suites = /^\/repos\/([^/]+\/[^/]+)\/commits\/([0-9a-f]{40})\/check-suites$/.exec(path);
       if (suites) {

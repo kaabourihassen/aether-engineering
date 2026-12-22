@@ -1,5 +1,10 @@
 import { createHmac, randomUUID } from 'node:crypto';
+import type { Queue } from 'bullmq';
+import { GithubApp } from '../../src/github/github-app.js';
 import { GithubEventsWorker } from '../../src/github/github-events.worker.js';
+import { PullRequestReviewsService } from '../../src/github/pull-request-reviews.service.js';
+import { GITHUB_EVENTS_QUEUE, GITHUB_SYNC_QUEUE } from '../../src/queue/queue.module.js';
+import { scanForTokens } from '../support/token-scan.js';
 import { PrPoller } from '../../src/github/pr-poller.js';
 import { type PrSnapshot, PullRequestSyncService } from '../../src/github/pull-request-sync.service.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
@@ -293,5 +298,70 @@ describe('webhook events (IN-84)', () => {
     const removed = { action: 'removed', repositories_removed: [{ id: h.repoIdOf(repo.full), full_name: repo.full }], repositories_added: [] };
     expect(await webhook('installation_repositories', removed)).toBe('processed');
     expect(await taskRow(task.id)).toMatchObject({ status: 'BLOCKED', blocked_reason: 'REPO_ACCESS_REMOVED: the GitHub App no longer has access to the repository' });
+  });
+});
+
+describe('review posting (IN-86)', () => {
+  const reviews = () => h.t.app.get(PullRequestReviewsService);
+  const numberOf = async (prId: string) => (await q<{ number: number }>('SELECT number FROM pull_requests WHERE id = $1', [prId]))[0]!.number;
+
+  it('a blocking review is REQUEST_CHANGES with inline comments on the head commit; a non-blocking one is COMMENT', async () => {
+    const { pr, repo } = await openTask();
+    const n = await numberOf(pr.id);
+    h.fake.reset();
+    const id = await reviews().post(pr.id, { headSha: H, blocking: true, body: 'Two <b>problems</b>', comments: [{ path: 'src/export.ts', line: 3, body: 'off <i>by</i> one' }] });
+    expect(id).toBeGreaterThan(5000);
+    await reviews().post(pr.id, { headSha: H, blocking: false, body: 'Looks fine', comments: [] });
+    expect(h.fake.reviews.filter((r) => r.repo === repo.full && r.number === n)).toEqual([
+      { repo: repo.full, number: n, commit_id: H, event: 'REQUEST_CHANGES', body: 'Two &lt;b&gt;problems&lt;/b&gt;', comments: [{ path: 'src/export.ts', line: 3, side: 'RIGHT', body: 'off &lt;i&gt;by&lt;/i&gt; one' }] },
+      { repo: repo.full, number: n, commit_id: H, event: 'COMMENT', body: 'Looks fine', comments: [] },
+    ]);
+    const posts = h.fake.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/reviews'));
+    expect(posts.map((r) => h.fake.scopeOf(r.authorization))).toEqual([
+      { repositoryIds: [h.repoIdOf(repo.full)], permissions: { pull_requests: 'write' } },
+      { repositoryIds: [h.repoIdOf(repo.full)], permissions: { pull_requests: 'write' } },
+    ]);
+  });
+
+  it('posting on a stale head → 409 STALE_HEAD, nothing sent', async () => {
+    const { pr } = await openTask();
+    h.fake.reset();
+    await expect(reviews().post(pr.id, { headSha: H2, blocking: false, body: 'x', comments: [] })).rejects.toMatchObject({ code: 'STALE_HEAD' });
+    expect(h.fake.requests).toHaveLength(0);
+  });
+
+  it('the GitHub client refuses to send an APPROVE review, whichever route it takes', async () => {
+    const { client } = h.t.app.get(GithubApp).require();
+    const opts = { auth: { token: 'ghs_notarealtoken' }, installationId: 301, body: { event: 'APPROVE' } };
+    await expect(client.request('POST', '/repos/acme/pr1/pulls/1/reviews', opts)).rejects.toThrow(/never submits APPROVE/);
+    await expect(client.request('POST', '/repos/acme/pr1/pulls/1/reviews/9/events', opts)).rejects.toThrow(/never submits APPROVE/);
+    expect(h.fake.requests.filter((r) => r.path.includes('/reviews'))).toHaveLength(0);
+  });
+});
+
+describe('after the whole file', () => {
+  it('no request to GitHub carried an APPROVE review', () => {
+    expect(h.fake.approveAttempts).toBe(0);
+    expect(h.fake.reviews.every((r) => r.event !== 'APPROVE')).toBe(true);
+  });
+
+  it('the token scan finds a planted token in a table and in extra text', async () => {
+    const planted = h.fake.everMinted[0]!;
+    await q('CREATE TABLE scan_probe (v text)');
+    try {
+      await q('INSERT INTO scan_probe VALUES ($1)', [`leaked ${planted} here`]);
+      expect(await scanForTokens(h.infra.ownerPool, [planted], { probe: 'x ghs_abcdefghijkl y', clean: 'nothing' })).toEqual(['public.scan_probe', 'probe']);
+    } finally {
+      await q('DROP TABLE scan_probe');
+    }
+  });
+
+  it('no installation token in any table, the github-sync or github-events job data, or the logs (M4 AC 4)', async () => {
+    expect(h.fake.everMinted.length).toBeGreaterThan(5);
+    const jobs = async (token: symbol) => JSON.stringify((await h.t.app.get<Queue>(token).getJobs()).map((j) => j.data));
+    const hits = await scanForTokens(h.infra.ownerPool, h.fake.everMinted, {
+      logs: h.t.logs.lines.join('\n'), 'redis:github-sync': await jobs(GITHUB_SYNC_QUEUE), 'redis:github-events': await jobs(GITHUB_EVENTS_QUEUE),
+    });
+    expect(hits).toEqual([]);
   });
 });

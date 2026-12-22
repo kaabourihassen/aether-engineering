@@ -1,5 +1,8 @@
 import type { Actor } from '../../src/audit/audit-hash.js';
+import type { Queue } from 'bullmq';
 import { GithubSyncQueue } from '../../src/github/github-sync.queue.js';
+import { GITHUB_SYNC_QUEUE } from '../../src/queue/queue.module.js';
+import { scanForTokens } from '../support/token-scan.js';
 import { PullRequestsService } from '../../src/github/pull-requests.service.js';
 import { RepositoriesService } from '../../src/repositories/repositories.service.js';
 import { drainGithubSync, waitingGithubSyncJobIds } from '../support/drain-queue.js';
@@ -227,5 +230,13 @@ describe('pull request ensure (IN-79)', () => {
       expect(rows[0].n, table).toBe(0);
     }
     expect(t.logs.lines.some((l) => /ghs_[A-Za-z0-9]{20,}/.test(l))).toBe(false);
+  });
+});
+
+describe('after the whole file', () => {
+  it('no installation token in any table, the github-sync job data or the logs (M4 AC 4)', async () => {
+    expect(fake.everMinted.length).toBeGreaterThan(5);
+    const jobs = JSON.stringify((await t.app.get<Queue>(GITHUB_SYNC_QUEUE).getJobs()).map((j) => j.data));
+    expect(await scanForTokens(infra.ownerPool, fake.everMinted, { logs: t.logs.lines.join('\n'), 'redis:github-sync': jobs })).toEqual([]);
   });
 });
