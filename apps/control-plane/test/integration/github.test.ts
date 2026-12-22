@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from 'node:crypto';
 import type { Queue } from 'bullmq';
 import type TestAgent from 'supertest/lib/agent.js';
 import { GithubEventsWorker } from '../../src/github/github-events.worker.js';
+import { scanForTokens } from '../support/token-scan.js';
 import { GITHUB_EVENTS_QUEUE } from '../../src/queue/queue.module.js';
 import { totp } from '../../src/auth/totp.js';
 import { RepositoriesService } from '../../src/repositories/repositories.service.js';
@@ -447,5 +448,12 @@ describe('webhooks (IN-76)', () => {
       expect({ table, n: rows[0].n }).toEqual({ table, n: 0 });
     }
     expect(t.logs.lines.some((l) => /ghs_[A-Za-z0-9]{20,}/.test(l))).toBe(false);
+  });
+});
+
+describe('after the whole file', () => {
+  it('no installation token in any table or the logs (M4 AC 4)', async () => {
+    expect(fake.everMinted.length).toBeGreaterThan(0);
+    expect(await scanForTokens(infra.ownerPool, fake.everMinted, { logs: t.logs.lines.join('\n') + bare.logs.lines.join('\n') })).toEqual([]);
   });
 });

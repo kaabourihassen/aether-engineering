@@ -2,6 +2,8 @@ import { scrub } from '../common/redaction.js';
 import type { GithubAppConfig } from '../config/config.js';
 import type { AppAuth } from './app-auth.js';
 
+const REVIEW_ROUTE = /\/pulls\/\d+\/reviews(\/\d+\/events)?$/;
+
 export type GithubErrorCode = 'UPSTREAM_GITHUB' | 'NOT_FOUND' | 'FORBIDDEN' | 'RATE_LIMITED' | 'CIRCUIT_OPEN';
 
 /** A GitHub failure. Its message is scrubbed of tokens and keys; no response body or header is kept on it. */
@@ -83,6 +85,10 @@ export class GithubClient {
   }
 
   async request<T>(method: string, path: string, opts: GithubRequestOptions): Promise<GithubResponse<T>> {
+    // Doc 10 §7: the App never submits APPROVE, by any review route (create, or submit a pending review).
+    if (method === 'POST' && REVIEW_ROUTE.test(path) && (opts.body as { event?: unknown } | undefined)?.event === 'APPROVE') {
+      throw new GithubError(400, 'FORBIDDEN', `refused ${method} ${path}: the App never submits APPROVE`);
+    }
     const k = key(opts.installationId);
     const circuit = this.circuits.get(k) ?? { failures: 0, openUntil: 0 };
     this.circuits.set(k, circuit);

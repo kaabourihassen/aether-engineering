@@ -36,6 +36,7 @@ export type ErrorCode =
   | 'UPSTREAM_EXECUTOR'
   | 'UPSTREAM_GITHUB'
   | 'GITHUB_NOT_CONFIGURED'
+  | 'STALE_HEAD'
   | 'INTERNAL';
 
 export class ProblemException extends HttpException {

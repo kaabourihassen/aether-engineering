@@ -3,7 +3,7 @@
  * repositories, rulesets and classic protection. It verifies App JWTs against the key it generated and installation
  * tokens against the ones it minted, so tests exercise real authentication.
  */
-import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { importSPKI, jwtVerify } from 'jose';
@@ -35,6 +35,7 @@ export interface RecordedRequest {
   path: string;
   authorization: string | undefined;
   body: unknown;
+  ifNoneMatch?: string;
 }
 
 export interface FakePull {
@@ -50,6 +51,17 @@ export interface FakePull {
   base: { ref: string; sha: string };
   maintainer_can_modify: boolean;
   repo: string;
+  merged_by?: { login: string } | null;
+  merge_commit_sha?: string | null;
+  updated_at?: string;
+}
+
+export interface FakeCheckSuite {
+  id: number;
+  head_sha: string;
+  status: string;
+  conclusion: string | null;
+  app: { slug: string };
 }
 
 export class FakeGithub {
@@ -61,6 +73,8 @@ export class FakeGithub {
   rulesets: Record<number, { id: number; name: string; current_user_can_bypass?: string }> = {};
   /** Unified diffs per `owner/repo#number` (Accept: application/vnd.github.diff). */
   diffs: Record<string, string> = {};
+  /** Check suites per `owner/repo:sha` (GET /repos/{o}/{r}/commits/{sha}/check-suites). */
+  checkSuites: Record<string, FakeCheckSuite[]> = {};
   readonly privateKeyPem: string;
   private readonly publicKeyPem: string;
   readonly appId = 4242;
@@ -73,6 +87,11 @@ export class FakeGithub {
   tokenTtlMs = 60 * 60 * 1000;
   readonly requests: RecordedRequest[] = [];
   readonly minted: { token: string; body: unknown }[] = [];
+  /** Every token minted since start (not cleared by reset): the token scan looks for each (M4 AC 4). */
+  readonly everMinted: string[] = [];
+  /** Reviews submitted (doc 10 §7), per `owner/repo#number`; never cleared. An APPROVE is refused and counted. */
+  readonly reviews: { repo: string; number: number; commit_id?: string; event: string; body?: string; comments?: unknown[] }[] = [];
+  approveAttempts = 0;
   private readonly tokens = new Map<string, MintedToken>();
   private failures: { status: number; headers: Record<string, string>; body: unknown }[] = [];
   private targeted: { method: string; path: RegExp; status: number; left: number }[] = [];
@@ -115,6 +134,12 @@ export class FakeGithub {
     this.minted.length = 0;
   }
 
+  /** The scope a request's `authorization` token was minted with (undefined for an unknown token). */
+  scopeOf(authorization: string | undefined): { repositoryIds: number[] | null; permissions: Record<string, string> } | undefined {
+    const t = this.tokens.get((authorization ?? '').replace(/^(token|Bearer) /, ''));
+    return t && { repositoryIds: t.repositoryIds, permissions: t.permissions };
+  }
+
   /** The head SHA a fake push left for `owner/repo:branch`, and on its open PR (GitHub moves the PR with the branch). */
   setHead(fullName: string, branch: string, sha: string): void {
     this.branchHeads[`${fullName}:${branch}`] = sha;
@@ -128,10 +153,20 @@ export class FakeGithub {
     const body = raw ? (JSON.parse(raw) as unknown) : undefined;
     const url = new URL(req.url ?? '/', 'http://x');
     const path = url.pathname;
-    this.requests.push({ method: req.method ?? 'GET', path, authorization: req.headers.authorization, body });
+    const ifNoneMatch = req.headers['if-none-match'];
+    this.requests.push({ method: req.method ?? 'GET', path, authorization: req.headers.authorization, body, ...(ifNoneMatch ? { ifNoneMatch } : {}) });
     const send = (status: number, data: unknown, headers: Record<string, string> = {}) => {
       res.writeHead(status, { 'content-type': 'application/json', 'x-ratelimit-remaining': '4999', ...headers });
       res.end(JSON.stringify(data));
+    };
+    /** GitHub's conditional requests: a matching If-None-Match answers 304 with no body. */
+    const sendTagged = (data: unknown) => {
+      const etag = `W/"${createHash('sha1').update(JSON.stringify(data)).digest('hex')}"`;
+      if (ifNoneMatch === etag) {
+        res.writeHead(304, { etag, 'x-ratelimit-remaining': '4999' });
+        return void res.end();
+      }
+      return send(200, data, { etag });
     };
     const failure = this.failures.shift();
     if (failure) return send(failure.status, failure.body, failure.headers);
@@ -158,6 +193,7 @@ export class FakeGithub {
           const token = `ghs_${randomBytes(18).toString('hex')}`;
           this.tokens.set(token, { installationId: inst.id, repositoryIds: b.repository_ids ?? null, permissions: b.permissions ?? inst.permissions });
           this.minted.push({ token, body });
+          this.everMinted.push(token);
           return send(201, { token, expires_at: new Date(Date.now() + this.tokenTtlMs).toISOString(), permissions: b.permissions ?? inst.permissions });
         }
         return send(404, { message: 'Not Found' });
@@ -212,7 +248,7 @@ export class FakeGithub {
             res.writeHead(200, { 'content-type': 'text/x-diff' });
             return void res.end(this.diffs[`${full}#${pr.number}`] ?? '');
           }
-          return send(200, pr);
+          return sendTagged(pr);
         }
         if (req.method === 'PATCH') {
           const b = body as { title?: string; body?: string };
@@ -221,6 +257,24 @@ export class FakeGithub {
           return send(200, pr);
         }
         return send(404, { message: 'Not Found' });
+      }
+      const reviews = /^\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)\/reviews$/.exec(path);
+      if (reviews && req.method === 'POST') {
+        if (!visible.some((r) => r.full_name === reviews[1])) return send(404, { message: 'Not Found' });
+        if (minted.permissions.pull_requests !== 'write') return send(403, { message: 'Resource not accessible by integration' });
+        const b = body as { commit_id?: string; event: string; body?: string; comments?: unknown[] };
+        if (b.event === 'APPROVE') {
+          this.approveAttempts++;
+          return send(422, { message: 'Aether must never approve' });
+        }
+        this.reviews.push({ repo: reviews[1]!, number: Number(reviews[2]), ...b });
+        return send(200, { id: 5000 + this.reviews.length, state: b.event === 'COMMENT' ? 'COMMENTED' : 'CHANGES_REQUESTED', commit_id: b.commit_id });
+      }
+      const suites = /^\/repos\/([^/]+\/[^/]+)\/commits\/([0-9a-f]{40})\/check-suites$/.exec(path);
+      if (suites) {
+        if (!visible.some((r) => r.full_name === suites[1])) return send(404, { message: 'Not Found' });
+        const list = this.checkSuites[`${suites[1]}:${suites[2]}`] ?? [];
+        return sendTagged({ total_count: list.length, check_suites: list });
       }
       const ruleset = /^\/repos\/([^/]+\/[^/]+)\/rulesets\/(\d+)$/.exec(path);
       if (ruleset) {

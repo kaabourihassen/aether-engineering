@@ -46,6 +46,8 @@ Events: `installation` (always sent to Apps), `installation_repositories`, `pull
 
 GitHub must reach `POST /webhooks/github` on the control plane. On a laptop, run a tunnel to `127.0.0.1:3000`, for example `cloudflared tunnel --url http://127.0.0.1:3000`, and use the printed URL plus `/webhooks/github` as the webhook URL.
 
+Webhooks are optional: without them, Aether polls every open pull request once a minute (§7). With them, changes show up within seconds.
+
 Deliveries are checked against the webhook secret (`X-Hub-Signature-256`, constant time), so an invalid signature gets 401. Each delivery is stored once per `X-GitHub-Delivery` and answered 202; processing then runs on the `github-events` queue. **Expose only `/webhooks/github`** through the tunnel, never the dashboard or the rest of the API.
 
 ## 4. Install the App and protect the default branch
@@ -81,6 +83,23 @@ When a developer task reaches `IMPLEMENTATION_COMPLETE`, Aether itself delivers 
 A refused push blocks the task with a `PR_POLICY: …` reason and a `policy.denied` audit event. Fix the cause (for example, move the workflow change to a human PR), then unblock the task.
 
 The App never merges and never approves. A ruleset that lists the App as a bypass actor does not count as protection: remove the App from **Bypass list** in the ruleset.
+
+## 7. Keeping in sync with GitHub
+
+Aether follows each open pull request through webhooks (`pull_request`, `push`, `check_suite`) and, in any case, a poll every 60 s (`GITHUB_SYNC_INTERVAL_MS`). The poll uses conditional requests, so an unchanged pull request costs no rate limit.
+
+| On GitHub | In Aether |
+|---|---|
+| A new commit on a reviewed pull request (reviewed, in QA or awaiting your approval) | The task returns to `IN_REVIEW`. A merge approval for the old commit no longer counts. A commit Aether did not push is recorded as `github.external_push` in the audit log. |
+| You merge a pull request whose task awaits your approval in Aether, and that approval names the merged commit | `MERGED`, then `DONE`. |
+| Any other merge (no approval in Aether, or another commit) | The task is blocked (`MERGED_WITHOUT_AETHER_APPROVAL`) and `merge.unapproved_by_platform` is audited. Aether never marks work merged without your approval: decide what the task becomes. |
+| The pull request is closed without merging | The task is blocked (`PR_CLOSED`): cancel it, or reopen the pull request and unblock it. |
+| A check suite fails on the head commit | Review approval and QA wait until CI passes (`CI checks are failing on the head SHA`). |
+| The App loses access to the repository, or the installation is suspended or removed | The repository is disabled and its active tasks are blocked. |
+
+Merge on GitHub only after approving the merge in Aether, so the task closes by itself.
+
+Reviews from Aether's agents (M5) are posted as a single GitHub review with inline comments: **Request changes** when there are blocking findings, otherwise **Comment**. The App never approves; GitHub's required approval is always yours.
 
 ## Rotating the private key
 

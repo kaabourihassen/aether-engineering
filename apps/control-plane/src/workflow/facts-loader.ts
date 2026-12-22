@@ -1,7 +1,7 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Tx } from '../database/database.module.js';
-import { acceptanceCriteria, agentRuns, agents, approvals, assignments, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, testRuns, users, workspaces, pullRequests } from '../database/schema.js';
-import type { EvidenceFacts } from './task-state-machine.js';
+import { acceptanceCriteria, agentRuns, agents, approvals, assignments, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, testRuns, users, workspaces, pullRequests, prCheckSuites } from '../database/schema.js';
+import { type EvidenceFacts, REVIEWED } from './task-state-machine.js';
 import type { TaskFacts } from './task-state-machine.js';
 
 /**
@@ -105,7 +105,7 @@ export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Pro
     pendingArchitecture: (architecture?.n ?? 0) + (revising?.n ?? 0) > 0,
     projectPaused: project?.status !== 'active',
     assignedAuthor: author,
-    evidence: await loadEvidence(tx, task.id),
+    evidence: await loadEvidence(tx, task),
     approval: approval
       ? {
           kind: approval.a.kind,
@@ -117,8 +117,13 @@ export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Pro
   };
 }
 
-/** IN-63: the evidence of the task's write workspace (see `loadFacts`). */
-async function loadEvidence(tx: Tx, taskId: string): Promise<EvidenceFacts | null> {
+/** Statuses whose code under review is the pull request's head (IN-83): a push to the PR makes their evidence stale. */
+const ON_PULL_REQUEST: ReadonlySet<string> = new Set(['PR_OPEN', 'IN_REVIEW', ...REVIEWED, 'MERGED']);
+const CI_FAILING = ['failure', 'timed_out', 'cancelled', 'action_required'];
+
+/** IN-63: the evidence of the task's write workspace (see `loadFacts`); IN-83 adds the pull request's head, CI and merge. */
+async function loadEvidence(tx: Tx, task: TaskRow): Promise<EvidenceFacts | null> {
+  const taskId = task.id;
   const [ws] = await tx
     .select({ id: workspaces.id, headSha: workspaces.headSha, ahead: workspaces.commitsAhead, dirty: workspaces.headDirty, profile: repositories.executionProfile })
     .from(workspaces)
@@ -138,14 +143,43 @@ async function loadEvidence(tx: Tx, taskId: string): Promise<EvidenceFacts | nul
       ));
     green = rows.length === suites.length;
   }
-  // IN-79: an open pull request of the task whose head is the workspace head.
+  // IN-79/IN-83: the task's latest open or merged pull request.
   const [pr] = await tx
-    .select({ id: pullRequests.id })
+    .select({ id: pullRequests.id, headSha: pullRequests.headSha, state: pullRequests.state })
     .from(pullRequests)
-    .where(and(eq(pullRequests.taskId, taskId), eq(pullRequests.state, 'open'), eq(pullRequests.headSha, ws.headSha)))
+    .where(and(eq(pullRequests.taskId, taskId), inArray(pullRequests.state, ['open', 'merged'])))
+    .orderBy(desc(pullRequests.createdAt))
     .limit(1);
+  // A blocked task is judged as the status it returns to (final review I2).
+  const judgedAs = task.status === 'BLOCKED' ? (task.statusBeforeBlock ?? task.status) : task.status;
+  const headSha = pr && ON_PULL_REQUEST.has(judgedAs) ? pr.headSha : ws.headSha;
+  let ciFailing = false;
+  if (pr) {
+    const failing = await tx
+      .select({ id: prCheckSuites.id })
+      .from(prCheckSuites)
+      .where(and(eq(prCheckSuites.pullRequestId, pr.id), eq(prCheckSuites.headSha, headSha), inArray(prCheckSuites.conclusion, CI_FAILING)))
+      .limit(1);
+    ciFailing = failing.length > 0;
+  }
+  // The task's live merge approval; `mergedSha` is the head GitHub merged (doc 10 §8: "the merged head SHA").
+  const [approval] = await tx
+    .select({ boundSha: approvals.boundSha, status: approvals.status, decidedBy: approvals.decidedBy, role: users.role })
+    .from(approvals)
+    .leftJoin(users, eq(users.id, approvals.decidedBy))
+    .where(and(eq(approvals.subjectType, 'task'), eq(approvals.subjectId, taskId), eq(approvals.kind, 'merge'), inArray(approvals.status, ['pending', 'approved'])))
+    .orderBy(desc(approvals.createdAt))
+    .limit(1);
+  const merge = approval?.boundSha
+    ? {
+        mergedSha: pr?.state === 'merged' ? pr.headSha : '',
+        approvalBoundSha: approval.boundSha,
+        approvedByHuman: approval.status === 'approved' && approval.decidedBy !== null && approval.role === 'owner',
+      }
+    : null;
   return {
-    headSha: ws.headSha, commitsAhead: ws.ahead, worktreeDirty: ws.dirty, testRunsGreenOnHead: green,
-    prExistsOnHead: pr !== undefined, review: null, secVerdict: null, qa: null, merge: null,
+    headSha, commitsAhead: ws.ahead, worktreeDirty: ws.dirty, testRunsGreenOnHead: green,
+    prExistsOnHead: pr?.state === 'open' && pr.headSha === ws.headSha, ciFailingOnHead: ciFailing,
+    review: null, secVerdict: null, qa: null, merge,
   };
 }
