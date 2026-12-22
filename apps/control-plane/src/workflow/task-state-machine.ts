@@ -18,7 +18,11 @@ export interface EvidenceFacts {
   /** IN-85: a stored check suite on the head SHA concluded failure, timed_out, cancelled or action_required. */
   ciFailingOnHead: boolean;
   review: { outcome: string; headSha: string; reviewer: string; author: string; blockingFindings: number } | null;
-  secVerdict: 'PASS' | 'PASS_WITH_FINDINGS' | 'BLOCK' | null;
+  /**
+   * M5c (IN-102, IN-105): `required` when the PR's current head was classified security-sensitive; the latest
+   * non-stale security review's verdict and head, and its open CRITICAL/HIGH findings.
+   */
+  security: { required: boolean; verdict: 'PASS' | 'PASS_WITH_FINDINGS' | 'BLOCK' | null; headSha: string | null; blockingFindings: number };
   qa: { verdict: 'PASSED' | 'FAILED'; headSha: string; allCriteriaVerified: boolean; bugCount: number } | null;
   merge: { mergedSha: string; approvalBoundSha: string; approvedByHuman: boolean } | null;
 }
@@ -122,6 +126,9 @@ const aheadOfBase: Guard = (f) => need((ev(f)?.commitsAhead ?? 0) >= 1, 'branch 
 const cleanWorktree: Guard = (f) => need(ev(f)?.worktreeDirty === false, 'worktree has uncommitted changes');
 const prOnHead: Guard = (f) => need(ev(f)?.prExistsOnHead === true, 'no pull request on the current head SHA');
 
+/** Doc 05 §5.9: a BLOCK, or any open CRITICAL/HIGH finding, at the head blocks REVIEW_APPROVED. */
+const securityBlocks = (e: EvidenceFacts): boolean =>
+  e.security.headSha === e.headSha && (e.security.verdict === 'BLOCK' || e.security.blockingFindings > 0);
 const reviewApproved: Guard = (f) => {
   const e = ev(f);
   if (!e?.review) return noEvidence;
@@ -130,13 +137,15 @@ const reviewApproved: Guard = (f) => {
   if (r.headSha !== e.headSha) return 'review is not on the current head SHA';
   if (r.reviewer === r.author) return 'reviewer is the author (no self-approval)';
   if (r.blockingFindings > 0) return 'blocking review findings are open';
-  if (e.secVerdict === 'BLOCK') return 'security review blocks';
+  if (securityBlocks(e)) return 'security review blocks';
+  // Doc 12 T8: "if security review required: SEC verdict ∈ {PASS, PASS_WITH_FINDINGS} at same SHA".
+  if (e.security.required && (e.security.headSha !== e.headSha || e.security.verdict === null)) return 'security review pending';
   return null;
 };
 const changesRequested: Guard = (f) => {
   const e = ev(f);
   if (!e) return noEvidence;
-  return need(e.review?.outcome === 'CHANGES_REQUESTED' || e.secVerdict === 'BLOCK', 'no change request or security block');
+  return need(e.review?.outcome === 'CHANGES_REQUESTED' || securityBlocks(e), 'no change request or security block');
 };
 const reviewRejected: Guard = (f) => need(ev(f)?.review?.outcome === 'REJECTED', 'review did not reject');
 /** The approval the caller named, decided by a human (the PO) with the given outcome and for this purpose. */

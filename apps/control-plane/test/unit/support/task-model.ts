@@ -39,7 +39,12 @@ export function arbEvidence(): fc.Arbitrary<EvidenceFacts> {
       }),
       { freq: 6 },
     ),
-    secVerdict: fc.constantFrom(null, null, 'PASS', 'PASS_WITH_FINDINGS', 'BLOCK'),
+    security: fc.record({
+      required: mostly(0.3),
+      verdict: fc.constantFrom(null, null, 'PASS', 'PASS_WITH_FINDINGS', 'BLOCK'),
+      headSha: fc.option(sha(), { freq: 4 }),
+      blockingFindings: fc.constantFrom(0, 0, 0, 1),
+    }),
     qa: fc.option(
       fc.record({
         verdict: fc.constantFrom('PASSED', 'PASSED', 'FAILED'),

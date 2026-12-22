@@ -3,6 +3,7 @@ import type { Tx } from '../database/database.module.js';
 import { acceptanceCriteria, agentRuns, agents, approvals, assignments, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, testRuns, users, workspaces, pullRequests, prCheckSuites, reviewFindings } from '../database/schema.js';
 import { bugCount, latestQaReport } from '../quality/qa.repo.js';
 import { latestReview } from '../quality/reviews.repo.js';
+import { latestSecurityReview, openBlockingSecurityFindings } from '../quality/security.repo.js';
 import { type EvidenceFacts, REVIEWED } from './task-state-machine.js';
 import type { TaskFacts } from './task-state-machine.js';
 
@@ -147,7 +148,7 @@ async function loadEvidence(tx: Tx, task: TaskRow): Promise<EvidenceFacts | null
   }
   // IN-79/IN-83: the task's latest open or merged pull request.
   const [pr] = await tx
-    .select({ id: pullRequests.id, headSha: pullRequests.headSha, state: pullRequests.state })
+    .select({ id: pullRequests.id, headSha: pullRequests.headSha, state: pullRequests.state, securitySha: pullRequests.securitySha })
     .from(pullRequests)
     .where(and(eq(pullRequests.taskId, taskId), inArray(pullRequests.state, ['open', 'merged'])))
     .orderBy(desc(pullRequests.createdAt))
@@ -200,9 +201,17 @@ async function loadEvidence(tx: Tx, task: TaskRow): Promise<EvidenceFacts | null
   const qa: EvidenceFacts['qa'] = latestQa
     ? { verdict: latestQa.verdict, headSha: latestQa.headSha, allCriteriaVerified: latestQa.allCriteriaVerified, bugCount: await bugCount(tx, latestQa.id) }
     : null;
+  // IN-102, IN-105: whether this head needs a security review, and the security review at this head.
+  const sec = await latestSecurityReview(tx, taskId, headSha);
+  const security: EvidenceFacts['security'] = {
+    required: !!pr && pr.securitySha === headSha,
+    verdict: (sec?.outcome as EvidenceFacts['security']['verdict'] | undefined) ?? null,
+    headSha: sec?.headSha ?? null,
+    blockingFindings: sec ? await openBlockingSecurityFindings(tx, sec.id) : 0,
+  };
   return {
     headSha, commitsAhead: ws.ahead, worktreeDirty: ws.dirty, testRunsGreenOnHead: green,
     prExistsOnHead: pr?.state === 'open' && pr.headSha === ws.headSha, ciFailingOnHead: ciFailing,
-    review, secVerdict: null, qa, merge,
+    review, security, qa, merge,
   };
 }

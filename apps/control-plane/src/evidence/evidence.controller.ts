@@ -16,4 +16,13 @@ export class EvidenceController {
     res.status(created ? 201 : 200);
     return { id };
   }
+
+  /** M5c (IN-102): a signed scanner run of a security scan. */
+  @Post('scanner-runs')
+  @Auth({ service: ['executor'] })
+  async scannerRun(@Body() body: unknown, @Res({ passthrough: true }) res: Response) {
+    const { id, created } = await this.evidence.recordScannerRun(assertContract('ScannerRunRecord', body));
+    res.status(created ? 201 : 200);
+    return { id };
+  }
 }

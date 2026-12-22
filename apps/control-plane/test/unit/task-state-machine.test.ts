@@ -37,7 +37,7 @@ function ev(over: Partial<EvidenceFacts> = {}): EvidenceFacts {
     prExistsOnHead: true,
     ciFailingOnHead: false,
     review: { outcome: 'APPROVED', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0 },
-    secVerdict: null,
+    security: { required: false, verdict: null, headSha: null, blockingFindings: 0 },
     qa: { verdict: 'PASSED', headSha: SHA, allCriteriaVerified: true, bugCount: 0 },
     merge: { mergedSha: SHA, approvalBoundSha: SHA, approvedByHuman: true },
     ...over,
@@ -150,7 +150,32 @@ describe('decide — transition table (doc 12 §2)', () => {
     expect(decide(f({ ...s, evidence: stale }), 'REVIEW_APPROVED', 'SYS').ok).toBe(false);
     const blocking = ev({ review: { outcome: 'APPROVED_WITH_COMMENTS', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 1 } });
     expect(decide(f({ ...s, evidence: blocking }), 'REVIEW_APPROVED', 'SYS').ok).toBe(false);
-    expect(decide(f({ ...s, evidence: ev({ secVerdict: 'BLOCK' }) }), 'REVIEW_APPROVED', 'SYS').ok).toBe(false);
+  });
+
+  it('T8 with a security review required (M5c IN-105): only a PASS* at the head with no open CRITICAL/HIGH', () => {
+    const s = { status: 'IN_REVIEW' as const };
+    const sec = (over: Partial<EvidenceFacts['security']>) => ev({ security: { required: true, verdict: 'PASS', headSha: SHA, blockingFindings: 0, ...over } });
+    const why = (e: EvidenceFacts) => JSON.stringify(decide(f({ ...s, evidence: e }), 'REVIEW_APPROVED', 'SYS'));
+    expect(decide(f({ ...s, evidence: sec({ verdict: null, headSha: null }) }), 'REVIEW_APPROVED', 'SYS').ok).toBe(false);
+    expect(why(sec({ verdict: null, headSha: null }))).toContain('security review pending');
+    expect(why(sec({ verdict: 'BLOCK' }))).toContain('security review blocks');
+    expect(why(sec({ blockingFindings: 1 }))).toContain('security review blocks');
+    expect(why(sec({ headSha: 'b'.repeat(40) }))).toContain('security review pending');
+    expect(decide(f({ ...s, evidence: sec({ verdict: 'PASS_WITH_FINDINGS' }) }), 'REVIEW_APPROVED', 'SYS')).toMatchObject(ok('REVIEW_APPROVED'));
+    expect(decide(f({ ...s, evidence: sec({}) }), 'REVIEW_APPROVED', 'SYS')).toMatchObject(ok('REVIEW_APPROVED'));
+    // Not required: an old BLOCK of another head does not stand in the way; a BLOCK at the head always does.
+    const notRequired = (over: Partial<EvidenceFacts['security']>) => ev({ security: { required: false, verdict: 'BLOCK', headSha: SHA, blockingFindings: 0, ...over } });
+    expect(decide(f({ ...s, evidence: notRequired({}) }), 'REVIEW_APPROVED', 'SYS').ok).toBe(false);
+    expect(decide(f({ ...s, evidence: notRequired({ headSha: 'b'.repeat(40) }) }), 'REVIEW_APPROVED', 'SYS').ok).toBe(true);
+  });
+
+  it('T9 on a security BLOCK at the head, even with the code review approved (M5c)', () => {
+    const block = ev({ security: { required: true, verdict: 'BLOCK', headSha: SHA, blockingFindings: 1 } });
+    expect(decide(f({ status: 'IN_REVIEW', evidence: block }), 'CHANGES_REQUESTED', 'SYS')).toMatchObject(ok('CHANGES_REQUESTED'));
+    const pass = ev({ security: { required: true, verdict: 'PASS_WITH_FINDINGS', headSha: SHA, blockingFindings: 1 } });
+    expect(decide(f({ status: 'IN_REVIEW', evidence: pass }), 'CHANGES_REQUESTED', 'SYS').ok).toBe(true); // open HIGH ⇒ blocks
+    const old = ev({ security: { required: false, verdict: 'BLOCK', headSha: 'b'.repeat(40), blockingFindings: 1 } });
+    expect(decide(f({ status: 'IN_REVIEW', evidence: old }), 'CHANGES_REQUESTED', 'SYS').ok).toBe(false);
   });
 
   it('T8 and T12 refuse while CI is failing on the head (IN-85)', () => {
@@ -165,7 +190,6 @@ describe('decide — transition table (doc 12 §2)', () => {
   it('T9 IN_REVIEW → CHANGES_REQUESTED increments review_cycles', () => {
     const cr = ev({ review: { outcome: 'CHANGES_REQUESTED', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 2 } });
     expect(decide(f({ status: 'IN_REVIEW', evidence: cr }), 'CHANGES_REQUESTED', 'SYS')).toMatchObject({ ...ok('CHANGES_REQUESTED'), transition: 'T9', increments: { reviewCycles: 1 } });
-    expect(decide(f({ status: 'IN_REVIEW', evidence: ev({ secVerdict: 'BLOCK' }) }), 'CHANGES_REQUESTED', 'SYS').ok).toBe(true);
     expect(decide(f({ status: 'IN_REVIEW', evidence: ev() }), 'CHANGES_REQUESTED', 'SYS').ok).toBe(false);
   });
 

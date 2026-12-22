@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import { canonicalJson, type TestRunRecord } from '@aether/contracts';
+import { canonicalJson, type ScannerRunRecord, type TestRunRecord } from '@aether/contracts';
 import type { Actor } from '../../src/audit/audit-hash.js';
 import { DB, type Db } from '../../src/database/database.module.js';
 import { ProjectsService } from '../../src/projects/projects.service.js';
@@ -146,5 +146,50 @@ describe('POST /internal/v1/evidence/test-runs (doc 11 §8, TH6)', () => {
 
   it('refuses a body that is not a TestRunRecord', async () => {
     expect((await postRun({ id: randomUUID() })).status).toBe(422);
+  });
+});
+
+function scannerRecord(workspaceId: string, runId: string, over: Partial<ScannerRunRecord> = {}): ScannerRunRecord {
+  const unsigned = {
+    id: randomUUID(), workspaceId, runId, headSha: HEAD, scanner: 'semgrep', version: '1.190.0', startedAt: '2026-12-22T10:11:12.345Z',
+    durationMs: 900, exitCode: 0, status: 'ok',
+    findings: [{ ruleId: 'aether.js-command-injection', severity: 'HIGH', title: 'A shell command is built from input', file: 'src/middleware/auth.ts', line: 8, cwe: 'CWE-78' }],
+    artifacts: { report: { sha256: 'd'.repeat(64), sizeBytes: 2048, storagePath: `artifacts/2026/12/${'d'.repeat(64)}` } },
+    ...over,
+  };
+  delete (unsigned as Partial<ScannerRunRecord>).executorSignature;
+  return { ...unsigned, executorSignature: sign(unsigned) } as ScannerRunRecord;
+}
+const postScan = (body: object, token = t.config.serviceTokens.executor) =>
+  t.http.post('/internal/v1/evidence/scanner-runs').set(bearer(token)).send(body);
+
+describe('POST /internal/v1/evidence/scanner-runs (M5c IN-102)', () => {
+  it('records a signed scanner run with its findings and report artifact', async () => {
+    const s = await seeded();
+    const r = scannerRecord(s.workspaceId, s.runId);
+    const res = await postScan(r);
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    expect(res.body).toEqual({ id: r.id });
+    const [row] = await q<Record<string, unknown>>('SELECT * FROM scanner_runs WHERE id = $1', [r.id]);
+    expect(row).toMatchObject({
+      workspace_id: s.workspaceId, run_id: s.runId, head_sha: HEAD, scanner: 'semgrep', version: '1.190.0', exit_code: 0, status: 'ok',
+      findings: r.findings, executor_signature: r.executorSignature, record: r,
+    });
+    const [artifact] = await q<Record<string, unknown>>('SELECT a.* FROM artifacts a JOIN scanner_runs s ON a.id = s.report_artifact_id WHERE s.id = $1', [r.id]);
+    expect(artifact).toMatchObject({ kind: 'scanner_report', sha256: 'd'.repeat(64), media_type: 'application/json', redacted: true, run_id: s.runId });
+    const audit = await q<{ action: string }>('SELECT action FROM audit.events WHERE subject_id = $1', [r.id]);
+    expect(audit.map((a) => a.action)).toEqual(['evidence.scanner_run_recorded']);
+  });
+
+  it('is idempotent on replay; a changed field is 401; another task\'s run is 403; only the executor posts', async () => {
+    const s = await seeded();
+    const r = scannerRecord(s.workspaceId, s.runId, { scanner: 'osv-scanner', status: 'unavailable', findings: [], exitCode: undefined });
+    expect((await postScan(r)).status).toBe(201);
+    expect((await postScan(r)).status).toBe(200);
+    expect((await postScan({ ...r, status: 'ok' })).status).toBe(401);
+    const other = await seeded();
+    expect((await postScan(scannerRecord(s.workspaceId, other.runId))).status).toBe(403);
+    expect([401, 403]).toContain((await postScan(scannerRecord(s.workspaceId, s.runId), t.config.serviceTokens.agentRuntime)).status);
+    expect(await q('SELECT id FROM scanner_runs WHERE workspace_id = $1', [s.workspaceId])).toHaveLength(1);
   });
 });
