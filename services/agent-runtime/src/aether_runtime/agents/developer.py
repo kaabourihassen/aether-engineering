@@ -50,6 +50,11 @@ class DeveloperAgent(LlmAgent):
     """Hooks for agents built on this loop (IN-92): ``final_prompt``, ``branch_state``, ``missing``, ``finish``."""
 
     final_prompt = FINAL_PROMPT
+    # M5c: the tool whose successful results are collected as the run's evidence records, on both paths.
+    record_tool = SUITE_TOOL
+
+    def records_of(self, raw: dict[str, Any]) -> list[dict[str, Any]]:
+        return [raw]
 
     async def branch_state(self, client: ExecutorClient, workspace_id: str) -> dict[str, Any]:
         """The executor's own view of the branch, which verify judges."""
@@ -159,6 +164,8 @@ class DeveloperAgent(LlmAgent):
             check=ctx.check,
             suites=suites,
             missing=self.missing,
+            record_tool=self.record_tool,
+            records_of=self.records_of,
         )
         graph = build_tool_loop(deps)
         try:
@@ -182,7 +189,7 @@ class DeveloperAgent(LlmAgent):
         suites: list[str],
     ) -> dict[str, Any]:
         """IN-71: Claude Code runs the tool loop; verify, feedback and the verified report stay the platform's."""
-        handler = _SessionHandler(ctx, tools, run_tool)
+        handler = _SessionHandler(ctx, tools, run_tool, self.record_tool, self.records_of)
         model, _max_tokens, effort = self.preflight(ctx)
         report_schema = output_schema(ctx.spec.agent.output_schema)
         session = model_client.open_session(
@@ -261,8 +268,15 @@ class _SessionHandler:
     """
 
     def __init__(
-        self, ctx: RunContext, tools: WorkspaceTools, run_tool: Callable[[ToolCall], Awaitable[ToolOutcome]]
+        self,
+        ctx: RunContext,
+        tools: WorkspaceTools,
+        run_tool: Callable[[ToolCall], Awaitable[ToolOutcome]],
+        record_tool: str = SUITE_TOOL,
+        records_of: Callable[[dict[str, Any]], list[dict[str, Any]]] = lambda raw: [raw],
     ) -> None:
+        self._record_tool = record_tool
+        self._records_of = records_of
         self._ctx = ctx
         self._tools = tools
         self._run_tool = run_tool
@@ -282,8 +296,8 @@ class _SessionHandler:
         except BaseException as e:
             self.error = e
             return ToolResult("The run is ending.", True)
-        if name == SUITE_TOOL and not outcome.is_error and isinstance(outcome.raw, dict):
-            self.records.append(outcome.raw)
+        if name == self._record_tool and not outcome.is_error and isinstance(outcome.raw, dict):
+            self.records.extend(self._records_of(outcome.raw))
         if self._tools.denials >= MAX_DENIALS:
             self.error = AgentError(
                 "needs_human",

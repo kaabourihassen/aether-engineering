@@ -84,6 +84,14 @@ TOOLS: tuple[_Tool, ...] = (
         "RunSuiteRequest",
         "Run a test suite of the repository's execution profile; the result is recorded as signed evidence.",
     ),
+    _Tool(
+        "security_scan",
+        "security.scan",
+        "security:scan",
+        "SecurityScanRequest",
+        "Scan the committed head with gitleaks, semgrep and osv-scanner; each scanner run is recorded as signed "
+        "evidence and its findings are returned.",
+    ),
 )
 _EMPTY = {"type": "object", "additionalProperties": False, "properties": {}}
 

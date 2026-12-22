@@ -15,6 +15,7 @@ from aether_runtime.agents.llm_agent import DEFAULT_CONTEXT_BUDGET_TOKENS, LlmAg
 from aether_runtime.agents.qa import QaAgent
 from aether_runtime.agents.reproducer import BugReproducerAgent
 from aether_runtime.agents.reviewer import ReviewerAgent
+from aether_runtime.agents.security import SecurityAgent
 from aether_runtime.llm import ModelClient
 
 # Agents implemented in Python rather than as a generic LLM agent.
@@ -89,6 +90,14 @@ class AgentRegistry:
             )
         if agent.definition.role_class == "qa":
             return QaAgent(
+                agent,
+                self._files.constitution,
+                self._model,
+                executor_http=self._executor_http,
+                context_budget_tokens=self._context_budget_tokens,
+            )
+        if agent.definition.role_class == "security":
+            return SecurityAgent(
                 agent,
                 self._files.constitution,
                 self._model,
