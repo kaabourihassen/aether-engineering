@@ -18,6 +18,7 @@ from aether_runtime.agents.registry import DEFAULT_AGENTS_DIR, AgentRegistry
 from aether_runtime.clients.control_plane import ControlPlaneClient
 from aether_runtime.clients.executor import TIMEOUT as EXECUTOR_TIMEOUT
 from aether_runtime.llm import AnthropicModelClient, ModelClient, ScriptedModelClient
+from aether_runtime.llm.claude_code import ClaudeCodeModelClient
 from aether_runtime.memory import MemoryIndexer, TeiEmbedder
 from aether_runtime.redaction import setup_logging
 from aether_runtime.settings import Settings
@@ -49,19 +50,30 @@ async def _worker_heartbeats(client: ControlPlaneClient, settings: Settings, exe
         await asyncio.sleep(settings.worker_heartbeat_seconds)
 
 
+def build_model(settings: Settings) -> ModelClient | None:
+    """The model client LLM agents use: scripted (tests), Claude Code (D-20) or the Anthropic API."""
+    if settings.llm_fake_script:
+        log.warning("scripted LLM: test use only (LLM_FAKE_SCRIPT=%s)", settings.llm_fake_script)
+        return ScriptedModelClient.load(settings.llm_fake_script)
+    if settings.llm_provider == "claude-code":
+        if not settings.claude_code_oauth_token:
+            log.warning(
+                "LLM_PROVIDER=claude-code without CLAUDE_CODE_OAUTH_TOKEN: calls fail until `claude setup-token`"
+            )
+        log.info("LLM provider: Claude Code (%s)", settings.claude_code_bin)
+        return ClaudeCodeModelClient.from_settings(settings.claude_code_bin, settings.claude_code_oauth_token)
+    if not settings.anthropic_api_key:
+        log.warning("no LLM API key configured: LLM agents will end needs_human / LLM_NOT_CONFIGURED")
+        return None
+    return AnthropicModelClient(settings.anthropic_api_key)
+
+
 async def main() -> None:
     settings = Settings.load()
     setup_logging(settings.log_level)
     setup_tracing("aether-agent-runtime", settings.otel_endpoint)
     client = ControlPlaneClient(settings.control_plane_url, settings.service_token)
-    model: ModelClient | None
-    if settings.llm_fake_script:
-        model = ScriptedModelClient.load(settings.llm_fake_script)
-        log.warning("scripted LLM: test use only (LLM_FAKE_SCRIPT=%s)", settings.llm_fake_script)
-    else:
-        model = AnthropicModelClient(settings.anthropic_api_key) if settings.anthropic_api_key else None
-    if model is None:
-        log.warning("no LLM API key configured: LLM agents will end needs_human / LLM_NOT_CONFIGURED")
+    model = build_model(settings)
     # IN-66: developer agents call the executor workspace API with each run's capability token.
     executor_http = httpx.AsyncClient(base_url=settings.executor_url, timeout=EXECUTOR_TIMEOUT)
     registry = AgentRegistry.load(
