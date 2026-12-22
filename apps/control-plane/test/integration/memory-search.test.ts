@@ -3,6 +3,7 @@ import { newId } from '../../src/common/ids.js';
 import { ProjectsService } from '../../src/projects/projects.service.js';
 import { TasksService } from '../../src/tasks/tasks.service.js';
 import { bearer, createOwner, type Infra, login, startApp, startInfra, type TestApp } from './harness.js';
+import { executorUp } from './runtime-sim.js';
 
 /**
  * AC 6 / IN-27: scoped hybrid search. Vectors are hand-made one-hot unit vectors so ranking is deterministic without an
@@ -82,6 +83,7 @@ beforeAll(async () => {
   await seed({ scope: 'project', projectId: A, title: 'A other model', content: 'Branch naming rules other', hot: 0, model: 'other-model' });
   await seed({ scope: 'project', projectId: A, title: 'A text only', content: 'Branch naming rules in plain words', hot: 500 });
 });
+beforeEach(() => executorUp(t)); // IN-58: developer runs are claimable only while Docker is up
 afterAll(async () => {
   await t?.close();
   await infra?.stop();

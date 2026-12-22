@@ -1,6 +1,7 @@
 import { newId } from '../../src/common/ids.js';
 import { PricingService } from '../../src/agents/pricing.service.js';
 import { bearer, createOwner, type Infra, login, startApp, startInfra, type TestApp, usage } from './harness.js';
+import { executorUp } from './runtime-sim.js';
 import request from 'supertest';
 import { hashPassword } from '../../src/auth/password.js';
 
@@ -15,6 +16,7 @@ beforeAll(async () => {
   await createOwner(t);
   po = await login(t);
 });
+beforeEach(() => executorUp(t)); // IN-58: developer runs are claimable only while Docker is up
 afterAll(async () => {
   await t?.close();
   await infra?.stop();
