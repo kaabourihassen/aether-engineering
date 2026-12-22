@@ -4,6 +4,7 @@ import { insertQaReport } from '../../src/quality/qa.repo.js';
 import { QaPolicy } from '../../src/quality/qa.policy.js';
 import { drainGithubSync } from '../support/drain-queue.js';
 import { claim, complete } from './runtime-sim.js';
+import { bearer, usage } from './harness.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
 import { H, usePrHarness } from './pr-harness.js';
 
@@ -192,5 +193,111 @@ describe('QA runs (IN-95, IN-96)', () => {
     await h.t.app.get(QaPolicy).startQa(task.id);
     await h.t.app.get(QaPolicy).startQa(task.id);
     expect(await runsOf(task.id, 'qa')).toHaveLength(1);
+  });
+});
+
+const REPRO = 'outputs/BugReproductionReport@1';
+/** A task whose QA run failed with one bug citing its own failing run on H; returns the bug and the report. */
+async function failedQa() {
+  const t = await approvedTask();
+  const token = await claim(h.t, t.qaRun.id);
+  const tr = await h.testRun(t.workspace.id, 'unit', H, 1, t.qaRun.id);
+  await finishQa(t.qaRun.id, token, qaOutput(t.pr.id, { verdict: 'FAILED', scenarios: [scenario(t.criterionId, tr, 'fail')], bugReports: [bug(tr)] }));
+  expect((await taskRow(t.task.id)).status).toBe('QA_FAILED');
+  const [b] = await q<{ id: string; qa_report_id: string }>('SELECT id, qa_report_id FROM bug_reports WHERE task_id = $1', [t.task.id]);
+  await h.relay(); // quality.reproduce → the reproducer run
+  const [repro] = await runsOf(t.task.id, 'reproduction');
+  return { ...t, bugId: b!.id, qaReportId: b!.qa_report_id, repro: repro! };
+}
+/** The reproducer re-ran the suite and the re-run exited `exitCode`. */
+async function reproduce(f: Awaited<ReturnType<typeof failedQa>>, exitCode: number) {
+  const token = await claim(h.t, f.repro.id);
+  const tr = await h.testRun(f.workspace.id, 'unit', H, exitCode, f.repro.id);
+  const res = await complete(h.t, f.repro.id, token, { qaReportId: f.qaReportId, results: [{ bugId: f.bugId, testRunId: tr }] }, REPRO);
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  await h.relay(); // quality.qa_failed → T15
+  return tr;
+}
+const devRuns = (taskId: string) => runsOf(taskId, 'implementation');
+
+/** The developer's next implementation run, completed with a green suite on `sha`. */
+async function finishDev(taskId: string, workspaceId: string, sha: string) {
+  const runs = (await devRuns(taskId)).filter((r) => r.status === 'QUEUED');
+  expect(runs).toHaveLength(1);
+  h.setHead(workspaceId, sha);
+  const token = await claim(h.t, runs[0]!.id);
+  await h.testRun(workspaceId, 'unit', sha);
+  const [ws] = await q<{ branch: string }>('SELECT branch FROM workspaces WHERE id = $1', [workspaceId]);
+  const [criterion] = await q<{ id: string }>('SELECT id FROM acceptance_criteria WHERE task_id = $1', [taskId]);
+  await complete(h.t, runs[0]!.id, token, {
+    taskId, branch: ws!.branch, headSha: sha, objective: 'Fix the bug', summary: 'Adds the header row', filesChanged: [{ path: 'src/export.ts', changeType: 'modified', purpose: 'header' }],
+    technicalDecisions: [], testsExecuted: [], acceptanceCriteria: [{ criterionId: criterion!.id, status: 'met', evidence: 'export.spec.ts' }],
+    addressedFindings: [], knownLimitations: [], newDependencies: [],
+  }, 'outputs/ImplementationReport@1');
+  return runs[0]!;
+}
+
+describe('scripted reproduction and QA cycles (IN-97, IN-98)', () => {
+  it("QA_FAILED → one bug-reproducer run with each bug's suite and head; the effect twice → one run", async () => {
+    const f = await failedQa();
+    expect(f.repro).toMatchObject({ agent_key: 'bug-reproducer', status: 'QUEUED' });
+    expect(f.repro.input).toMatchObject({ qaReportId: f.qaReportId, workspace: { id: f.workspace.id }, bugs: [{ bugId: f.bugId, suite: 'unit', headSha: H }] });
+    await h.t.app.get(QaPolicy).startReproduction(f.qaReportId);
+    expect(await runsOf(f.task.id, 'reproduction')).toHaveLength(1);
+  });
+
+  it("the reproducer's signed re-run failed → reproduced true; then T15 and a developer run with the bugs (M5 AC 4)", async () => {
+    const f = await failedQa();
+    const tr = await reproduce(f, 1);
+    expect(await q('SELECT reproduced, reproduction_test_run_id, reproduction_run_id FROM bug_reports WHERE id = $1', [f.bugId])).toEqual([
+      { reproduced: true, reproduction_test_run_id: tr, reproduction_run_id: f.repro.id },
+    ]);
+    expect((await taskRow(f.task.id)).status).toBe('IN_PROGRESS');
+    const dev = await devRuns(f.task.id);
+    expect(dev).toHaveLength(2);
+    expect(dev[1]!.agent_key).toBe(dev[0]!.agent_key);
+    expect(dev[1]!.input).toMatchObject({ bugs: [{ title: 'no header row', severity: 'HIGH', stepsToReproduce: ['npm test'], expected: 'a header row', actual: 'none', reproduced: true }] });
+  });
+
+  it('a re-run that passed → reproduced false, still T15', async () => {
+    const f = await failedQa();
+    await reproduce(f, 0);
+    expect(await q('SELECT reproduced FROM bug_reports WHERE id = $1', [f.bugId])).toEqual([{ reproduced: false }]);
+    expect((await taskRow(f.task.id)).status).toBe('IN_PROGRESS');
+  });
+
+  it('the reproduction run fails → reproduced stays null and T15 still runs', async () => {
+    const f = await failedQa();
+    const token = await claim(h.t, f.repro.id);
+    const res = await h.t.http.post(`/internal/v1/runs/${f.repro.id}/complete`).set(bearer(token)).send({
+      schemaVersion: '1', status: 'failed', handoffs: [], escalations: [], usage: usage(1), error: { class: 'FATAL', code: 'EXECUTOR_DOWN', message: 'no executor' },
+    });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    await h.relay();
+    expect(await q('SELECT reproduced FROM bug_reports WHERE id = $1', [f.bugId])).toEqual([{ reproduced: null }]);
+    expect((await taskRow(f.task.id)).status).toBe('IN_PROGRESS');
+  });
+
+  it('a developer cycle ending on the failed QA head → NO_CHANGES_SINCE_QA, task BLOCKED', async () => {
+    const f = await failedQa();
+    await reproduce(f, 1);
+    const dev = await finishDev(f.task.id, f.workspace.id, H);
+    const [row] = await q<{ status: string; error: { code?: string } }>('SELECT status, error FROM agent_runs WHERE id = $1', [dev.id]);
+    expect(row).toMatchObject({ status: 'FAILED', error: { code: 'NO_CHANGES_SINCE_QA' } });
+    expect((await taskRow(f.task.id)).status).toBe('BLOCKED');
+  });
+
+  it('the third QA failure escalates to BLOCKED ESCALATED and starts no developer run', async () => {
+    const t = await approvedTask();
+    await q('UPDATE tasks SET qa_cycles = 2 WHERE id = $1', [t.task.id]);
+    const token = await claim(h.t, t.qaRun.id);
+    const tr = await h.testRun(t.workspace.id, 'unit', H, 1, t.qaRun.id);
+    await finishQa(t.qaRun.id, token, qaOutput(t.pr.id, { verdict: 'FAILED', bugReports: [bug(tr)] }));
+    await h.relay();
+    const [repro] = await runsOf(t.task.id, 'reproduction');
+    const [b] = await q<{ id: string; qa_report_id: string }>('SELECT id, qa_report_id FROM bug_reports WHERE task_id = $1', [t.task.id]);
+    await reproduce({ ...t, bugId: b!.id, qaReportId: b!.qa_report_id, repro: repro! }, 1);
+    expect(await taskRow(t.task.id)).toMatchObject({ status: 'BLOCKED', blocked_reason: 'ESCALATED' });
+    expect(await devRuns(t.task.id)).toHaveLength(1);
   });
 });

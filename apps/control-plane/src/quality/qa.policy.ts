@@ -1,4 +1,4 @@
-import { type AgentRunResult, assertContract, ContractViolationError, type QAReport } from '@aether/contracts';
+import { type AgentRunResult, assertContract, type BugReproductionReport, ContractViolationError, type QAReport } from '@aether/contracts';
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { ProblemException } from '../common/problem.js';
@@ -17,6 +17,8 @@ import { QUALITY_ACTOR } from './review.policy.js';
 
 const PURPOSE = 'qa';
 const QA_AGENT = 'qa-engineer';
+const REPRODUCER = 'bug-reproducer';
+const REPRODUCTION = 'reproduction';
 /** Outbox effects for work decided inside a transaction (IN-93): reproduce a failure, then send it back (IN-97). */
 export const REPRODUCE_EFFECT = 'quality.reproduce';
 export const QA_FAILED_EFFECT = 'quality.qa_failed';
@@ -48,6 +50,8 @@ export class QaPolicy implements OnModuleInit {
 
   onModuleInit(): void {
     this.hooks.onEffect('runs.qa', async (p) => { await this.startQa(String(p.taskId)); });
+    this.hooks.onEffect(REPRODUCE_EFFECT, async (p) => { await this.startReproduction(String(p.qaReportId)); });
+    this.hooks.onEffect(QA_FAILED_EFFECT, (p) => this.returnToDeveloper(String(p.taskId)));
     this.hooks.onRunClaimed((tx, run) => this.onClaimed(tx, run));
     this.hooks.onRunCompleting((tx, run, result) => this.onCompleting(tx, run, result));
     this.hooks.onRunCompleted((tx, run) => this.onCompleted(tx, run));
@@ -80,6 +84,72 @@ export class QaPolicy implements OnModuleInit {
         QUALITY_ACTOR,
       );
     });
+  }
+
+  /**
+   * IN-97 (M5 AC 4): a scripted, LLM-free run re-runs each bug's failing suite fresh at the bug's head. One run per
+   * QA report; nothing while the task has left QA_FAILED.
+   */
+  async startReproduction(qaReportId: string): Promise<AgentRunRow | null> {
+    return this.db.transaction(async (tx) => {
+      const [report] = await tx.select().from(qaReports).where(eq(qaReports.id, qaReportId));
+      if (!report) return null;
+      const [task] = await tx.select().from(tasks).where(eq(tasks.id, report.taskId)).for('update');
+      if (task?.status !== 'QA_FAILED') return null;
+      const ws = await this.workspaceOf(tx, task.id);
+      const bugs = await tx
+        .select({ bugId: bugReports.id, suite: testRuns.suite })
+        .from(bugReports)
+        .innerJoin(testRuns, eq(testRuns.id, bugReports.testRunId))
+        .where(eq(bugReports.qaReportId, qaReportId));
+      if (!ws || !bugs.length) {
+        // Nothing to re-run: the bugs still go back to the developer.
+        await this.outbox.enqueue(tx, { type: QA_FAILED_EFFECT, destination: `workflow:${QA_FAILED_EFFECT}`, payload: { taskId: task.id } });
+        return null;
+      }
+      return this.runs.createForWorkflow(
+        tx,
+        {
+          agentKey: REPRODUCER, purpose: REPRODUCTION, projectId: task.projectId, taskId: task.id, idempotencyKey: `reproduce:${qaReportId}`,
+          input: { qaReportId, workspace: { id: ws.id }, bugs: bugs.map((b) => ({ ...b, headSha: report.headSha })) },
+        },
+        QUALITY_ACTOR,
+      );
+    });
+  }
+
+  /** IN-98 (doc 12 T15): the bugs go back to the developer; the state machine escalates at MAX_CYCLES. */
+  async returnToDeveloper(taskId: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const [task] = await tx.select().from(tasks).where(eq(tasks.id, taskId)).for('update');
+      if (task?.status !== 'QA_FAILED') return; // a replayed effect, or someone already moved it
+      await this.workflow.transition({ taskId, to: 'IN_PROGRESS', actor: QUALITY_ACTOR, expectedVersion: task.version, reason: 'QA failed' }, tx);
+    });
+  }
+
+  /** The reproducer's result: each bug is reproduced when its signed re-run, on its head and suite, failed again. */
+  private async onReproduced(tx: Tx, run: AgentRunRow, result: AgentRunResult): Promise<{ error?: RunError } | void> {
+    let out: BugReproductionReport;
+    try {
+      assertContract('BugReproductionReport', result.output);
+      out = result.output as unknown as BugReproductionReport;
+    } catch (e) {
+      if (e instanceof ContractViolationError) return { error: { class: 'OUTPUT_SCHEMA_VIOLATION', code: 'REPORT_INVALID', message: clip(e.message) } };
+      throw e;
+    }
+    const input = run.input as { qaReportId?: string; workspace?: { id?: string }; bugs?: { bugId: string; suite: string; headSha: string }[] };
+    const wanted = new Map((input.bugs ?? []).map((b) => [b.bugId, b]));
+    const evidence = await tx.select().from(testRuns).where(and(eq(testRuns.runId, run.id), eq(testRuns.workspaceId, input.workspace?.id ?? '')));
+    for (const r of out.results) {
+      const bug = wanted.get(r.bugId);
+      if (!bug) continue;
+      const tr = evidence.find((e) => e.id === r.testRunId && e.headSha === bug.headSha && e.suite === bug.suite);
+      await tx
+        .update(bugReports)
+        .set({ reproductionRunId: run.id, reproductionTestRunId: tr?.id ?? null, reproduced: !!tr && (tr.exitCode !== 0 || tr.timedOut) })
+        .where(and(eq(bugReports.id, r.bugId), eq(bugReports.qaReportId, input.qaReportId ?? '')));
+    }
+    await this.outbox.enqueue(tx, { type: QA_FAILED_EFFECT, destination: `workflow:${QA_FAILED_EFFECT}`, payload: { taskId: run.taskId } });
   }
 
   private async workspaceOf(tx: Tx, taskId: string): Promise<Ws | undefined> {
@@ -139,6 +209,7 @@ export class QaPolicy implements OnModuleInit {
   }
 
   private async onCompleting(tx: Tx, run: AgentRunRow, result: AgentRunResult): Promise<{ error?: RunError } | void> {
+    if (run.purpose === REPRODUCTION && run.taskId) return this.onReproduced(tx, run, result);
     if (run.purpose !== PURPOSE || !run.taskId) return;
     let report: QAReport;
     try {
@@ -209,6 +280,11 @@ export class QaPolicy implements OnModuleInit {
   }
 
   private async onCompleted(tx: Tx, run: AgentRunRow): Promise<void> {
+    if (run.purpose === REPRODUCTION && run.taskId && run.status !== 'SUCCEEDED') {
+      // A reproduction that did not run must not strand the developer (IN-97): `reproduced` stays NULL.
+      await this.outbox.enqueue(tx, { type: QA_FAILED_EFFECT, destination: `workflow:${QA_FAILED_EFFECT}`, payload: { taskId: run.taskId } });
+      return;
+    }
     if (run.purpose !== PURPOSE || !run.taskId || run.status === 'SUCCEEDED') return;
     const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
     if (!task || !QA_STATUSES.includes(task.status)) return;
