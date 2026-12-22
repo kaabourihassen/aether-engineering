@@ -227,7 +227,22 @@ class WorkspaceProvisionRequest(BaseModel):
     project_id: Annotated[UUID, Field(alias="projectId")]
     clone_url: Annotated[str, Field(alias="cloneUrl", max_length=2000, min_length=1)]
     base_ref: Annotated[str, Field(alias="baseRef", max_length=255, min_length=1)]
-    branch: Annotated[str, Field(pattern="^aether/[a-z0-9][a-z0-9._-]{0,99}$")]
+    branch: Annotated[
+        str,
+        Field(
+            description="IN-77: the platform branch (doc 10 §5); workspaces provisioned before M4b keep the aether/ form.",
+            max_length=100,
+            pattern="^(aether/[a-z0-9][a-z0-9._-]{0,99}|(feature|bugfix|infrastructure)/[A-Z][A-Z0-9]{1,9}-[0-9]+-[a-z0-9]+(-[a-z0-9]+)*)$",
+        ),
+    ]
+    token: Annotated[
+        str | None,
+        Field(
+            description="IN-78: a short-lived contents:read installation token for fetching a private GitHub repository. Never stored or logged.",
+            max_length=512,
+            min_length=20,
+        ),
+    ] = None
     mode: Literal["write", "read_only"]
     execution_profile: Annotated[
         ExecutionProfile,
@@ -501,6 +516,39 @@ class ExecResult(BaseModel):
             description="Install phase only: hosts the egress proxy let through and refused."
         ),
     ] = None
+
+
+class ProtectedBranch(RootModel[str]):
+    root: Annotated[str, Field(max_length=200, min_length=1)]
+
+
+class GitPushRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    branch: Annotated[str, Field(max_length=100, min_length=1)]
+    expected_local_sha: Annotated[
+        str, Field(alias="expectedLocalSha", pattern="^[0-9a-f]{40}$")
+    ]
+    token: Annotated[str, Field(max_length=512, min_length=20)]
+    default_branch: Annotated[
+        str, Field(alias="defaultBranch", max_length=255, min_length=1)
+    ]
+    protected_branches: Annotated[
+        list[ProtectedBranch], Field(alias="protectedBranches", max_length=100)
+    ]
+
+
+class GitPushResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    remote_sha: Annotated[str, Field(alias="remoteSha", pattern="^[0-9a-f]{40}$")]
+    created: Annotated[
+        bool, Field(description="false when the remote branch was already at remoteSha")
+    ]
 
 
 class File(BaseModel):

@@ -35,6 +35,15 @@ HARDENING = [
     "diff.ignoreSubmodules=all",
 ]
 UPSTREAM_REFSPECS = ("+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*")
+# IN-78: GitHub's installation-token convention. The helper reads the token from the environment of the one git
+# process that needs it (never argv, a file or the executor's own environment); HARDENING's empty helper resets the
+# list first, so no other helper is ever asked.
+TOKEN_ENV = "AETHER_GIT_TOKEN"  # noqa: S105 (the variable name, not a secret)
+CREDENTIAL_HELPER = f'!f() {{ echo username=x-access-token; echo "password=${TOKEN_ENV}"; }}; f'
+
+
+def without_token(text: str, token: str | None) -> str:
+    return text.replace(token, "[REDACTED]") if token else text
 
 
 class Git:
@@ -73,14 +82,17 @@ class Git:
         timeout_s: float | None = None,
         cwd: Path | None = None,
         stdin: str | None = None,
+        token: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        cmd = [self.exe, *HARDENING, *(["-c", "protocol.file.allow=always"] if allow_file else []), *argv]
+        auth = ["-c", f"credential.helper={CREDENTIAL_HELPER}"] if token else []
+        cmd = [self.exe, *HARDENING, *auth, *(["-c", "protocol.file.allow=always"] if allow_file else []), *argv]
+        env = self.env() | ({TOKEN_ENV: token} if token else {})
         try:
             raw = await asyncio.to_thread(
                 subprocess.run,  # argv only, never a shell; bytes in and out, so no newline translation
                 cmd,
                 capture_output=True,
-                env=self.env(),
+                env=env,
                 timeout=timeout_s or self.timeout,
                 check=False,
                 cwd=cwd,
@@ -89,7 +101,10 @@ class Git:
         except subprocess.TimeoutExpired as exc:
             raise Upstream(f"git {argv[0] if argv else ''} timed out") from exc
         proc = subprocess.CompletedProcess(
-            raw.args, raw.returncode, raw.stdout.decode("utf-8", "replace"), raw.stderr.decode("utf-8", "replace")
+            raw.args,
+            raw.returncode,
+            without_token(raw.stdout.decode("utf-8", "replace"), token),
+            without_token(raw.stderr.decode("utf-8", "replace"), token),
         )
         if check and proc.returncode != 0:
             raise Upstream(f"git failed ({proc.returncode}): {proc.stderr.strip()[-500:]}")
@@ -205,7 +220,9 @@ class Git:
                 raise Upstream(f"git failed ({code}): {err.read().decode('utf-8', 'replace').strip()}")
         return bytes(out[:max_bytes]), cut
 
-    async def mirror_fetch(self, repository_id: str, source: str, *, allow_file: bool) -> Path:
+    async def mirror_fetch(
+        self, repository_id: str, source: str, *, allow_file: bool, token: str | None = None
+    ) -> Path:
         """Creates the repository's bare mirror on first use (atomically), then fetches.
 
         The caller holds lock(repository_id). Upstream branches land in refs/remotes/origin/*, so `fetch --prune`
@@ -221,21 +238,22 @@ class Git:
                     [f"--git-dir={staging}", "config", "--replace-all", "remote.origin.fetch", UPSTREAM_REFSPECS[0]]
                 )
                 await self.run([f"--git-dir={staging}", "config", "--add", "remote.origin.fetch", UPSTREAM_REFSPECS[1]])
-                await self._fetch(staging, allow_file=allow_file)
+                await self._fetch(staging, allow_file=allow_file, token=token)
                 await asyncio.to_thread(os.replace, staging, mirror)
             finally:
                 if staging.exists():
                     await asyncio.to_thread(shutil.rmtree, staging, True)
         else:
             await self.run([f"--git-dir={mirror}", "remote", "set-url", "origin", source])
-            await self._fetch(mirror, allow_file=allow_file)
+            await self._fetch(mirror, allow_file=allow_file, token=token)
         return mirror
 
-    async def _fetch(self, git_dir: Path, *, allow_file: bool) -> None:
+    async def _fetch(self, git_dir: Path, *, allow_file: bool, token: str | None = None) -> None:
         await self.run(
             [f"--git-dir={git_dir}", "fetch", "--prune", "--no-recurse-submodules", "--quiet", "origin"],
             allow_file=allow_file,
             timeout_s=600,
+            token=token,
         )
 
     def admin_dir(self, workspace_id: str) -> Path | None:

@@ -13,7 +13,7 @@ from aether_executor.errors import InvalidInput, NotFound
 from aether_executor.git import Git
 from aether_executor.storage import Storage
 from aether_executor.workspaces import Workspaces
-from executor_fixtures import PROFILE, git, new_id
+from executor_fixtures import PROFILE, git, new_id, seed_source
 
 REPO = "0193f2c1-7b2a-7cc0-8f00-0000000000a1"
 PROJECT = "0193f2c1-7b2a-7cc0-8f00-0000000000b1"
@@ -266,3 +266,29 @@ async def test_provision_refused_above_watermark(storage: Storage, source_url: s
     with pytest.raises(DiskWatermark):
         await ws.provision(request(source_url))
     assert list(storage.mirrors.iterdir()) == []  # refused before any fetch
+
+
+async def test_provisioning_a_branch_that_exists_on_origin_bases_the_worktree_on_it(storage: Storage) -> None:
+    """IN-77: a task branch pushed before (an earlier workspace of the same task) is continued, not restarted."""
+    url = seed_source(storage, "pushed")
+    seed = storage.root / "seed" / "pushed"
+    git("checkout", "-b", "feature/AE-1-thing", cwd=seed)
+    (seed / "more.txt").write_bytes(b"more\n")
+    git("add", ".", cwd=seed)
+    git("commit", "-m", "earlier attempt", cwd=seed)
+    pushed = git("rev-parse", "HEAD", cwd=seed)
+    git("push", str(storage.sources / "pushed.git"), "feature/AE-1-thing", cwd=seed)
+    ws = Workspaces(storage, Git(storage))
+    req = request(url, branch="feature/AE-1-thing")
+    result = await ws.provision(req)
+    assert git(f"--git-dir={storage.mirror(REPO)}", "rev-parse", "refs/heads/feature/AE-1-thing") == pushed
+    assert (storage.workspace(str(req.workspace_id)) / "more.txt").is_file()
+    main = git(f"--git-dir={storage.mirror(REPO)}", "rev-parse", "refs/remotes/origin/main")
+    assert result.base_sha == main
+
+
+async def test_the_platform_branch_form_is_accepted(storage: Storage, source_url: str) -> None:
+    ws = Workspaces(storage, Git(storage))
+    req = request(source_url, branch="bugfix/AE-12-fix-the-thing")
+    result = await ws.provision(req)
+    assert result.branch == "bugfix/AE-12-fix-the-thing"

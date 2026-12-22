@@ -568,9 +568,43 @@ export const webhookDeliveries = pgTable('webhook_deliveries', {
 });
 export type WebhookDeliveryRow = typeof webhookDeliveries.$inferSelect;
 
+// ───────────── M4b: pull requests (IN-79) ─────────────
+export type PullRequestState = 'open' | 'closed' | 'merged';
+export const pullRequests = pgTable('pull_requests', {
+  id: uuid('id').primaryKey(),
+  taskId: uuid('task_id').notNull(),
+  repositoryId: uuid('repository_id').notNull(),
+  number: integer('number').notNull(),
+  githubNodeId: text('github_node_id').notNull(),
+  url: text('url').notNull(),
+  title: text('title').notNull(),
+  headBranch: text('head_branch').notNull(),
+  baseBranch: text('base_branch').notNull(),
+  headSha: text('head_sha').notNull(),
+  baseSha: text('base_sha').notNull(),
+  state: text('state').$type<PullRequestState>().notNull(),
+  draft: boolean('draft').notNull().default(false),
+  authorAgentId: uuid('author_agent_id').notNull(),
+  bodySha256: text('body_sha256'),
+  mergedSha: text('merged_sha'),
+  mergedByLogin: text('merged_by_login'),
+  mergedAt: tz('merged_at'),
+  lastSyncedAt: tz('last_synced_at').notNull(),
+  createdAt: tz('created_at').notNull().defaultNow(),
+  updatedAt: tz('updated_at').notNull().defaultNow(),
+});
+export type PullRequestRow = typeof pullRequests.$inferSelect;
+
+export const prCommits = pgTable('pr_commits', {
+  pullRequestId: uuid('pull_request_id').notNull(),
+  sha: text('sha').notNull(),
+  runId: uuid('run_id'),
+  pushedAt: tz('pushed_at').notNull(),
+}, (t) => [primaryKey({ columns: [t.pullRequestId, t.sha] })]);
+
 export const schema = {
   users, userSessions, agentRuns, runEvents, outboxEvents, deadLetters, workerHeartbeats, auditEvents,
   projects, approvals, requirementDocuments, repositories, tasks, acceptanceCriteria, taskDependencies, taskTransitions,
   agents, promptVersions, agentVersions, assignments, llmCalls, modelPrices, memoryDocuments, memoryChunks, workspaces,
-  artifacts, testRuns, githubInstallations, webhookDeliveries,
+  artifacts, testRuns, githubInstallations, webhookDeliveries, pullRequests, prCommits,
 };

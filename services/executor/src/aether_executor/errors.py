@@ -85,3 +85,14 @@ class SandboxBusy(ProblemError):
 
     status, code, title = 429, "SANDBOX_BUSY", "Sandbox capacity reached"
     headers: ClassVar[dict[str, str] | None] = {"Retry-After": "10"}
+
+
+class PushRefused(ProblemError):
+    """IN-78: a push the branch policy refuses (409); `code` names the rule: BRANCH_POLICY, HEAD_MOVED,
+    WORKFLOWS_CHANGED or CONFLICT."""
+
+    status, title = 409, "Push refused"
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code

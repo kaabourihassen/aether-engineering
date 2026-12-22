@@ -442,7 +442,15 @@ export const contractsBundle = {
         },
         "branch": {
           "type": "string",
-          "pattern": "^aether/[a-z0-9][a-z0-9._-]{0,99}$"
+          "maxLength": 100,
+          "pattern": "^(aether/[a-z0-9][a-z0-9._-]{0,99}|(feature|bugfix|infrastructure)/[A-Z][A-Z0-9]{1,9}-[0-9]+-[a-z0-9]+(-[a-z0-9]+)*)$",
+          "description": "IN-77: the platform branch (doc 10 §5); workspaces provisioned before M4b keep the aether/ form."
+        },
+        "token": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 512,
+          "description": "IN-78: a short-lived contents:read installation token for fetching a private GitHub repository. Never stored or logged."
         },
         "mode": {
           "$ref": "#/$defs/WorkspaceMode"
@@ -941,6 +949,66 @@ export const contractsBundle = {
               }
             }
           }
+        }
+      }
+    },
+    "GitPushRequest": {
+      "type": "object",
+      "description": "IN-78: POST /v1/admin/workspaces/{id}/git:push (service token). The token is a contents:write installation token limited to the repository; it is used only in the push's own git process and never stored or logged.",
+      "additionalProperties": false,
+      "required": [
+        "branch",
+        "expectedLocalSha",
+        "token",
+        "defaultBranch",
+        "protectedBranches"
+      ],
+      "properties": {
+        "branch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "expectedLocalSha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "token": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 512
+        },
+        "defaultBranch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "protectedBranches": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      }
+    },
+    "GitPushResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "remoteSha",
+        "created"
+      ],
+      "properties": {
+        "remoteSha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "created": {
+          "type": "boolean",
+          "description": "false when the remote branch was already at remoteSha"
         }
       }
     },

@@ -3,6 +3,28 @@ export function workspaceBranch(taskKey: string, workspaceId: string): string {
   return `aether/${taskKey.toLowerCase()}-${workspaceId.replace(/-/g, '').slice(0, 8)}`;
 }
 
+/** IN-77 / doc 10 §5: the platform's branch names. */
+export const BRANCH_PATTERN = /^(feature|bugfix|infrastructure)\/[A-Z][A-Z0-9]{1,9}-\d+-[a-z0-9]+(-[a-z0-9]+)*$/;
+const MAX_BRANCH = 80;
+// Letters NFKD does not decompose into ASCII.
+const FOLD: Record<string, string> = { ø: 'o', æ: 'ae', œ: 'oe', ß: 'ss', đ: 'd', ð: 'd', ł: 'l', þ: 'th', ı: 'i' };
+
+/** `<feature|bugfix|infrastructure>/<KEY>-<slug of the title>`, at most 80 characters; the agent never chooses it. */
+export function platformBranch(t: { type: 'feature' | 'bugfix' | 'infrastructure' | null; key: string; title: string }): string {
+  const head = `${t.type ?? 'feature'}/${t.key}-`;
+  const ascii = t.title
+    .toLowerCase()
+    .replace(/[øæœßđðłþı]/g, (c) => FOLD[c] ?? '')
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  let slug = ascii.slice(0, MAX_BRANCH - head.length);
+  if (slug.length < ascii.length && ascii[slug.length] !== '-' && slug.includes('-')) slug = slug.slice(0, slug.lastIndexOf('-'));
+  slug = slug.replace(/-+$/g, '');
+  return head + (slug || 'task');
+}
+
 /** Where the executor keeps a workspace's worktree, inside the aether-data volume (doc 11 §2). */
 export const workspaceHostPath = (workspaceId: string): string => `/var/lib/aether/workspaces/${workspaceId}`;
 

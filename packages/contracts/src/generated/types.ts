@@ -1237,7 +1237,14 @@ export interface WorkspaceProvisionRequest {
   projectId: Uuid;
   cloneUrl: string;
   baseRef: string;
+  /**
+   * IN-77: the platform branch (doc 10 §5); workspaces provisioned before M4b keep the aether/ form.
+   */
   branch: string;
+  /**
+   * IN-78: a short-lived contents:read installation token for fetching a private GitHub repository. Never stored or logged.
+   */
+  token?: string;
   mode: WorkspaceMode;
   executionProfile: ExecutionProfile1;
   /**
@@ -1455,6 +1462,33 @@ export interface ExecResult {
     allowed: string[];
     denied: string[];
   };
+}
+/**
+ * IN-78: POST /v1/admin/workspaces/{id}/git:push (service token). The token is a contents:write installation token limited to the repository; it is used only in the push's own git process and never stored or logged.
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "GitPushRequest".
+ */
+export interface GitPushRequest {
+  branch: string;
+  expectedLocalSha: string;
+  token: string;
+  defaultBranch: string;
+  /**
+   * @maxItems 100
+   */
+  protectedBranches: string[];
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "GitPushResult".
+ */
+export interface GitPushResult {
+  remoteSha: string;
+  /**
+   * false when the remote branch was already at remoteSha
+   */
+  created: boolean;
 }
 /**
  * POST /v1/workspaces/{id}/git:status (ws.git_status). files holds porcelain v1 codes, at most 5000 entries.

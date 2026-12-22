@@ -68,7 +68,19 @@ In the dashboard, or through the API:
 
 Aether re-checks every enabled repository daily (`GITHUB_VERIFY_INTERVAL_MS`). A repository that lost its protection and has no override is disabled (`repository.protection_lost` in the audit log). `POST /api/v1/repositories/{id}/verify` runs the same check on demand.
 
-Until M4b, the executor fetches GitHub repositories over https without credentials, so only public repositories can get workspaces.
+The workspace of a GitHub repository is fetched with a short-lived `contents: read` token limited to that repository, so private repositories work too.
+
+## 6. Pushes and pull requests
+
+When a developer task reaches `IMPLEMENTATION_COMPLETE`, Aether itself delivers the work; the agent never pushes:
+
+1. The executor pushes the task branch (`feature/AE-142-add-invoice-csv-export`) with a `contents: write` token limited to the repository. It never force-pushes, and it refuses the default branch, any branch in the repository's `protectedBranches`, a branch that is not the task's own, and any change under `.github/workflows` (a human must make that change).
+2. Aether opens the pull request to the default branch, or updates the one already open for the branch. The body follows doc 10 §6: the "Tests executed" table is read from the stored test runs on the pushed commit, never from the agent's report.
+3. The task moves to `PR_OPEN`. `GET /api/v1/tasks/{id}/pull-request` shows the pull request and `GET /api/v1/pull-requests/{id}/diff` its diff.
+
+A refused push blocks the task with a `PR_POLICY: …` reason and a `policy.denied` audit event. Fix the cause (for example, move the workflow change to a human PR), then unblock the task.
+
+The App never merges and never approves. A ruleset that lists the App as a bypass actor does not count as protection: remove the App from **Bypass list** in the ruleset.
 
 ## Rotating the private key
 

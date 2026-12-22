@@ -1,3 +1,4 @@
+import { BRANCH_PATTERN } from '../../src/workspaces/branch.js';
 import type TestAgent from 'supertest/lib/agent.js';
 import type { Actor } from '../../src/audit/audit-hash.js';
 import { DB, type Db } from '../../src/database/database.module.js';
@@ -93,7 +94,8 @@ describe('workspace records (IN-47)', () => {
     const [ws, ...rest] = await workspacesOf(task.id);
     expect(rest).toHaveLength(0);
     expect(ws).toMatchObject({ status: 'PROVISIONING', mode: 'write', sandbox_image: 'node', base_sha: '' });
-    expect(ws!.branch).toBe(`aether/${task.key.toLowerCase()}-${ws!.id.replace(/-/g, '').slice(0, 8)}`);
+    expect(ws!.branch).toMatch(BRANCH_PATTERN); // IN-77
+    expect(ws!.branch.startsWith(`feature/${task.key}-`)).toBe(true);
     expect(ws!.host_path).toBe(`/var/lib/aether/workspaces/${ws!.id}`);
     const effects = await q<{ payload: { taskId: string } }>(
       `SELECT payload FROM outbox_events WHERE destination = 'workflow:workspace.provision' AND payload->>'taskId' = $1`, [task.id]);

@@ -39,6 +39,8 @@ export interface ContractTypes {
   ReconciliationReport: T.ReconciliationReport;
   ExecRequest: T.ExecRequest;
   ExecResult: T.ExecResult;
+  GitPushRequest: T.GitPushRequest;
+  GitPushResult: T.GitPushResult;
   GitStatusResult: T.GitStatusResult;
   GitDiffRequest: T.GitDiffRequest;
   GitDiffResult: T.GitDiffResult;

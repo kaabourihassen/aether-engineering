@@ -1,6 +1,6 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Tx } from '../database/database.module.js';
-import { acceptanceCriteria, agentRuns, agents, approvals, assignments, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, testRuns, users, workspaces } from '../database/schema.js';
+import { acceptanceCriteria, agentRuns, agents, approvals, assignments, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, testRuns, users, workspaces, pullRequests } from '../database/schema.js';
 import type { EvidenceFacts } from './task-state-machine.js';
 import type { TaskFacts } from './task-state-machine.js';
 
@@ -138,8 +138,14 @@ async function loadEvidence(tx: Tx, taskId: string): Promise<EvidenceFacts | nul
       ));
     green = rows.length === suites.length;
   }
+  // IN-79: an open pull request of the task whose head is the workspace head.
+  const [pr] = await tx
+    .select({ id: pullRequests.id })
+    .from(pullRequests)
+    .where(and(eq(pullRequests.taskId, taskId), eq(pullRequests.state, 'open'), eq(pullRequests.headSha, ws.headSha)))
+    .limit(1);
   return {
     headSha: ws.headSha, commitsAhead: ws.ahead, worktreeDirty: ws.dirty, testRunsGreenOnHead: green,
-    prExistsOnHead: false, review: null, secVerdict: null, qa: null, merge: null,
+    prExistsOnHead: pr !== undefined, review: null, secVerdict: null, qa: null, merge: null,
   };
 }
