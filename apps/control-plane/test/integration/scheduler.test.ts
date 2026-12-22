@@ -2,6 +2,7 @@ import type { Actor } from '../../src/audit/audit-hash.js';
 import type { TaskRow } from '../../src/database/schema.js';
 import { OutboxRelay } from '../../src/outbox/outbox.relay.js';
 import { ProjectsService } from '../../src/projects/projects.service.js';
+import { RepositoriesService } from '../../src/repositories/repositories.service.js';
 import { SchedulerService } from '../../src/scheduler/scheduler.service.js';
 import { TasksService } from '../../src/tasks/tasks.service.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
@@ -29,7 +30,7 @@ afterAll(async () => {
 async function project(): Promise<{ projectId: string; repoId: string }> {
   const projects = t.app.get(ProjectsService);
   const projectId = (await projects.create({ key: `SC${++seq}`, name: `Scheduler ${seq}` }, po)).id;
-  const repoId = (await projects.registerRepository(projectId, { fullName: `acme/sc${seq}`, defaultBranch: 'main', enabled: true }, po)).id;
+  const repoId = (await t.app.get(RepositoriesService).connect(projectId, { fullName: `acme/sc${seq}`, defaultBranch: 'main', enabled: true }, po)).id;
   return { projectId, repoId };
 }
 

@@ -3,6 +3,7 @@ import { canonicalJson, type TestRunRecord } from '@aether/contracts';
 import type { Actor } from '../../src/audit/audit-hash.js';
 import { DB, type Db } from '../../src/database/database.module.js';
 import { ProjectsService } from '../../src/projects/projects.service.js';
+import { RepositoriesService } from '../../src/repositories/repositories.service.js';
 import { RunsService } from '../../src/runs/runs.service.js';
 import { TasksService } from '../../src/tasks/tasks.service.js';
 import { bearer, createOwner, type Infra, OWNER, startApp, startInfra, type TestApp } from './harness.js';
@@ -32,7 +33,7 @@ async function seeded(): Promise<{ workspaceId: string; runId: string; projectId
   const projects = t.app.get(ProjectsService);
   const key = `EV${++seq}`;
   const projectId = (await projects.create({ key, name: `Evidence ${seq}` }, po)).id;
-  const repo = await projects.registerRepository(projectId, {
+  const repo = await t.app.get(RepositoriesService).connect(projectId, {
     fullName: `acme/ev${seq}`, defaultBranch: 'main', enabled: true,
     cloneUrl: 'file:///var/lib/aether/sources/hello-node.git', executionProfile: PROFILE,
   }, po);

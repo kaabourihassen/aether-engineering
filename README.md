@@ -170,6 +170,19 @@ Agents use git only through the executor, which runs it on the host side of the 
 - **Docker down:** while the executor reports Docker down, runs that need a sandbox wait in QUEUED (`run.deferred` in the audit log) and start once it is back.
 - **Evals:** `agents/evals/<agent>/<item>/` pairs a fixture repository with a task and a hidden grader. Run one against a live stack with `E2E_EMAIL=… E2E_PASSWORD=… node scripts/eval-developer.mjs --item agents/evals/backend-developer/nest-farewell --project <compose project>`; `--check` only validates the files. To exercise the plumbing without an API key, start `agent-runtime` with `LLM_FAKE_SCRIPT` pointing at the item's `solution.json` (a scripted model, test use only).
 
+### GitHub App (M4a)
+
+Aether reaches GitHub only through a GitHub App you register yourself; [docs/github-app.md](docs/github-app.md) walks through it. In short:
+
+1. Create the App from `infra/github/app-manifest.json`.
+2. Save its private key as `infra/compose/secrets/github_app_private_key`.
+3. Copy `infra/compose/secrets/github_webhook_secret` into the App's webhook settings.
+4. Set `GITHUB_APP_ID` and `GITHUB_APP_SLUG`, then run `make up`.
+
+Install the App on selected repositories and give each default branch a ruleset that requires a pull request with one approval. Then connect and enable the repositories from the API.
+
+Without an App, everything else works as before: repositories are local and the GitHub routes answer 503.
+
 ## Test
 
 ```sh

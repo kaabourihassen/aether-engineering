@@ -137,7 +137,7 @@ export class DevelopmentPolicy implements OnModuleInit {
     // Without the current head T5 cannot be judged: refuse the completion (503) so the runtime retries it, rather
     // than judging a stale head or failing a run whose work may be done (final review I2).
     if (!(await this.workspaces.refreshHead(run.taskId))) {
-      throw problems.unavailable('the executor could not report the workspace head; send the completion again later');
+      throw problems.upstreamExecutor('the executor could not report the workspace head; send the completion again later');
     }
   }
 

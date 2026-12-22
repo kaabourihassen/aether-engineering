@@ -33,7 +33,9 @@ export type ErrorCode =
   | 'LEASE_LOST'
   | 'RATE_LIMITED'
   | 'EVIDENCE_SIGNATURE_INVALID'
-  | 'UPSTREAM_UNAVAILABLE'
+  | 'UPSTREAM_EXECUTOR'
+  | 'UPSTREAM_GITHUB'
+  | 'GITHUB_NOT_CONFIGURED'
   | 'INTERNAL';
 
 export class ProblemException extends HttpException {
@@ -55,8 +57,12 @@ export const problems = {
   validation: (errors: unknown[]) => new ProblemException(400, 'VALIDATION_FAILED', 'Validation failed', undefined, { errors }),
   conflict: (code: ErrorCode, detail: string, extra: Record<string, unknown> = {}) =>
     new ProblemException(409, code, 'Conflict', detail, extra),
-  /** A dependency (the executor) cannot answer now: the caller retries the same request later. */
-  unavailable: (detail: string) => new ProblemException(503, 'UPSTREAM_UNAVAILABLE', 'Service unavailable', detail),
+  /** The executor cannot answer now: the caller retries the same request later (doc 09 §6 UPSTREAM_EXECUTOR). */
+  upstreamExecutor: (detail: string) => new ProblemException(503, 'UPSTREAM_EXECUTOR', 'Service unavailable', detail),
+  /** GitHub failed or is unreachable (doc 09 §6); nothing was changed. */
+  upstreamGithub: (detail: string) => new ProblemException(502, 'UPSTREAM_GITHUB', 'Bad gateway', detail),
+  githubNotConfigured: () =>
+    new ProblemException(503, 'GITHUB_NOT_CONFIGURED', 'Service unavailable', 'No GitHub App is configured (docs/github-app.md)'),
 };
 
 /** Parses a request body with a zod schema, mapping failures to a 400 problem. */

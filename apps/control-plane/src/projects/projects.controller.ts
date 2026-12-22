@@ -9,11 +9,6 @@ import { ApiContract } from '../openapi/api-contract.decorator.js';
 import * as R from '../openapi/responses.js';
 
 const CreateProjectBody = z.object({ key: z.string(), name: z.string().min(1).max(200), description: z.string().max(10_000).optional() });
-const RegisterRepositoryBody = z.object({
-  fullName: z.string().max(200), defaultBranch: z.string().min(1).max(200), enabled: z.boolean().default(true),
-  // IN-44: the executor's fetch source and the repository's execution profile (contract ExecutionProfile@1).
-  cloneUrl: z.string().min(1).max(2000).optional(), executionProfile: z.record(z.string(), z.unknown()).optional(),
-});
 const CreateRequirementsBody = z.object({ title: z.string().min(1).max(300), bodyMd: z.string().min(1).max(500_000) });
 const uuid = new ParseUUIDPipe();
 
@@ -42,14 +37,6 @@ export class ProjectsController {
   @ApiContract({ summary: 'Get a project', response: R.ProjectResponse })
   get(@Param('id', uuid) id: string) {
     return this.projects.get(id);
-  }
-
-  /** IN-12: manual registration until the GitHub App (M4). */
-  @Roles('owner', 'maintainer')
-  @Post(':id/repositories')
-  @ApiContract({ summary: 'Register a repository (IN-12)', body: RegisterRepositoryBody, response: R.RepositoryResponse })
-  registerRepository(@Req() req: Request, @Param('id', uuid) id: string, @Body() body: unknown) {
-    return this.projects.registerRepository(id, parseBody(RegisterRepositoryBody, body), sessionActor(req));
   }
 
   @Get(':id/requirements')

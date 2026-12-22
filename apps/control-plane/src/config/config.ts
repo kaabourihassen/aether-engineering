@@ -32,6 +32,9 @@ const bool = z
   .enum(['true', 'false', '1', '0'])
   .transform((v) => v === 'true' || v === '1');
 
+/** Compose passes `${VAR:-}` as an empty string: treat it as unset. */
+const emptyAsUnset = (v: unknown) => (v === '' ? undefined : v);
+
 const EnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().default(3000),
@@ -65,6 +68,11 @@ const EnvSchema = z.object({
   OTEL_EXPORTER_OTLP_ENDPOINT: z.string().url().optional(),
   /** IN-47: the executor's admin API (provision / teardown workspaces), called with the executor service token. */
   EXECUTOR_URL: z.string().url().default('http://executor:8000'),
+  // IN-72: the GitHub App. Configured only when GITHUB_APP_ID is set; then the key and webhook secret are required.
+  GITHUB_APP_ID: z.preprocess(emptyAsUnset, z.coerce.number().int().positive().optional()),
+  GITHUB_APP_SLUG: z.preprocess(emptyAsUnset, z.string().min(1).optional()),
+  GITHUB_API_URL: z.string().url().default('https://api.github.com'),
+  GITHUB_VERIFY_INTERVAL_MS: z.coerce.number().int().min(1000).default(86_400_000), // IN-75: daily re-verify
   /** Agent definitions + prompts (IN-18). Default: the repository's agents/ (src/config → repo root). */
   AGENTS_DIR: z.string().default(resolve(import.meta.dirname, '..', '..', '..', '..', 'agents')),
   /** IN-24 (U-02): the embedding model of this deployment. Chunks and queries of any other model are never compared. */
@@ -93,7 +101,28 @@ export type AppConfig = z.infer<typeof EnvSchema> & {
   serviceTokens: { agentRuntime: string; executor: string };
   /** M3c (doc 07 §6): HMAC key shared with the executor; test-run records are signed with it. */
   evidenceSigningKey: string;
+  /** IN-72: the GitHub App, or null when it is not configured (GitHub routes answer 503 GITHUB_NOT_CONFIGURED). */
+  github: GithubAppConfig | null;
 };
+
+export interface GithubAppConfig {
+  appId: number;
+  slug: string;
+  apiUrl: string;
+  privateKeyPem: string;
+  webhookSecret: string;
+}
+
+function githubConfig(env: NodeJS.ProcessEnv, data: z.infer<typeof EnvSchema>): GithubAppConfig | null {
+  if (data.GITHUB_APP_ID === undefined) return null;
+  const privateKeyPem = readSecret(env, 'GITHUB_APP_PRIVATE_KEY');
+  const webhookSecret = readSecret(env, 'GITHUB_WEBHOOK_SECRET');
+  if (!data.GITHUB_APP_SLUG || !privateKeyPem || !webhookSecret) {
+    throw new Error('GitHub App configuration is incomplete: GITHUB_APP_ID needs GITHUB_APP_SLUG, GITHUB_APP_PRIVATE_KEY_FILE and GITHUB_WEBHOOK_SECRET_FILE');
+  }
+  if (webhookSecret.length < 20) throw new Error('GITHUB_WEBHOOK_SECRET must be at least 20 characters');
+  return { appId: data.GITHUB_APP_ID, slug: data.GITHUB_APP_SLUG, apiUrl: data.GITHUB_API_URL.replace(/\/$/, ''), privateKeyPem, webhookSecret };
+}
 
 export const APP_CONFIG = Symbol('APP_CONFIG');
 
@@ -125,5 +154,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     tokenSigningKeyPem: required(env, 'TOKEN_SIGNING_KEY'),
     serviceTokens,
     evidenceSigningKey: required(env, 'EVIDENCE_SIGNING_KEY'),
+    github: githubConfig(env, parsed.data),
   };
 }

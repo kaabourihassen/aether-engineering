@@ -260,6 +260,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/github/installations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sync and list the GitHub App installations (IN-74) */
+        get: operations["Github.list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/github/installations/{installationId}/repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List an installation's repositories (IN-74) */
+        get: operations["Github.repositories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health": {
         parameters: {
             query?: never;
@@ -372,8 +406,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Register a repository (IN-12) */
-        post: operations["Projects.registerRepository"];
+        /** Connect a GitHub repository (IN-74) or register a local one (IN-12) */
+        post: operations["Repositories.connect"];
         delete?: never;
         options?: never;
         head?: never;
@@ -427,6 +461,75 @@ export interface paths {
         put?: never;
         /** Create a task */
         post: operations["Tasks.create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repositories/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a repository */
+        get: operations["Repositories.get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update a repository (If-Match: version) */
+        patch: operations["Repositories.update"];
+        trace?: never;
+    };
+    "/api/v1/repositories/{id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Disable a repository */
+        post: operations["Repositories.disable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repositories/{id}/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Enable a repository behind the branch-protection gate (IN-75) */
+        post: operations["Repositories.enable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repositories/{id}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Re-check a GitHub repository's branch protection (IN-75) */
+        post: operations["Repositories.verify"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1383,6 +1486,76 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    "Github.list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            installationId: number;
+                            accountLogin: string;
+                            accountType: string;
+                            permissions: {
+                                [key: string]: string;
+                            };
+                            events: string[];
+                            repositorySelection: string | null;
+                            suspendedAt: string | null;
+                            deletedAt: string | null;
+                            /** Format: date-time */
+                            createdAt: string;
+                            /** Format: date-time */
+                            updatedAt: string;
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Github.repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                installationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            githubRepoId: number;
+                            fullName: string;
+                            defaultBranch: string;
+                            private: boolean;
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     "Health.health": {
         parameters: {
             query?: never;
@@ -1660,7 +1833,7 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
-    "Projects.registerRepository": {
+    "Repositories.connect": {
         parameters: {
             query?: never;
             header?: never;
@@ -1672,6 +1845,12 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    installationId: number;
+                    githubRepoId: number;
+                    executionProfile?: {
+                        [key: string]: unknown;
+                    };
+                } | {
                     fullName: string;
                     defaultBranch: string;
                     /** @default true */
@@ -1712,6 +1891,15 @@ export interface operations {
                         /** Format: date-time */
                         updatedAt: string;
                         version: number;
+                        /** @enum {string} */
+                        source: "local" | "github";
+                        protection: {
+                            protected: boolean;
+                            findings: string[];
+                            /** Format: date-time */
+                            checkedAt: string;
+                        } | null;
+                        protectionOverrideApprovalId: string | null;
                     };
                 };
             };
@@ -1990,6 +2178,301 @@ export interface operations {
                         /** Format: date-time */
                         updatedAt: string;
                         version: number;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Repositories.get": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: uuid */
+                        projectId: string;
+                        installationId: string | null;
+                        githubRepoId: number | null;
+                        fullName: string;
+                        defaultBranch: string;
+                        enabled: boolean;
+                        protectedBranches: string[];
+                        branchProtectionVerifiedAt: string | null;
+                        executionProfile: {
+                            [key: string]: unknown;
+                        };
+                        sensitivePaths: string[];
+                        cloneUrl: string | null;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        version: number;
+                        /** @enum {string} */
+                        source: "local" | "github";
+                        protection: {
+                            protected: boolean;
+                            findings: string[];
+                            /** Format: date-time */
+                            checkedAt: string;
+                        } | null;
+                        protectionOverrideApprovalId: string | null;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Repositories.update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    executionProfile?: {
+                        [key: string]: unknown;
+                    };
+                    sensitivePaths?: string[];
+                    protectedBranches?: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: uuid */
+                        projectId: string;
+                        installationId: string | null;
+                        githubRepoId: number | null;
+                        fullName: string;
+                        defaultBranch: string;
+                        enabled: boolean;
+                        protectedBranches: string[];
+                        branchProtectionVerifiedAt: string | null;
+                        executionProfile: {
+                            [key: string]: unknown;
+                        };
+                        sensitivePaths: string[];
+                        cloneUrl: string | null;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        version: number;
+                        /** @enum {string} */
+                        source: "local" | "github";
+                        protection: {
+                            protected: boolean;
+                            findings: string[];
+                            /** Format: date-time */
+                            checkedAt: string;
+                        } | null;
+                        protectionOverrideApprovalId: string | null;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Repositories.disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: uuid */
+                        projectId: string;
+                        installationId: string | null;
+                        githubRepoId: number | null;
+                        fullName: string;
+                        defaultBranch: string;
+                        enabled: boolean;
+                        protectedBranches: string[];
+                        branchProtectionVerifiedAt: string | null;
+                        executionProfile: {
+                            [key: string]: unknown;
+                        };
+                        sensitivePaths: string[];
+                        cloneUrl: string | null;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        version: number;
+                        /** @enum {string} */
+                        source: "local" | "github";
+                        protection: {
+                            protected: boolean;
+                            findings: string[];
+                            /** Format: date-time */
+                            checkedAt: string;
+                        } | null;
+                        protectionOverrideApprovalId: string | null;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Repositories.enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    overrideApprovalId?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: uuid */
+                        projectId: string;
+                        installationId: string | null;
+                        githubRepoId: number | null;
+                        fullName: string;
+                        defaultBranch: string;
+                        enabled: boolean;
+                        protectedBranches: string[];
+                        branchProtectionVerifiedAt: string | null;
+                        executionProfile: {
+                            [key: string]: unknown;
+                        };
+                        sensitivePaths: string[];
+                        cloneUrl: string | null;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        version: number;
+                        /** @enum {string} */
+                        source: "local" | "github";
+                        protection: {
+                            protected: boolean;
+                            findings: string[];
+                            /** Format: date-time */
+                            checkedAt: string;
+                        } | null;
+                        protectionOverrideApprovalId: string | null;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Repositories.verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: uuid */
+                        projectId: string;
+                        installationId: string | null;
+                        githubRepoId: number | null;
+                        fullName: string;
+                        defaultBranch: string;
+                        enabled: boolean;
+                        protectedBranches: string[];
+                        branchProtectionVerifiedAt: string | null;
+                        executionProfile: {
+                            [key: string]: unknown;
+                        };
+                        sensitivePaths: string[];
+                        cloneUrl: string | null;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        version: number;
+                        /** @enum {string} */
+                        source: "local" | "github";
+                        protection: {
+                            protected: boolean;
+                            findings: string[];
+                            /** Format: date-time */
+                            checkedAt: string;
+                        } | null;
+                        protectionOverrideApprovalId: string | null;
                     };
                 };
             };

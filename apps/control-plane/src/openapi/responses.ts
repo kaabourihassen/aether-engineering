@@ -42,6 +42,18 @@ export const RepositoryResponse = z.strictObject({
   id, projectId: id, installationId: id.nullable(), githubRepoId: z.number().nullable(), fullName: z.string(), defaultBranch: z.string(),
   enabled: z.boolean(), protectedBranches: z.array(z.string()), branchProtectionVerifiedAt: ts.nullable(), executionProfile: json,
   sensitivePaths: z.array(z.string()), cloneUrl: z.string().nullable(), createdAt: ts, updatedAt: ts, version: z.number().int(),
+  // M4a (IN-74, IN-75)
+  source: z.enum(['local', 'github']),
+  protection: z.strictObject({ protected: z.boolean(), findings: z.array(z.string()), checkedAt: ts }).nullable(),
+  protectionOverrideApprovalId: id.nullable(),
+});
+export const GithubInstallationResponse = z.strictObject({
+  id, installationId: z.number().int(), accountLogin: z.string(), accountType: z.string(), permissions: z.record(z.string(), z.string()),
+  events: z.array(z.string()), repositorySelection: z.string().nullable(), suspendedAt: ts.nullable(), deletedAt: ts.nullable(),
+  createdAt: ts, updatedAt: ts,
+});
+export const GithubRepositoryResponse = z.strictObject({
+  githubRepoId: z.number().int(), fullName: z.string(), defaultBranch: z.string(), private: z.boolean(),
 });
 export const RequirementDocumentResponse = z.strictObject({
   id, projectId: id, revision: z.number().int(), title: z.string(), bodyMd: z.string(),

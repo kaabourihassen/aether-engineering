@@ -70,12 +70,18 @@ services:
       RUNTIME_SERVICE_TOKEN_FILE: /run/secrets/runtime_service_token
       EXECUTOR_SERVICE_TOKEN_FILE: /run/secrets/executor_service_token
       EVIDENCE_SIGNING_KEY_FILE: /run/secrets/evidence_signing_key
+      # M4a (IN-72): the GitHub App. Unset GITHUB_APP_ID = no GitHub (local repositories only). Key and webhook secret
+      # exist only in this service (doc 10 §3).
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
+      GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github_app_private_key
+      GITHUB_WEBHOOK_SECRET_FILE: /run/secrets/github_webhook_secret
       RUN_HEARTBEAT_INTERVAL_SECONDS: ${RUN_HEARTBEAT_INTERVAL_SECONDS:-5}
       RUN_LEASE_SECONDS: ${RUN_LEASE_SECONDS:-20}
       REAPER_INTERVAL_MS: ${REAPER_INTERVAL_MS:-5000}
       # IN-24: one variable for both services: searches only compare vectors of this model.
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-large-en-v1.5}
-    secrets: [db_app_password, redis_password, kek, token_signing_key, runtime_service_token, executor_service_token, evidence_signing_key]
+    secrets: [db_app_password, redis_password, kek, token_signing_key, runtime_service_token, executor_service_token, evidence_signing_key, github_app_private_key, github_webhook_secret]
     ports: ["127.0.0.1:${AETHER_HTTP_PORT:-3000}:3000"]
     networks: [edge, core]
     depends_on:
@@ -277,3 +283,5 @@ secrets:
   egress_admin_token: { file: ./secrets/egress_admin_token }
   anthropic_api_key: { file: ./secrets/anthropic_api_key }
   claude_code_oauth_token: { file: ./secrets/claude_code_oauth_token }
+  github_app_private_key: { file: ./secrets/github_app_private_key }
+  github_webhook_secret: { file: ./secrets/github_webhook_secret }

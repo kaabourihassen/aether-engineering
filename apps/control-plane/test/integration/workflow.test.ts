@@ -5,6 +5,7 @@ import type { TaskRow } from '../../src/database/schema.js';
 import { OutboxRelay } from '../../src/outbox/outbox.relay.js';
 import { OutboxService } from '../../src/outbox/outbox.service.js';
 import { ProjectsService } from '../../src/projects/projects.service.js';
+import { RepositoriesService } from '../../src/repositories/repositories.service.js';
 import { TasksService } from '../../src/tasks/tasks.service.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
 import { createOwner, type Infra, OWNER, startApp, startInfra, type TestApp } from './harness.js';
@@ -29,7 +30,7 @@ beforeAll(async () => {
   tasksSvc = t.app.get(TasksService);
   const projects = t.app.get(ProjectsService);
   projectId = (await projects.create({ key: 'WF', name: 'Workflow' }, po)).id;
-  repoId = (await projects.registerRepository(projectId, { fullName: 'acme/wf', defaultBranch: 'main', enabled: true }, po)).id;
+  repoId = (await t.app.get(RepositoriesService).connect(projectId, { fullName: 'acme/wf', defaultBranch: 'main', enabled: true }, po)).id;
 });
 afterAll(async () => {
   await t?.close();
