@@ -11,7 +11,10 @@ import { TasksService } from '../../src/tasks/tasks.service.js';
 import { loadFacts } from '../../src/workflow/facts-loader.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
 import { WorkspacesService } from '../../src/workspaces/workspaces.service.js';
-import { createOwner, type Infra, OWNER, startApp, startInfra, type TestApp } from './harness.js';
+import { AgentRegistryService } from '../../src/agents/agent-registry.service.js';
+import { WorkflowHooks } from '../../src/workflow/policy-hooks.js';
+import { bearer, createOwner, type Infra, OWNER, startApp, startInfra, type TestApp, usage } from './harness.js';
+import { claim } from './runtime-sim.js';
 
 /**
  * M3e (IN-63, IN-64): developer runs and the evidence T4/T5 are judged on. The executor is a fake: provisioning
@@ -147,5 +150,129 @@ describe('T5 evidence (IN-63)', () => {
     const ws = await workspaceOf(task.id);
     gitState[ws.id] = 'down';
     expect(await t.app.get(WorkspacesService).refreshHead(task.id)).toBeNull();
+  });
+});
+
+// ───────────── Task 2: activation, T4 on claim, completion (IN-64) ─────────────
+
+const implementationRuns = (taskId: string) =>
+  q<{ id: string; status: string; agent_key: string; input: Record<string, unknown>; error: { code?: string } | null }>(
+    "SELECT * FROM agent_runs WHERE task_id = $1 AND purpose = 'implementation' ORDER BY queued_at, id", [taskId]);
+const taskRow = async (taskId: string) => (await q<{ status: string; version: number; blocked_reason: string | null }>('SELECT * FROM tasks WHERE id = $1', [taskId]))[0]!;
+
+async function readyWorkspaceTask(): Promise<{ task: TaskRow; workspaceId: string }> {
+  const task = await assignedTask();
+  await relay();
+  const ws = await workspaceOf(task.id);
+  expect(ws.status).toBe('READY');
+  return { task, workspaceId: ws.id };
+}
+
+function report(taskId: string, headSha: string): Record<string, unknown> {
+  return {
+    taskId, branch: 'aether/x', headSha, objective: 'Build it', summary: 'Built it', filesChanged: [], technicalDecisions: [],
+    testsExecuted: [], acceptanceCriteria: [], addressedFindings: [], knownLimitations: [], newDependencies: [],
+  };
+}
+
+async function finish(runId: string, token: string, status: 'succeeded' | 'needs_human', output?: Record<string, unknown>) {
+  return t.http.post(`/internal/v1/runs/${runId}/complete`).set(bearer(token)).send({
+    schemaVersion: '1', status, handoffs: [], escalations: [], usage: usage(10),
+    ...(output ? { output, outputSchema: 'outputs/ImplementationReport@1' } : {}),
+    ...(status === 'needs_human' ? { error: { class: 'LIMIT_EXCEEDED', code: 'MAX_STEPS', message: 'exceeded 80 steps' } } : {}),
+  });
+}
+
+describe('developer runs (IN-64)', () => {
+  it('test_activation_is_single_under_both_triggers: one implementation run with the task, criteria and workspace', async () => {
+    const { task, workspaceId } = await readyWorkspaceTask();
+    const hooks = t.app.get(WorkflowHooks);
+    const db = t.app.get<Db>(DB);
+    await Promise.all([1, 2, 3].map(() => db.transaction((tx) => hooks.workspaceReady(tx, task.id))));
+    const runs = await implementationRuns(task.id);
+    expect(runs).toHaveLength(1);
+    const [criterion] = await q<{ id: string }>('SELECT id FROM acceptance_criteria WHERE task_id = $1', [task.id]);
+    expect(runs[0]).toMatchObject({ status: 'QUEUED', agent_key: 'backend-developer' });
+    expect(runs[0]!.input).toMatchObject({
+      taskId: task.id, title: 'Build it', deliveryMode: 'local',
+      criteria: [{ id: criterion!.id, ref: 'AC1', text: 'works' }],
+      workspace: { id: workspaceId, baseRef: 'main' },
+      context: { task: { key: task.key, title: 'Build it' }, repository: { full_name: expect.stringMatching(/^acme\/dv/) } },
+    });
+  });
+
+  it('claim applies T4; completion with green evidence → IMPLEMENTATION_COMPLETE', async () => {
+    const { task, workspaceId } = await readyWorkspaceTask();
+    const [run] = await implementationRuns(task.id);
+    const token = await claim(t, run!.id);
+    expect((await taskRow(task.id)).status).toBe('IN_PROGRESS');
+    expect(await q("SELECT 1 FROM audit.events WHERE action = 'task.transitioned' AND subject_id = $1 AND data->>'transition' = 'T4'", [task.id])).toHaveLength(1);
+    gitState[workspaceId] = { headSha: H, ahead: 1, dirty: false };
+    await testRun(workspaceId, 'unit', H);
+    await testRun(workspaceId, 'lint', H);
+    const done = await finish(run!.id, token, 'succeeded', report(task.id, H));
+    expect(done.status, JSON.stringify(done.body)).toBe(200);
+    expect((await implementationRuns(task.id))[0]!.status).toBe('SUCCEEDED');
+    expect((await taskRow(task.id)).status).toBe('IMPLEMENTATION_COMPLETE');
+  });
+
+  it('completion without evidence → run FAILED IMPLEMENTATION_INCOMPLETE, task BLOCKED', async () => {
+    const { task, workspaceId } = await readyWorkspaceTask();
+    const [run] = await implementationRuns(task.id);
+    const token = await claim(t, run!.id);
+    gitState[workspaceId] = { headSha: H2, ahead: 1, dirty: false }; // no test run on H2
+    await finish(run!.id, token, 'succeeded', report(task.id, H2));
+    const [after] = await implementationRuns(task.id);
+    expect(after).toMatchObject({ status: 'FAILED', error: { code: 'IMPLEMENTATION_INCOMPLETE' } });
+    const row = await taskRow(task.id);
+    expect(row.status).toBe('BLOCKED');
+    expect(row.blocked_reason).toMatch(/IMPLEMENTATION_INCOMPLETE/);
+  });
+
+  it('executor unable to report the head → run FAILED EXECUTOR_UNAVAILABLE, task BLOCKED, T5 not judged', async () => {
+    const { task, workspaceId } = await readyWorkspaceTask();
+    const [run] = await implementationRuns(task.id);
+    const token = await claim(t, run!.id);
+    gitState[workspaceId] = 'down';
+    await finish(run!.id, token, 'succeeded', report(task.id, H));
+    expect((await implementationRuns(task.id))[0]).toMatchObject({ status: 'FAILED', error: { class: 'TRANSIENT_INFRA', code: 'EXECUTOR_UNAVAILABLE' } });
+    expect((await taskRow(task.id)).status).toBe('BLOCKED');
+  });
+
+  it('an invalid report fails the run OUTPUT_SCHEMA_VIOLATION', async () => {
+    const { task } = await readyWorkspaceTask();
+    const [run] = await implementationRuns(task.id);
+    const token = await claim(t, run!.id);
+    await finish(run!.id, token, 'succeeded', { summary: 'no' });
+    expect((await implementationRuns(task.id))[0]).toMatchObject({ status: 'FAILED', error: { code: 'REPORT_INVALID' } });
+    expect((await taskRow(task.id)).status).toBe('BLOCKED');
+  });
+
+  it('needs_human run → task BLOCKED; PO unblock (T22 → IN_PROGRESS) starts implementation run #2', async () => {
+    const { task } = await readyWorkspaceTask();
+    const [run] = await implementationRuns(task.id);
+    const token = await claim(t, run!.id);
+    await finish(run!.id, token, 'needs_human');
+    const blocked = await taskRow(task.id);
+    expect(blocked.status).toBe('BLOCKED');
+    expect(blocked.blocked_reason).toMatch(/MAX_STEPS/);
+    await t.app.get(WorkflowService).transition({ taskId: task.id, to: 'IN_PROGRESS', actor: po, expectedVersion: blocked.version, reason: 'try again' });
+    const runs = await implementationRuns(task.id);
+    expect(runs.map((r) => r.status)).toEqual(['NEEDS_HUMAN', 'QUEUED']);
+  });
+
+  it('a developer agent disabled after assignment → no run, workflow.activation_skipped audit', async () => {
+    const registry = t.app.get(AgentRegistryService);
+    const task = await assignedTask();
+    await registry.setEnabled('backend-developer', false, po);
+    try {
+      await relay(); // the workspace becomes READY: activation is attempted
+      expect((await workspaceOf(task.id)).status).toBe('READY');
+      expect(await implementationRuns(task.id)).toHaveLength(0);
+      const [audit] = await q<{ data: Record<string, unknown> }>("SELECT data FROM audit.events WHERE action = 'workflow.activation_skipped' ORDER BY seq DESC LIMIT 1");
+      expect(audit?.data).toMatchObject({ agentKey: 'backend-developer', purpose: 'implementation' });
+    } finally {
+      await registry.setEnabled('backend-developer', true, po);
+    }
   });
 });

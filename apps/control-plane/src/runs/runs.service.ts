@@ -281,6 +281,7 @@ export class RunsService {
         : await this.setStatus(tx, run, 'CLAIMED', { workerId, leaseExpiresAt, claimedAt: now });
       if (!reclaim) {
         await this.audit.append(tx, { actor: { type: 'service', service: 'agent_runtime' }, action: 'run.claimed', subject: { type: 'agent_run', id: runId }, data: { workerId, attempt: run.attempt } });
+        await this.notifyClaimed(tx, updated);
       }
       const { token } = await this.issueToken(updated);
       const pricing = await this.pricingFor(updated, tx);
@@ -464,6 +465,9 @@ export class RunsService {
   }
 
   async complete(cap: VerifiedCapability, runId: string, result: AgentRunResult): Promise<AgentRunRow> {
+    // IN-64: network work a completing hook depends on (the executor's head) happens before the transaction.
+    const [current] = await this.db.select().from(agentRuns).where(eq(agentRuns.id, runId));
+    if (current && isActive(current.status)) await this.hooks.beforeComplete(current, result);
     return retryOnConflict(() => this.db.transaction(async (tx) => {
       const run = await this.lock(tx, runId);
       this.assertCapabilityFor(cap, run);
@@ -543,6 +547,20 @@ export class RunsService {
    * Run-completed hooks for a run that reached a final status, wherever that happened (complete, fail, cancel, reaper
    * escalation; review C1). The status is already decided: a hook's 4xx is audited, never turned into a failed call.
    */
+  /** Run-claimed hooks (IN-64: T4). A hook's 4xx is audited; the claim stands. */
+  private async notifyClaimed(tx: Tx, run: AgentRunRow): Promise<void> {
+    try {
+      await tx.transaction((sp) => this.hooks.runClaimed(sp, run));
+    } catch (e) {
+      const refusal = clientRefusal(e);
+      if (!refusal) throw e;
+      await this.audit.append(tx, {
+        actor: { type: 'system', component: 'workflow' }, action: 'workflow.hook_failed', projectId: run.projectId ?? undefined,
+        subject: { type: 'agent_run', id: run.id }, data: { status: run.status, code: refusal.code, message: refusal.message },
+      });
+    }
+  }
+
   async notifyCompleted(tx: Tx, run: AgentRunRow): Promise<void> {
     try {
       await tx.transaction((sp) => this.hooks.runCompleted(sp, run));

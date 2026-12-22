@@ -28,6 +28,7 @@ export interface ContractTypes {
   ProjectPlan: T.ProjectPlan;
   ArchitectureProposal: T.ArchitectureProposal;
   TaskBreakdown: T.TaskBreakdown;
+  ImplementationReport: T.ImplementationReport;
   MemoryChunksUpsert: T.MemoryChunksUpsert;
   MemoryIndexJob: T.MemoryIndexJob;
   MemoryDocumentBody: T.MemoryDocumentBody;
