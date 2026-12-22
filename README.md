@@ -110,9 +110,28 @@ Everything lives in the `aether-data` volume, mounted in the executor at `/var/l
 | `sources/` | Seeded source repositories |
 | `mirrors/<repository id>.git` | One bare mirror per repository |
 | `workspaces/<workspace id>` | One worktree per task |
-| `caches/`, `artifacts/` | Used from M3b on |
+| `caches/<project id>/{npm,pip,uv}` | Package caches, mounted only in that project's install containers |
+| `artifacts/<yyyy>/<mm>/<sha256>` | Command output and egress logs (redacted, content-addressed) |
 
 To look inside, run `docker compose -f infra/compose/docker-compose.yml exec executor ls /var/lib/aether/workspaces`. A sandbox mounts only its own worktree (a volume subpath) at `/workspace`. It runs as uid 10001 with a read-only root filesystem, no capabilities, no network, and limits of 4 GiB, 2 CPUs and 512 processes.
+
+Agents run commands with `POST /v1/workspaces/{id}/exec` on the executor, using their run's capability token:
+
+```json
+{ "argv": ["npm", "test"], "phase": "test" }
+```
+
+- **Argv only.** A shell (`sh -c`) needs `"allowShell": true` in the execution profile.
+- **Allowlist per phase:**
+  - `install` runs the profile's lockfile-respecting install command;
+  - `test` and `build` run suites, `node`, `npm run <script>` and similar;
+  - `tool` runs read-only tools such as `ls`, `cat`, `rg` and `sed -n`.
+- **Never allowed:** `git`, `curl`, `sudo` and similar.
+- **Network:** only installs have one. They go through `egress-proxy`, which reaches `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org` and the profile's `egressAllowlist`, and logs every request.
+- **Results:**
+  - exit code, timing, and each stream truncated at 2 MiB;
+  - full output (and the egress log) stored as artifacts;
+  - a command over its timeout (test 600 s, install 900 s, tool 60 s) is killed with its container.
 
 ## Test
 
@@ -122,4 +141,7 @@ make test-integration   # Testcontainers (Postgres + Redis) + the real Python ru
 make lint typecheck codegen-check
 # sandbox checks against a real daemon, through a docker-socket-proxy published on 127.0.0.1:23750 (see the CI job executor-docker)
 DOCKER_HOST=tcp://127.0.0.1:23750 uv run pytest -m docker services/executor
+# plus the install-phase checks, with an egress proxy container (aether/egress-proxy:dev) whose admin port is on 127.0.0.1:23129
+DOCKER_HOST=tcp://127.0.0.1:23750 EGRESS_TEST_ADMIN_URL=http://127.0.0.1:23129 EGRESS_TEST_ADMIN_TOKEN=<its token> \
+  EGRESS_TEST_CONTAINER=<its container name> uv run pytest -m docker services/executor
 ```
