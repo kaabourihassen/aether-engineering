@@ -536,6 +536,14 @@ class ArtifactRef(BaseModel):
     )
     sha256: Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
     size_bytes: Annotated[int, Field(alias="sizeBytes", ge=0)]
+    storage_path: Annotated[
+        str,
+        Field(
+            alias="storagePath",
+            description="Where the executor's store holds it, relative to the data volume (content-addressed, so possibly an earlier month than the run).",
+            pattern="^artifacts/[0-9]{4}/[0-9]{2}/[0-9a-f]{64}$",
+        ),
+    ]
 
 
 class Artifacts1(BaseModel):

@@ -111,8 +111,15 @@ async def run_suite_record(
     )
 
     def ref(sha: str) -> dict[str, Any]:
+        # Review I2: the store reuses a file from whatever month it was first written; record where it really is.
         path = artifacts.path(sha)
-        return {"sha256": sha, "sizeBytes": path.stat().st_size if path else 0}
+        if path is None:
+            raise Upstream(f"artifact {sha} is missing from the store")
+        return {
+            "sha256": sha,
+            "sizeBytes": path.stat().st_size,
+            "storagePath": path.relative_to(artifacts.root.parent).as_posix(),
+        }
 
     record: dict[str, Any] = {
         "id": str(uuid.uuid4()),

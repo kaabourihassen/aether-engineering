@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
@@ -153,14 +154,23 @@ def test_unknown_fields_and_bad_bodies_are_invalid_input(client: tuple[TestClien
 class FakeSandbox:
     """Stands in for SandboxManager: records calls; `paused` notes what ran while paused."""
 
-    def __init__(self) -> None:
+    def __init__(self, storage: Storage | None = None) -> None:
+        self.storage = storage
         self.runs: list[dict[str, object]] = []
         self.paused_during: list[str] = []
         self.is_paused = False
         self.removed_runs: list[str] = []
         self.removed_workspaces: list[str] = []
         self.events: list[str] = []
-        self.on_run: Callable[[str], None] | None = None
+        self.on_run: Callable[[str], object] | None = None
+
+    def _artifacts(self) -> dict[str, str]:
+        if self.storage is None:
+            return {"stdout": "a" * 64, "stderr": "b" * 64}
+        from aether_executor.artifacts import ArtifactStore
+
+        store = ArtifactStore(self.storage)
+        return {"stdout": store.put(b"1 passing\n"), "stderr": store.put(b"")}
 
     def image_for(self, profile: object) -> str:
         return "aether/sandbox-node:0.1.0"
@@ -170,7 +180,9 @@ class FakeSandbox:
 
         self.runs.append({"wid": workspace_id, "run": run_id, "decision": decision, **kw})
         if self.on_run is not None:
-            self.on_run(workspace_id)
+            maybe = self.on_run(workspace_id)
+            if inspect.isawaitable(maybe):
+                await maybe
         return ExecResult.model_validate(
             {
                 "exitCode": 0,
@@ -180,7 +192,7 @@ class FakeSandbox:
                 "timedOut": False,
                 "durationMs": 12,
                 "commandRunId": new_id(),
-                "artifacts": {"stdout": "a" * 64, "stderr": "b" * 64},
+                "artifacts": self._artifacts(),
             }
         )
 
@@ -212,7 +224,7 @@ class FakeSandbox:
 def sandboxed(tmp_path: Path) -> Iterator[tuple[TestClient, Storage, FakeSandbox, str]]:
     settings = Settings(DATA_ROOT=tmp_path / "aether", WORKER_ID="executor-test")
     http = httpx.AsyncClient(base_url="http://cp", transport=httpx.MockTransport(control_plane))
-    fake = FakeSandbox()
+    fake = FakeSandbox(Storage(settings.data_root))
     app = create_app(
         settings,
         start_heartbeats=False,
@@ -501,7 +513,7 @@ def suite_auth(wid: str, run_id: str | None = None) -> dict[str, str]:
 def test_run_suite_posts_a_signed_record(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
     from aether_executor.evidence import sign
 
-    c, _, fake, wid = sandboxed
+    c, storage, fake, wid = sandboxed
     run_id = new_id()
     base = c.post(f"/v1/workspaces/{wid}/git:status", json={}, headers=exec_auth(wid, tools=["ws.git_status"]))
     resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid, run_id))
@@ -519,6 +531,9 @@ def test_run_suite_posts_a_signed_record(sandboxed: tuple[TestClient, Storage, F
     assert (record["dirty"], record["scriptsChanged"], record["exitCode"]) == (False, False, 0)
     assert record["headSha"] == base.json()["headSha"]
     assert record["sandboxImage"] == "aether/sandbox-node:0.1.0"
+    for ref in record["artifacts"].values():  # review I2: the real stored path, whatever month it was first written
+        assert (storage.root / ref["storagePath"]).is_file()
+        assert ref["storagePath"].endswith(ref["sha256"])
     [call] = fake.runs
     assert call["decision"].argv == ["npm", "test"] and call["decision"].timeout_s == 120 and call["phase"] == "test"
 
@@ -562,3 +577,37 @@ def test_run_suite_evidence_post_failure_is_502(sandboxed: tuple[TestClient, Sto
     assert (
         c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid)).status_code == 502
     )
+
+
+def test_run_suite_refuses_mutations_while_it_runs(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    """Review C2: a write mid-suite, restored before the end, must not yield a clean passing record."""
+    c, storage, fake, wid = sandboxed
+    statuses: dict[str, int] = {}
+    original = (storage.workspace(wid) / "README.md").read_text(encoding="utf-8")
+    tools = ["ws.write", "ws.exec", "ws.git_commit", "qa.run_suite"]
+    both = {"Authorization": f"Bearer {capability(new_id(), wsp=wid, tools=tools, tsk=new_id())}"}
+
+    async def meddle(w: str) -> None:
+        transport = httpx.ASGITransport(app=c.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://executor") as h:
+            base = f"/v1/workspaces/{w}"
+            fake_test = {"path": "README.md", "content": "faked\n"}
+            statuses["write"] = (await h.post(f"{base}/files:write", json=fake_test, headers=both)).status_code
+            restore = {"path": "README.md", "content": original}
+            statuses["restore"] = (await h.post(f"{base}/files:write", json=restore, headers=both)).status_code
+            patch = {"unifiedDiff": "diff --git a/x b/x\n"}
+            statuses["patch"] = (await h.post(f"{base}/files:patch", json=patch, headers=both)).status_code
+            run = {"argv": ["node", "-e", "1"], "phase": "test"}
+            statuses["exec"] = (await h.post(f"{base}/exec", json=run, headers=both)).status_code
+            msg = {"message": "x"}
+            statuses["commit"] = (await h.post(f"{base}/git:commit", json=msg, headers=both)).status_code
+            suite = {"suite": "unit"}
+            statuses["suite"] = (await h.post(f"{base}/qa:run-suite", json=suite, headers=both)).status_code
+
+    fake.on_run = meddle
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=both)
+    assert resp.status_code == 200, resp.text
+    assert statuses == {"write": 409, "restore": 409, "patch": 409, "exec": 409, "commit": 409, "suite": 409}
+    fake.on_run = None
+    after = c.post(f"/v1/workspaces/{wid}/files:write", json={"path": "N.md", "content": "n\n"}, headers=both)
+    assert after.status_code == 200

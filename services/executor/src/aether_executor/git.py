@@ -30,6 +30,9 @@ HARDENING = [
     "credential.helper=",
     "-c",
     "submodule.recurse=false",
+    # A nested repository's own config (filters, fsmonitor) runs when git checks a submodule for changes: never do.
+    "-c",
+    "diff.ignoreSubmodules=all",
 ]
 UPSTREAM_REFSPECS = ("+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*")
 

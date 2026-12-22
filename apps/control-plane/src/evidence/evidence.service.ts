@@ -40,12 +40,11 @@ export class EvidenceService {
       if (!ws || !run || run.taskId !== ws.taskId) {
         throw problems.forbidden('the run is not a run of the workspace\'s task');
       }
-      const month = record.startedAt.slice(0, 7).replace('-', '/');
       const artifact = (kind: 'stdout' | 'stderr') => {
         const ref = record.artifacts[kind];
         return {
           id: newId(), projectId: run.projectId, runId: record.runId, kind, mediaType: 'text/plain', sizeBytes: ref.sizeBytes,
-          sha256: ref.sha256, storagePath: `artifacts/${month}/${ref.sha256}`, redacted: true,
+          sha256: ref.sha256, storagePath: ref.storagePath, redacted: true, // where the executor's store holds it (signed)
         };
       };
       const [stdout, stderr] = [artifact('stdout'), artifact('stderr')];

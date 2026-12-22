@@ -188,14 +188,17 @@ class WorkspaceGit:
         tree = self.tree_args(wid)
         root = self._root(wid)
         async with self._commit_locks[wid]:
-            await self.git.run([*tree, "add", "-A", "--", *specs], cwd=root)
+            # `add` checks gitlinks already in the index for changes, which runs their config: leave them out.
+            gitlinks = await self._gitlinks(tree, root)
+            excludes = [f":(exclude,literal){p}" for p in gitlinks]
+            await self.git.run([*tree, "add", "-A", "--", *specs, *excludes], cwd=root)
             try:
                 entries = await self._staged(tree, root)
                 if not entries:
                     raise Conflict("nothing to commit")
                 check_staged(entries, max_file_bytes=self.max_file_bytes)
                 diff, cut = await self.git.capped(
-                    [*tree, "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "-U0"],
+                    [*tree, "diff", "--cached", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "-U0"],
                     cwd=root,
                     max_bytes=MAX_STAGED_DIFF_BYTES,
                 )
@@ -228,6 +231,17 @@ class WorkspaceGit:
                 stdin=text,
             )
             return await self.head(wid)
+
+    async def _gitlinks(self, tree: list[str], root: Path) -> list[str]:
+        raw, cut = await self.git.capped([*tree, "ls-files", "-s", "-z"], cwd=root, max_bytes=MAX_STATUS_BYTES)
+        if cut:
+            raise PolicyDenied("too many files in the index for one commit", reason="FILE_TOO_LARGE")
+        links = []
+        for entry in raw.split(b"\0"):
+            meta, _, path = entry.partition(b"\t")
+            if meta.startswith(b"160000 "):
+                links.append(path.decode("utf-8", "replace"))
+        return links
 
     async def _staged(self, tree: list[str], root: Path) -> list[StagedEntry]:
         raw, cut = await self.git.capped(

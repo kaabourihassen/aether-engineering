@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from .errors import PolicyDenied
 
 SYMLINK_MODE = "120000"
+GITLINK_MODE = "160000"
 SECRET_PATHS = (
     ".env",
     ".env.*",
@@ -56,6 +57,8 @@ def check_staged(entries: list[StagedEntry], *, max_file_bytes: int) -> None:
     for e in entries:
         if e.deleted:
             continue
+        if e.mode == GITLINK_MODE:
+            raise PolicyDenied(f"{e.path}: nested repositories (gitlinks) are not committed", reason="GITLINK")
         if ".git" in e.path.split("/"):
             raise PolicyDenied(f"{e.path}: changes under .git are not committed", reason="GIT_PATH")
         if e.mode == SYMLINK_MODE and _link_leaves_worktree(e.path, e.link_target or ""):

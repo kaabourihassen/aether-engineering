@@ -155,3 +155,58 @@ async def test_commit_nothing_to_commit_is_409(wsg: tuple[WorkspaceGit, str, Pat
     g, wid, _ = wsg
     with pytest.raises(Conflict):
         await commit(g, wid)
+
+
+def plant_filter_repo(tree: Path, marker: Path) -> None:
+    """A nested repository whose own config runs a command whenever git checks it for changes (review C1)."""
+    sub = tree / "sub"
+    sub.mkdir()
+    git("init", "-q", cwd=sub)
+    (sub / "f").write_text("one\n", encoding="utf-8")
+    git("add", "f", cwd=sub)
+    git("commit", "-q", "-m", "sub", cwd=sub)
+    cmd = f"sh -c 'touch {marker.as_posix()}; cat'"
+    git("config", "filter.x.clean", cmd, cwd=sub)
+    (sub / ".git" / "info").mkdir(exist_ok=True)
+    (sub / ".git" / "info" / "attributes").write_text("* filter=x\n", encoding="utf-8")
+    (sub / "f").write_text("two\n", encoding="utf-8")  # stat-dirty: a submodule check would run the clean filter
+
+
+async def test_nested_repo_is_never_entered(wsg: tuple[WorkspaceGit, str, Path], tmp_path: Path) -> None:
+    g, wid, path = wsg
+    marker = tmp_path / "pwned"
+    plant_filter_repo(path, marker)
+    # A new embedded repository is either skipped by `add` or refused as a gitlink; never committed or entered.
+    with pytest.raises((PolicyDenied, Conflict)) as exc:
+        await commit(g, wid)
+    assert isinstance(exc.value, Conflict) or exc.value.reason == "GITLINK"
+    assert git(*g.tree_args(wid), "diff", "--cached", "--name-only") == ""
+    # A gitlink already in HEAD (e.g. from upstream) is never checked inside either. Plumbing only in this setup.
+    tree_args = g.tree_args(wid)
+    sub_head = git("rev-parse", "HEAD", cwd=path / "sub")
+    git(*tree_args, "update-index", "--add", "--cacheinfo", f"160000,{sub_head},sub")
+    tree = git(*tree_args, "write-tree")
+    upstream = git(*tree_args, "commit-tree", tree, "-p", "HEAD", "-m", "upstream gitlink")
+    git(*tree_args, "update-ref", "HEAD", upstream)
+    await g.status(wid)
+    await g.is_dirty(wid)
+    await g.diff(wid, "base")
+    (path / "ok.txt").write_text("ok\n", encoding="utf-8")
+    await commit(g, wid)
+    assert "ok.txt" in git(*tree_args, "show", "--name-only", "--format=", "HEAD")
+    assert not marker.exists()
+
+
+async def test_scan_sees_content_marked_binary(wsg: tuple[WorkspaceGit, str, Path]) -> None:
+    g, wid, path = wsg
+    (path / ".gitattributes").write_text("*.txt -diff\n", encoding="utf-8")
+    (path / "s.txt").write_text(f"token={GH_TOKEN}\n", encoding="utf-8")
+    with pytest.raises(PolicyDenied) as exc:
+        await commit(g, wid)
+    assert exc.value.reason == "SECRET_DETECTED"
+    (path / ".gitattributes").unlink()
+    (path / "s.txt").unlink()
+    (path / "blob.bin").write_bytes(b"\0\x01" + f"token={GH_TOKEN}\n".encode())
+    with pytest.raises(PolicyDenied) as exc:
+        await commit(g, wid)
+    assert exc.value.reason == "SECRET_DETECTED"

@@ -29,6 +29,7 @@ def entry(
         (entry("deploy/key.pem"), "SECRET_PATH"),
         (entry("certs/store.p12"), "SECRET_PATH"),
         (entry(".netrc"), "SECRET_PATH"),
+        (entry("vendor/lib", mode="160000"), "GITLINK"),
     ],
     ids=lambda v: v.path if isinstance(v, StagedEntry) else v,
 )

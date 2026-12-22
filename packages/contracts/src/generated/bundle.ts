@@ -1007,7 +1007,8 @@ export const contractsBundle = {
       "additionalProperties": false,
       "required": [
         "sha256",
-        "sizeBytes"
+        "sizeBytes",
+        "storagePath"
       ],
       "properties": {
         "sha256": {
@@ -1016,6 +1017,11 @@ export const contractsBundle = {
         "sizeBytes": {
           "type": "integer",
           "minimum": 0
+        },
+        "storagePath": {
+          "type": "string",
+          "pattern": "^artifacts/[0-9]{4}/[0-9]{2}/[0-9a-f]{64}$",
+          "description": "Where the executor's store holds it, relative to the data volume (content-addressed, so possibly an earlier month than the run)."
         }
       }
     },

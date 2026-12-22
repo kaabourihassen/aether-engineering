@@ -57,7 +57,11 @@ function record(workspaceId: string, runId: string, over: Partial<TestRunRecord>
     id: randomUUID(), workspaceId, runId, headSha: HEAD, suite: 'unit', argv: ['npm', 'test'],
     sandboxImage: 'aether/sandbox-node:0.1.0', startedAt: '2026-12-22T10:11:12.345Z', durationMs: 1234, exitCode: 0,
     timedOut: false, dirty: false, scriptsChanged: false,
-    artifacts: { stdout: { sha256: 'b'.repeat(64), sizeBytes: 120 }, stderr: { sha256: 'c'.repeat(64), sizeBytes: 0 } },
+    artifacts: {
+      // Review I2: stored in an earlier month than the run (content-addressed reuse); the record's path is kept.
+      stdout: { sha256: 'b'.repeat(64), sizeBytes: 120, storagePath: `artifacts/2026/12/${'b'.repeat(64)}` },
+      stderr: { sha256: 'c'.repeat(64), sizeBytes: 0, storagePath: `artifacts/2026/11/${'c'.repeat(64)}` },
+    },
     ...over,
   };
   delete (unsigned as Partial<TestRunRecord>).executorSignature;
@@ -86,7 +90,7 @@ describe('POST /internal/v1/evidence/test-runs (doc 11 §8, TH6)', () => {
       'SELECT a.* FROM artifacts a JOIN test_runs tr ON a.id IN (tr.stdout_artifact_id, tr.stderr_artifact_id) WHERE tr.id = $1 ORDER BY a.kind',
       [r.id]);
     expect(artifacts).toEqual([
-      expect.objectContaining({ kind: 'stderr', sha256: 'c'.repeat(64), size_bytes: '0', storage_path: `artifacts/2026/12/${'c'.repeat(64)}`, redacted: true, project_id: s.projectId, run_id: s.runId, media_type: 'text/plain' }),
+      expect.objectContaining({ kind: 'stderr', sha256: 'c'.repeat(64), size_bytes: '0', storage_path: `artifacts/2026/11/${'c'.repeat(64)}`, redacted: true, project_id: s.projectId, run_id: s.runId, media_type: 'text/plain' }),
       expect.objectContaining({ kind: 'stdout', sha256: 'b'.repeat(64), size_bytes: '120', storage_path: `artifacts/2026/12/${'b'.repeat(64)}`, redacted: true }),
     ]);
     const audit = await q<{ action: string }>(`SELECT action FROM audit.events WHERE subject_id = $1`, [r.id]);

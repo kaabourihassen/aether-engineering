@@ -1492,6 +1492,10 @@ export interface RunSuiteRequest {
 export interface ArtifactRef {
   sha256: Sha256;
   sizeBytes: number;
+  /**
+   * Where the executor's store holds it, relative to the data volume (content-addressed, so possibly an earlier month than the run).
+   */
+  storagePath: string;
 }
 /**
  * Evidence (doc 07 §6, doc 11 §8): made by the executor from the real process result and HMAC-SHA256-signed over its canonical JSON without executorSignature. dirty=true is not acceptable as evidence.
