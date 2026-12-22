@@ -73,6 +73,7 @@ class Reconciler:
         orphans = [
             await self._orphan(item) for item in await self.workspaces.inventory() if item["workspaceId"] not in states
         ]
+        orphans = await self._remove_confirmed(orphans)
         missing = [w for w, s in sorted(states.items()) if s in EXPECTED_ON_DISK and not self._ready_on_disk(w)]
         report = ReconciliationReport.model_validate(
             {
@@ -121,9 +122,7 @@ class Reconciler:
         if head:
             entry["headSha"] = head
         if branch and unpushed == 0 and not dirty:
-            await self.workspaces.teardown(wid)  # the branch ref stays in the mirror
-            entry["action"] = "removed"
-            log.info("reconciliation: removed orphan worktree %s (branch %s, nothing unpushed)", wid, branch)
+            entry["action"] = "removable"  # decided by _remove_confirmed
         else:
             log.warning(
                 "reconciliation: kept orphan worktree %s (branch %s, %s unpushed, dirty=%s): PO confirmation needed",
@@ -133,6 +132,30 @@ class Reconciler:
                 dirty,
             )
         return entry
+
+    async def _remove_confirmed(self, orphans: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Review I1: the first listing may predate a workspace whose worktree was provisioned before the inventory.
+        A worktree exists only after its row committed, so a listing taken now names every such workspace: remove only
+        what this one does not name either. Without it, nothing is removed."""
+        removable = [o for o in orphans if o["action"] == "removable"]
+        for o in orphans:
+            if o["action"] == "removable":
+                o["action"] = "kept"
+        if not removable:
+            return orphans
+        try:
+            now = await self._states()
+        except (httpx.HTTPError, ValueError) as exc:
+            log.warning("reconciliation: control plane unavailable before removal (%s); orphans kept", exc)
+            return orphans
+        for o in removable:
+            wid = o["workspaceId"]
+            if wid in now:
+                continue  # provisioned during the pass: not an orphan (dropped from the report below)
+            await self.workspaces.teardown(wid)  # the branch ref stays in the mirror
+            o["action"] = "removed"
+            log.info("reconciliation: removed orphan worktree %s (branch %s, nothing unpushed)", wid, o.get("branch"))
+        return [o for o in orphans if o["action"] == "removed" or o["workspaceId"] not in now]
 
     async def _unpushed(self, wid: str, branch: str | None) -> int | None:
         """Commits on the branch that no remote ref has; None when it cannot be told (then the worktree is kept)."""

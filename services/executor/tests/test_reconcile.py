@@ -159,3 +159,32 @@ async def test_quiet_periodic_pass_posts_nothing(storage: Storage, source_url: s
     report = await rec.run(startup=False)
     assert report is not None and report.orphans == [] and report.containers_removed == 0
     assert cp.reports == []
+
+
+class SnapshotRace(ControlPlane):
+    """Review I1: the workspace row commits after the pass's first listing and its worktree appears before the
+    inventory; any listing after that names it."""
+
+    def __init__(self, wid: str) -> None:
+        super().__init__()
+        self.wid = wid
+        self.gets = 0
+
+    def __call__(self, req: httpx.Request) -> httpx.Response:
+        if req.method == "GET":
+            self.gets += 1
+            if self.gets > 1:
+                self.states[self.wid] = "PROVISIONING"
+        return super().__call__(req)
+
+
+async def test_worktree_provisioned_after_the_listing_is_not_removed(storage: Storage, source_url: str) -> None:
+    g = Git(storage)
+    ws = Workspaces(storage, g)
+    wid = await provisioned(ws, source_url)  # clean, nothing unpushed: removable if it were a real orphan
+    cp = SnapshotRace(wid)
+    rec, *_ = setup(storage, cp)
+    report = await rec.run(startup=False)
+    assert storage.workspace(wid).is_dir()
+    assert report is not None and report.orphans == []  # not an orphan once it is listed
+    assert cp.gets == 2

@@ -177,6 +177,10 @@ class FakeSandbox:
     def image_for(self, profile: object) -> str:
         return "aether/sandbox-node:0.1.0"
 
+    async def reset_workspace(self, workspace_id: str) -> None:
+        self.events.append(f"reset:{workspace_id}")
+        self.runs.append({"wid": workspace_id, "reset": True})
+
     async def run(self, workspace_id: str, run_id: str, decision: object, **kw: object) -> object:
         from aether_contracts import ExecResult
 
@@ -651,7 +655,7 @@ def test_run_suite_refuses_mutations_while_it_runs(sandboxed: tuple[TestClient, 
 
 
 def _phases(fake: FakeSandbox) -> list[tuple[str, list[str]]]:
-    return [(str(r["phase"]), list(r["decision"].argv)) for r in fake.runs]  # type: ignore[attr-defined]
+    return [(str(r["phase"]), list(r["decision"].argv)) for r in fake.runs if "decision" in r]  # type: ignore[attr-defined]
 
 
 def _commit_gitignore(c: TestClient, storage: Storage, wid: str, patterns: bytes) -> None:
@@ -689,6 +693,19 @@ def test_fresh_suite_removes_hostile_ignored_names(sandboxed: tuple[TestClient, 
     phase, argv = _phases(fake)[0]
     assert phase == "test" and argv[:3] == ["rm", "-rf", "--"]
     assert sorted(argv[3:]) == sorted(f"./{n}" for n in names)  # never an option: always ./-prefixed after --
+
+
+def test_fresh_suite_starts_without_any_container_of_the_workspace(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str],
+) -> None:
+    """Review I2: a process an earlier exec left running (in this run's container or another run's, all sharing the
+    worktree) could rebuild the ignored files after the clean; the fresh suite starts with none of them alive."""
+    c, storage, fake, wid = sandboxed
+    _commit_gitignore(c, storage, wid, b"node_modules/\n")
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
+    assert resp.status_code == 200, resp.text
+    assert fake.runs[0] == {"wid": wid, "reset": True}
+    assert [r for r in fake.runs if r.get("reset")] == [fake.runs[0]]
 
 
 def test_install_failure_returns_409_and_no_record(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:

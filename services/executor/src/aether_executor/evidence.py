@@ -93,7 +93,9 @@ async def _fresh_tree(
     active: Callable[[], bool],
 ) -> None:
     """Removes the ignored paths in the sandbox (never host-side: sandbox code may have planted symlinks), as
-    `./`-prefixed operands after `--`, then runs the profile's install. Failures stop the suite."""
+    `./`-prefixed operands after `--`, then runs the profile's install, all in a new container. Failures stop the
+    suite."""
+    await sandbox.reset_workspace(workspace_id)  # no process left by an earlier exec survives into the suite
     paths = ["./" + p.rstrip("/") for p in await git.ignored(workspace_id)]
     for i in range(0, len(paths), RM_BATCH):
         rm = Decision(

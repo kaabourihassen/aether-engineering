@@ -234,6 +234,15 @@ class SandboxManager:
                 for c in await self._managed({"aether.run": run_id, "aether.workspace": wid}):
                     await self._remove(c["Id"])
 
+    async def reset_workspace(self, workspace_id: str) -> None:
+        """Before a fresh suite (review I2): every container of the workspace goes, so no process an earlier exec left
+        running (they all share the worktree) can rebuild the ignored files after the clean. The workspace stays
+        usable; the suite's commands get a new container."""
+        wid = checked_id(workspace_id, "workspaceId")
+        async with self._lock(wid):
+            for c in await self._managed({"aether.workspace": wid}):
+                await self._remove(c["Id"])
+
     async def remove_workspace(self, workspace_id: str) -> None:
         """Teardown: every container and network of the workspace."""
         wid = checked_id(workspace_id, "workspaceId")

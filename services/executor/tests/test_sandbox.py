@@ -789,3 +789,15 @@ async def test_docker_unreachable_is_an_upstream_problem(storage: Storage) -> No
     m = manager(storage, UnreachableDocker())
     with pytest.raises(Upstream, match="Docker API"):
         await run(m, new_id(), new_id(), ["true"])
+
+
+async def test_reset_workspace_removes_every_container_of_the_workspace_only(storage: Storage) -> None:
+    d = FakeDocker()
+    m = manager(storage, d, max_per_project=4)
+    wid, other = new_id(), new_id()
+    await run(m, wid, new_id(), ["true"])
+    await run(m, wid, new_id(), ["true"])
+    await run(m, other, new_id(), ["true"])
+    await m.reset_workspace(wid)
+    assert [c["Labels"]["aether.workspace"] for c in d.containers.values()] == [other]
+    assert (await run(m, wid, new_id(), ["true"])).exit_code == 0  # not torn down: it works again
