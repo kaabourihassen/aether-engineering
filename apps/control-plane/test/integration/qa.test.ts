@@ -301,3 +301,84 @@ describe('scripted reproduction and QA cycles (IN-97, IN-98)', () => {
     expect(await devRuns(t.task.id)).toHaveLength(1);
   });
 });
+
+describe('M5b final review fixes', () => {
+  it('C1: a push during QA, then a re-approval → a QA run on the new head; the old run is claimed and finishes without moving the task', async () => {
+    const { task, pr, qaRun, workspace, criterionId } = await approvedTask();
+    // A push to H2 and a quick re-approval while the H run is still queued.
+    await q('UPDATE pull_requests SET head_sha = $2 WHERE id = $1', [pr.id, H2]);
+    const fresh = await h.t.app.get(QaPolicy).startQa(task.id);
+    expect(fresh?.input).toMatchObject({ pullRequest: { headSha: H2 } });
+    const token = await claim(h.t, qaRun.id); // the old run: no T12 for another head
+    expect((await taskRow(task.id)).status).toBe('REVIEW_APPROVED');
+    const tr = await h.testRun(workspace.id, 'unit', H, 0, qaRun.id);
+    await finishQa(qaRun.id, token, qaOutput(pr.id, { scenarios: [scenario(criterionId, tr)] }));
+    expect((await taskRow(task.id)).status).toBe('REVIEW_APPROVED');
+  });
+
+  it('C1: an old-head QA run that fails does not block the task re-approved on the new head', async () => {
+    const { task, pr, qaRun } = await approvedTask();
+    await q('UPDATE pull_requests SET head_sha = $2 WHERE id = $1', [pr.id, H2]);
+    const token = await claim(h.t, qaRun.id);
+    const res = await h.t.http.post(`/internal/v1/runs/${qaRun.id}/complete`).set(bearer(token)).send({
+      schemaVersion: '1', status: 'failed', handoffs: [], escalations: [], usage: usage(1), error: { class: 'FATAL', code: 'LLM_DOWN', message: 'x' },
+    });
+    expect(res.status).toBe(200);
+    expect((await taskRow(task.id)).status).toBe('REVIEW_APPROVED');
+  });
+
+  it('I1: a bug citing a failing run on a dirty worktree is not evidence (QA_EVIDENCE_INVALID)', async () => {
+    const { task, pr, qaRun, workspace } = await approvedTask();
+    const token = await claim(h.t, qaRun.id);
+    const tr = await h.testRun(workspace.id, 'unit', H, 1, qaRun.id);
+    await q('UPDATE test_runs SET dirty = true WHERE id = $1', [tr]);
+    await finishQa(qaRun.id, token, qaOutput(pr.id, { verdict: 'FAILED', bugReports: [bug(tr)] }));
+    expect((await runsOf(task.id, 'qa'))[0]).toMatchObject({ status: 'FAILED', error: { code: 'QA_EVIDENCE_INVALID' } });
+  });
+
+  it('I1: a re-run on a dirty worktree does not reproduce the bug', async () => {
+    const f = await failedQa();
+    const token = await claim(h.t, f.repro.id);
+    const tr = await h.testRun(f.workspace.id, 'unit', H, 1, f.repro.id);
+    await q('UPDATE test_runs SET dirty = true WHERE id = $1', [tr]);
+    await complete(h.t, f.repro.id, token, { qaReportId: f.qaReportId, results: [{ bugId: f.bugId, testRunId: tr }] }, REPRO);
+    expect(await q('SELECT reproduced FROM bug_reports WHERE id = $1', [f.bugId])).toEqual([{ reproduced: false }]);
+  });
+
+  it('I2: after a failed QA run blocks the task, the PO restoring it starts a new QA run', async () => {
+    const { task, qaRun } = await approvedTask();
+    const token = await claim(h.t, qaRun.id);
+    await h.t.http.post(`/internal/v1/runs/${qaRun.id}/complete`).set(bearer(token)).send({
+      schemaVersion: '1', status: 'failed', handoffs: [], escalations: [], usage: usage(1), error: { class: 'FATAL', code: 'LLM_DOWN', message: 'x' },
+    });
+    expect((await taskRow(task.id)).status).toBe('BLOCKED');
+    await h.t.app.get(WorkflowService).transition({ taskId: task.id, to: 'QA_IN_PROGRESS', actor: h.po, expectedVersion: (await taskRow(task.id)).version });
+    await h.relay();
+    const runs = await runsOf(task.id, 'qa');
+    expect(runs).toHaveLength(2);
+    expect(runs[1]!.status).toBe('QUEUED');
+  });
+
+  it('I3: with the bug-reproducer disabled, a QA failure still goes back to the developer', async () => {
+    await q("UPDATE agents SET enabled = false WHERE key = 'bug-reproducer'");
+    try {
+      const t = await approvedTask();
+      const token = await claim(h.t, t.qaRun.id);
+      const tr = await h.testRun(t.workspace.id, 'unit', H, 1, t.qaRun.id);
+      await finishQa(t.qaRun.id, token, qaOutput(t.pr.id, { verdict: 'FAILED', bugReports: [bug(tr)] }));
+      await h.relay(); // reproduce → no run
+      await h.relay(); // qa_failed → T15
+      expect((await taskRow(t.task.id)).status).toBe('IN_PROGRESS');
+    } finally {
+      await q("UPDATE agents SET enabled = true WHERE key = 'bug-reproducer'");
+    }
+  });
+
+  it("I4: no usable workspace → the task is blocked 'QA_NO_WORKSPACE' instead of waiting forever", async () => {
+    const { task } = await openTask();
+    await setStatus(task.id, 'REVIEW_APPROVED');
+    await q("UPDATE workspaces SET status = 'TEARING_DOWN' WHERE task_id = $1", [task.id]);
+    await h.t.app.get(QaPolicy).startQa(task.id);
+    expect(await taskRow(task.id)).toMatchObject({ status: 'BLOCKED', blocked_reason: expect.stringContaining('QA_NO_WORKSPACE') });
+  });
+});

@@ -1,6 +1,6 @@
 import { type AgentRunResult, assertContract, type BugReproductionReport, ContractViolationError, type QAReport } from '@aether/contracts';
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { ProblemException } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import {
@@ -8,7 +8,7 @@ import {
   testRuns, workspaces,
 } from '../database/schema.js';
 import { OutboxService } from '../outbox/outbox.service.js';
-import { UNFINISHED_RUN } from '../planning/plan-runs.service.js';
+import { countRuns, UNFINISHED_RUN } from '../planning/plan-runs.service.js';
 import { RunsService } from '../runs/runs.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
@@ -52,6 +52,12 @@ export class QaPolicy implements OnModuleInit {
     this.hooks.onEffect('runs.qa', async (p) => { await this.startQa(String(p.taskId)); });
     this.hooks.onEffect(REPRODUCE_EFFECT, async (p) => { await this.startReproduction(String(p.qaReportId)); });
     this.hooks.onEffect(QA_FAILED_EFFECT, (p) => this.returnToDeveloper(String(p.taskId)));
+    // Final review I2: a task restored into QA (T22) has no live QA run; ask for one after the commit.
+    this.hooks.onTaskTransitioned(async (tx, task, from) => {
+      if (from === 'BLOCKED' && QA_STATUSES.includes(task.status)) {
+        await this.outbox.enqueue(tx, { type: 'runs.qa', destination: 'workflow:runs.qa', payload: { taskId: task.id } });
+      }
+    });
     this.hooks.onRunClaimed((tx, run) => this.onClaimed(tx, run));
     this.hooks.onRunCompleting((tx, run, result) => this.onCompleting(tx, run, result));
     this.hooks.onRunCompleted((tx, run) => this.onCompleted(tx, run));
@@ -61,13 +67,17 @@ export class QaPolicy implements OnModuleInit {
   async startQa(taskId: string): Promise<AgentRunRow | null> {
     return this.db.transaction(async (tx) => {
       const [task] = await tx.select().from(tasks).where(eq(tasks.id, taskId)).for('update');
-      if (task?.status !== 'REVIEW_APPROVED') return null;
+      if (!task || !QA_STATUSES.includes(task.status)) return null;
       const [pr] = await tx.select().from(pullRequests).where(eq(pullRequests.taskId, taskId)).orderBy(desc(pullRequests.createdAt)).limit(1);
       if (pr?.state !== 'open') return null;
+      // Final review C1: a run still going on an older head does not count; this head needs its own.
       const [running] = await tx
         .select({ id: agentRuns.id })
         .from(agentRuns)
-        .where(and(eq(agentRuns.taskId, taskId), eq(agentRuns.purpose, PURPOSE), inArray(agentRuns.status, [...UNFINISHED_RUN])))
+        .where(and(
+          eq(agentRuns.taskId, taskId), eq(agentRuns.purpose, PURPOSE), inArray(agentRuns.status, [...UNFINISHED_RUN]),
+          sql`${agentRuns.input}->'pullRequest'->>'headSha' = ${pr.headSha}`,
+        ))
         .limit(1);
       if (running) return null;
       const [done] = await tx
@@ -77,10 +87,17 @@ export class QaPolicy implements OnModuleInit {
         .limit(1);
       if (done) return null;
       const ws = await this.workspaceOf(tx, taskId);
-      if (!ws) return null;
+      if (!ws) {
+        // Final review I4: say so instead of waiting forever.
+        this.logger.warn(`task ${taskId}: no usable write workspace for QA; blocking`);
+        await this.workflow.transition({ taskId, to: 'BLOCKED', actor: QUALITY_ACTOR, expectedVersion: task.version, reason: 'QA_NO_WORKSPACE: the task has no usable write workspace' }, tx);
+        return null;
+      }
+      // Final review I2: one key per attempt, so a run that failed on this head does not stand in for a new one.
+      const n = await countRuns(tx, `${PURPOSE}:${taskId}:${pr.headSha}`);
       return this.runs.createForWorkflow(
         tx,
-        { agentKey: QA_AGENT, purpose: PURPOSE, projectId: task.projectId, taskId, idempotencyKey: `${PURPOSE}:${taskId}:${pr.headSha}`, input: await this.input(tx, task, pr, ws) },
+        { agentKey: QA_AGENT, purpose: PURPOSE, projectId: task.projectId, taskId, idempotencyKey: `${PURPOSE}:${taskId}:${pr.headSha}:${n + 1}`, input: await this.input(tx, task, pr, ws) },
         QUALITY_ACTOR,
       );
     });
@@ -107,7 +124,7 @@ export class QaPolicy implements OnModuleInit {
         await this.outbox.enqueue(tx, { type: QA_FAILED_EFFECT, destination: `workflow:${QA_FAILED_EFFECT}`, payload: { taskId: task.id } });
         return null;
       }
-      return this.runs.createForWorkflow(
+      const run = await this.runs.createForWorkflow(
         tx,
         {
           agentKey: REPRODUCER, purpose: REPRODUCTION, projectId: task.projectId, taskId: task.id, idempotencyKey: `reproduce:${qaReportId}`,
@@ -115,6 +132,9 @@ export class QaPolicy implements OnModuleInit {
         },
         QUALITY_ACTOR,
       );
+      // Final review I3: a disabled reproducer creates no run; the bugs still go back to the developer.
+      if (!run) await this.outbox.enqueue(tx, { type: QA_FAILED_EFFECT, destination: `workflow:${QA_FAILED_EFFECT}`, payload: { taskId: task.id } });
+      return run;
     });
   }
 
@@ -146,7 +166,8 @@ export class QaPolicy implements OnModuleInit {
       const tr = evidence.find((e) => e.id === r.testRunId && e.headSha === bug.headSha && e.suite === bug.suite);
       await tx
         .update(bugReports)
-        .set({ reproductionRunId: run.id, reproductionTestRunId: tr?.id ?? null, reproduced: !!tr && (tr.exitCode !== 0 || tr.timedOut) })
+        // Final review I1: a re-run on a modified worktree proves nothing about the pushed code.
+        .set({ reproductionRunId: run.id, reproductionTestRunId: tr?.id ?? null, reproduced: !!tr && !tr.dirty && !tr.scriptsChanged && (tr.exitCode !== 0 || tr.timedOut) })
         .where(and(eq(bugReports.id, r.bugId), eq(bugReports.qaReportId, input.qaReportId ?? '')));
     }
     await this.outbox.enqueue(tx, { type: QA_FAILED_EFFECT, destination: `workflow:${QA_FAILED_EFFECT}`, payload: { taskId: run.taskId } });
@@ -204,7 +225,7 @@ export class QaPolicy implements OnModuleInit {
   private async onClaimed(tx: Tx, run: AgentRunRow): Promise<void> {
     if (run.purpose !== PURPOSE || !run.taskId) return;
     const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
-    if (task?.status !== 'REVIEW_APPROVED') return;
+    if (task?.status !== 'REVIEW_APPROVED' || !(await this.onCurrentHead(tx, run))) return; // final review C1
     await this.workflow.transition({ taskId: task.id, to: 'QA_IN_PROGRESS', actor: QUALITY_ACTOR, expectedVersion: task.version, reason: `QA run ${run.id} claimed` }, tx);
   }
 
@@ -229,7 +250,8 @@ export class QaPolicy implements OnModuleInit {
     const evidence = await this.evidenceOf(tx, run.id, input.workspace?.id, report.headSha);
     for (const b of report.bugReports) {
       const tr = evidence.get(b.testRunId);
-      if (!tr || (tr.exitCode === 0 && !tr.timedOut)) {
+      // Final review I1: QA must not change code, so a failure on a modified worktree is not a bug of the PR.
+      if (!tr || (tr.exitCode === 0 && !tr.timedOut) || tr.dirty || tr.scriptsChanged) {
         return blocked('QA_EVIDENCE_INVALID', `bug "${b.title}" cites ${b.testRunId}, which is not a failing test run of this QA run on ${report.headSha}`);
       }
     }
@@ -249,6 +271,10 @@ export class QaPolicy implements OnModuleInit {
     });
     if (stale) {
       this.logger.log(`QA run ${run.id}: the pull request or task moved past ${report.headSha.slice(0, 7)}; the report is stale`);
+      // Final review C1: if the task is waiting for QA on the new head, make sure it gets it.
+      if (task && QA_STATUSES.includes(task.status)) {
+        await this.outbox.enqueue(tx, { type: 'runs.qa', destination: 'workflow:runs.qa', payload: { taskId: run.taskId } });
+      }
       return;
     }
     try {
@@ -270,6 +296,14 @@ export class QaPolicy implements OnModuleInit {
     }
   }
 
+  /** Whether the run is about the head its pull request has now. */
+  private async onCurrentHead(tx: Tx, run: AgentRunRow): Promise<boolean> {
+    const pinned = (run.input as { pullRequest?: { id?: string; headSha?: string } }).pullRequest;
+    if (!pinned?.id) return false;
+    const [pr] = await tx.select({ headSha: pullRequests.headSha, state: pullRequests.state }).from(pullRequests).where(eq(pullRequests.id, pinned.id));
+    return pr?.state === 'open' && pr.headSha === pinned.headSha;
+  }
+
   private async evidenceOf(tx: Tx, runId: string, workspaceId: string | undefined, headSha: string) {
     if (!workspaceId) return new Map<string, typeof testRuns.$inferSelect>();
     const rows = await tx
@@ -288,6 +322,11 @@ export class QaPolicy implements OnModuleInit {
     if (run.purpose !== PURPOSE || !run.taskId || run.status === 'SUCCEEDED') return;
     const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
     if (!task || !QA_STATUSES.includes(task.status)) return;
+    // Final review C1: a failure on an older head says nothing about the task's current one; QA it again.
+    if (!(await this.onCurrentHead(tx, run))) {
+      await this.outbox.enqueue(tx, { type: 'runs.qa', destination: 'workflow:runs.qa', payload: { taskId: task.id } });
+      return;
+    }
     const code = (run.error as { code?: string } | null)?.code ?? 'UNKNOWN';
     this.logger.warn(`QA run ${run.id} ended ${run.status} (${code}): blocking task ${task.id}`);
     await this.workflow.transition({ taskId: task.id, to: 'BLOCKED', actor: QUALITY_ACTOR, expectedVersion: task.version, reason: `QA run ${run.status}: ${code}` }, tx);
