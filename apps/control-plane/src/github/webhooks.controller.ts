@@ -1,6 +1,7 @@
 import { Controller, Headers, HttpCode, Inject, Logger, Post, Req } from '@nestjs/common';
 import type { Queue } from 'bullmq';
 import type { Request } from 'express';
+import { eq } from 'drizzle-orm';
 import { Auth } from '../auth/auth.types.js';
 import { problems } from '../common/problem.js';
 import { DB, type Db } from '../database/database.module.js';
@@ -57,7 +58,22 @@ export class WebhooksController {
       })
       .onConflictDoNothing({ target: webhookDeliveries.deliveryId })
       .returning({ id: webhookDeliveries.deliveryId });
-    if (!inserted.length) return; // a redelivery: stored and enqueued the first time
+    if (!inserted.length) {
+      // A redelivery. If the first attempt never reached the queue (Redis down after the insert) or its job ran out
+      // of attempts, enqueue it again (final review I1); otherwise it is already queued or done.
+      const [existing] = await this.db.select({ status: webhookDeliveries.status }).from(webhookDeliveries).where(eq(webhookDeliveries.deliveryId, deliveryId));
+      if (existing?.status !== 'received' && existing?.status !== 'failed') return;
+    }
+    await this.enqueue(deliveryId);
+  }
+
+  /** One job per delivery (jobId = delivery id): an existing waiting or active job is left alone, a failed one retried. */
+  private async enqueue(deliveryId: string): Promise<void> {
+    const job = await this.queue.getJob(deliveryId);
+    if (job) {
+      if (await job.isFailed()) await job.retry();
+      return;
+    }
     await this.queue.add('delivery', { deliveryId }, { jobId: deliveryId, attempts: 8, backoff: { type: 'exponential', delay: 5000 }, removeOnComplete: 1000, removeOnFail: 5000 });
   }
 }

@@ -337,6 +337,19 @@ describe('webhooks (IN-76)', () => {
     expect(await queue().getWaitingCount()).toBe(before + 1);
   });
 
+  it('a redelivery re-enqueues a stored delivery that never reached the queue or failed (final review I1)', async () => {
+    for (const status of ['received', 'failed']) {
+      const id = randomUUID();
+      // As if the first attempt stored the row and then could not reach Redis (or the job ran out of attempts).
+      await infra.ownerPool.query(
+        `INSERT INTO webhook_deliveries (delivery_id, event, payload, signature_valid, status) VALUES ($1, 'ping', '{}', true, $2)`, [id, status],
+      );
+      expect(await queue().getJob(id)).toBeUndefined();
+      expect((await deliver(t, 'ping', { n: 9 }, { id })).status).toBe(202);
+      expect((await queue().getJob(id))?.data).toEqual({ deliveryId: id });
+    }
+  });
+
   it('an invalid signature → 401, no row, a log line with the delivery id', async () => {
     const id = randomUUID();
     const bad = await deliver(t, 'ping', { n: 2 }, { id, signature: 'sha256=' + '0'.repeat(64) });
