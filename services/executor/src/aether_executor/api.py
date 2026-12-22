@@ -15,6 +15,7 @@ from aether_contracts import (
     FilesReadRequest,
     FilesSearchRequest,
     FilesWriteRequest,
+    GitCommitRequest,
     GitDiffRequest,
     WorkspaceProvisionRequest,
     to_wire,
@@ -25,7 +26,7 @@ from fastapi.responses import JSONResponse
 
 from .auth import Capability, CapabilityVerifier, RevocationList, require, service_token_matches
 from .command_policy import check
-from .errors import InvalidInput, ProblemError, Unauthenticated, Upstream
+from .errors import Forbidden, InvalidInput, ProblemError, Unauthenticated, Upstream
 from .files import WorkspaceFiles
 from .sandbox import SandboxManager
 from .storage import Storage, checked_id
@@ -164,6 +165,21 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
     async def git_diff(workspace_id: str, body: GitDiffRequest, cap: Cap) -> dict[str, Any]:
         wid = allowed("ws.git_diff", cap, workspace_id)
         return to_wire(await git_ws().diff(wid, str(getattr(body.against, "root", body.against))))
+
+    @ws.post("/git:commit")
+    async def git_commit(workspace_id: str, body: GitCommitRequest, cap: Cap) -> dict[str, Any]:
+        """doc 11 §5, doc 10 §6: a local commit on the task branch with the Aether-* trailers, after the pre-commit
+        checks and the secret scan; the sandbox is frozen so the tree cannot change under the checks."""
+        wid = allowed("ws.git_commit", cap, workspace_id)
+        task = ctx.workspaces.task_key_of(wid) or cap.tsk
+        if not task or not cap.agt:
+            raise Forbidden("the token names no task or agent for the commit trailers")
+        paths = [str(getattr(p, "root", p)) for p in body.paths] if body.paths else None
+        async with ctx.sandbox_paused(wid):
+            sha = await git_ws().commit(
+                wid, message=body.message, paths=paths, task=task, run_id=cap.run_id, agent=cap.agt
+            )
+        return {"sha": sha}
 
     @ws.post("/exec")
     async def exec_(workspace_id: str, body: ExecRequest, cap: Cap) -> dict[str, Any]:

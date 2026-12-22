@@ -127,10 +127,19 @@ def create_app(
     manager = sandbox
     revocations = RevocationList(client, token, on_revoked=manager.remove_run if manager else None)
     workspaces = Workspaces(storage, git)
+    if not settings.gitleaks_path:
+        log.warning("gitleaks is not installed: commits are scanned with the built-in secret patterns only")
     ctx = ExecutorContext(
         storage=storage,
         workspaces=workspaces,
-        git_ws=WorkspaceGit(storage, git, workspaces),
+        git_ws=WorkspaceGit(
+            storage,
+            git,
+            workspaces,
+            gitleaks=settings.gitleaks_path,
+            max_file_bytes=settings.max_commit_file_bytes,
+            commit_email=settings.commit_email,
+        ),
         files=WorkspaceFiles(storage, git),
         verifier=CapabilityVerifier(client),
         revocations=revocations,

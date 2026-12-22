@@ -432,3 +432,36 @@ def test_git_routes_need_their_tool_and_workspace(
     )
     other = exec_auth(new_id(), tools=[tool])
     assert c.post(f"/v1/workspaces/{wid}/{route}", json=body, headers=other).status_code == 403
+
+
+def commit_auth(wid: str, *, tools: list[str] | None = None, tsk: str | None = None) -> dict[str, str]:
+    token = capability(new_id(), wsp=wid, tools=tools or ["ws.git_commit"], tsk=tsk or new_id())
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_git_commit_route(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, storage, fake, wid = sandboxed
+    (storage.workspace(wid) / "a.txt").write_text("a\n", encoding="utf-8")
+    resp = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "feat: a"}, headers=commit_auth(wid))
+    assert resp.status_code == 200, resp.text
+    assert len(resp.json()["sha"]) == 40
+    assert fake.events[-2:] == ["pause", "unpause"]  # the sandbox is frozen while the index and tree are read
+    nothing = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "again"}, headers=commit_auth(wid))
+    assert nothing.status_code == 409
+
+
+def test_git_commit_secret_is_403_secret_detected(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, storage, _, wid = sandboxed
+    (storage.workspace(wid) / "k.ts").write_text("const t = 'ghp_" + "A1b2C3d4" * 4 + "Zz9Y';\n", encoding="utf-8")
+    resp = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "feat: k"}, headers=commit_auth(wid))
+    assert resp.status_code == 403
+    assert (resp.json()["code"], resp.json()["reason"]) == ("POLICY_DENIED", "SECRET_DETECTED")
+
+
+def test_git_commit_needs_its_tool(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, storage, _, wid = sandboxed
+    (storage.workspace(wid) / "a.txt").write_text("a\n", encoding="utf-8")
+    denied = c.post(
+        f"/v1/workspaces/{wid}/git:commit", json={"message": "x"}, headers=commit_auth(wid, tools=["ws.write"])
+    )
+    assert denied.status_code == 403

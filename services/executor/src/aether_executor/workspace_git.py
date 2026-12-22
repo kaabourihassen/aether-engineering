@@ -7,12 +7,17 @@ lists at most MAX_STATUS_FILES entries, diffs are cut at MAX_DIFF_BYTES.
 
 from __future__ import annotations
 
+import asyncio
+import re
+from collections import defaultdict
 from pathlib import Path
 
 from aether_contracts import GitDiffResult, GitStatusResult
 
-from .errors import InvalidInput, NotFound
+from .commit_checks import StagedEntry, check_staged
+from .errors import Conflict, InvalidInput, NotFound, PolicyDenied
 from .git import Git
+from .secret_scan import scan_diff
 from .storage import Storage, checked_id
 from .workspaces import SHA, Workspaces
 
@@ -20,13 +25,31 @@ MAX_DIFF_BYTES = 1024 * 1024
 MAX_STATUS_FILES = 5000
 MAX_STATUS_BYTES = 8 * 1024 * 1024
 QUOTE = ["-c", "core.quotepath=false"]
+MAX_COMMIT_FILE_BYTES = 10 * 1024 * 1024
+MAX_STAGED_DIFF_BYTES = 32 * 1024 * 1024
+COMMIT_EMAIL = "aether-bot@users.noreply.aether.local"
+# git reads trailer keys case-insensitively: an agent's message may not carry any Aether-* trailer line.
+FORGED_TRAILER = re.compile(r"^\s*aether-[a-z-]+\s*:", re.IGNORECASE | re.MULTILINE)
 
 
 class WorkspaceGit:
-    def __init__(self, storage: Storage, git: Git, workspaces: Workspaces) -> None:
+    def __init__(
+        self,
+        storage: Storage,
+        git: Git,
+        workspaces: Workspaces,
+        *,
+        gitleaks: str | None = None,
+        max_file_bytes: int = MAX_COMMIT_FILE_BYTES,
+        commit_email: str = COMMIT_EMAIL,
+    ) -> None:
         self.storage = storage
         self.git = git
         self.workspaces = workspaces
+        self.gitleaks = gitleaks
+        self.max_file_bytes = max_file_bytes
+        self.commit_email = commit_email
+        self._commit_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     def tree_args(self, workspace_id: str) -> list[str]:
         wid = checked_id(workspace_id, "workspaceId")
@@ -138,3 +161,98 @@ class WorkspaceGit:
                 "stats": {"filesChanged": files, "insertions": insertions, "deletions": deletions},
             }
         )
+
+    # --- commit -----------------------------------------------------------------------------------------------------
+
+    async def commit(
+        self, workspace_id: str, *, message: str, paths: list[str] | None, task: str, run_id: str, agent: str
+    ) -> str:
+        """Stages `paths` (default: every change), refuses the commit on any pre-commit check or secret finding
+        (leaving nothing staged), else commits with the Aether-* trailers and the agent's identity. Returns HEAD."""
+        wid = checked_id(workspace_id, "workspaceId")
+        if "\0" in message or FORGED_TRAILER.search(message):
+            raise InvalidInput("the message may not contain NUL or Aether-* trailer lines; the executor adds them")
+        specs = [f":(literal){_checked_path(p)}" for p in paths] if paths else ["."]
+        tree = self.tree_args(wid)
+        root = self._root(wid)
+        async with self._commit_locks[wid]:
+            await self.git.run([*tree, "add", "-A", "--", *specs], cwd=root)
+            try:
+                entries = await self._staged(tree, root)
+                if not entries:
+                    raise Conflict("nothing to commit")
+                check_staged(entries, max_file_bytes=self.max_file_bytes)
+                diff, cut = await self.git.capped(
+                    [*tree, "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "-U0"],
+                    cwd=root,
+                    max_bytes=MAX_STAGED_DIFF_BYTES,
+                )
+                if cut:
+                    raise PolicyDenied("the staged diff is too large to scan for secrets", reason="FILE_TOO_LARGE")
+                findings = await scan_diff(diff, gitleaks=self.gitleaks)
+                if findings:
+                    raise PolicyDenied(
+                        "secrets in the staged changes: " + "; ".join(findings[:10]), reason="SECRET_DETECTED"
+                    )
+            except BaseException:
+                await self.git.run([*tree, "reset", "-q"], cwd=root, check=False)
+                raise
+            text = f"{message.rstrip()}\n\nAether-Task: {task}\nAether-Run: {run_id}\nAether-Agent: {agent}\n"
+            identity = ["-c", f"user.name=Aether {agent}", "-c", f"user.email={self.commit_email}"]
+            await self.git.run(
+                [
+                    *identity,
+                    "-c",
+                    "commit.gpgsign=false",
+                    *tree,
+                    "commit",
+                    "--no-verify",
+                    "--cleanup=strip",
+                    "-q",
+                    "-F",
+                    "-",
+                ],
+                cwd=root,
+                stdin=text,
+            )
+            return await self.head(wid)
+
+    async def _staged(self, tree: list[str], root: Path) -> list[StagedEntry]:
+        raw, cut = await self.git.capped(
+            [*tree, "diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev"],
+            cwd=root,
+            max_bytes=MAX_STATUS_BYTES,
+        )
+        if cut:
+            raise PolicyDenied("too many staged changes for one commit", reason="FILE_TOO_LARGE")
+        fields = raw.split(b"\0")
+        staged: list[tuple[str, str, str, bool]] = []  # path, mode, blob sha, deleted
+        for i in range(0, len(fields) - 1, 2):
+            meta = fields[i].decode("ascii", "replace").lstrip(":").split()
+            if len(meta) < 5:
+                continue
+            staged.append((fields[i + 1].decode("utf-8", "replace"), meta[1], meta[3], meta[4].startswith("D")))
+        live = [sha for _, _, sha, deleted in staged if not deleted]
+        sizes: dict[str, int] = {}
+        if live:
+            batch = await self.git.run([*tree, "cat-file", "--batch-check"], cwd=root, stdin="\n".join(live) + "\n")
+            for line in batch.stdout.splitlines():
+                parts = line.split()
+                if len(parts) == 3 and parts[2].isdigit():
+                    sizes[parts[0]] = int(parts[2])
+        entries: list[StagedEntry] = []
+        for path, mode, sha, deleted in staged:
+            target = None
+            if mode == "120000" and not deleted:
+                target = (await self.git.run([*tree, "cat-file", "blob", sha], cwd=root)).stdout
+            entries.append(StagedEntry(path, mode, 0 if deleted else sizes.get(sha, 0), target, deleted))
+        return entries
+
+
+def _checked_path(path: str) -> str:
+    parts = path.split("/")
+    if not path or path.startswith("/") or "\\" in path or ":" in path or any(p in ("", ".", "..") for p in parts):
+        raise InvalidInput(f"{path!r} is not a relative path inside the workspace")
+    if ".git" in parts:
+        raise PolicyDenied(f"{path}: changes under .git are not committed", reason="GIT_PATH")
+    return path
