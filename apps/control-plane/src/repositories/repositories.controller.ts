@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Patch, Post, Req } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Param, ParseUUIDPipe, Patch, Post, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod';
 import { Auth, Roles } from '../auth/auth.types.js';
@@ -24,6 +24,8 @@ const PatchBody = z.strictObject({
   sensitivePaths: z.array(z.string().min(1).max(500)).max(200).optional(),
   protectedBranches: z.array(z.string().min(1).max(200)).max(100).optional(),
 });
+const EnableBody = z.strictObject({ overrideApprovalId: z.uuid().optional() });
+const Empty = z.strictObject({});
 const uuid = new ParseUUIDPipe();
 
 @Auth('session')
@@ -52,5 +54,30 @@ export class RepositoriesController {
   update(@Req() req: Request, @Param('id', uuid) id: string, @Headers('if-match') ifMatch: string | undefined, @Body() body: unknown) {
     const version = parseIfMatch(ifMatch);
     return this.repositories.update(id, parseBody(PatchBody, body), version, sessionActor(req));
+  }
+
+  /** IN-75: refused with 409 GUARD_FAILED (reasons, approvalId) unless the default branch is protected or overridden. */
+  @Roles('owner', 'maintainer')
+  @Post('repositories/:id/enable')
+  @HttpCode(200)
+  @ApiContract({ summary: 'Enable a repository behind the branch-protection gate (IN-75)', body: EnableBody, response: R.RepositoryResponse })
+  enable(@Req() req: Request, @Param('id', uuid) id: string, @Body() body: unknown) {
+    return this.repositories.enable(id, parseBody(EnableBody, body ?? {}), sessionActor(req));
+  }
+
+  @Roles('owner', 'maintainer')
+  @Post('repositories/:id/disable')
+  @HttpCode(200)
+  @ApiContract({ summary: 'Disable a repository', body: Empty, response: R.RepositoryResponse })
+  disable(@Req() req: Request, @Param('id', uuid) id: string) {
+    return this.repositories.disable(id, sessionActor(req));
+  }
+
+  @Roles('owner', 'maintainer')
+  @Post('repositories/:id/verify')
+  @HttpCode(200)
+  @ApiContract({ summary: "Re-check a GitHub repository's branch protection (IN-75)", body: Empty, response: R.RepositoryResponse })
+  verify(@Req() req: Request, @Param('id', uuid) id: string) {
+    return this.repositories.verify(id, sessionActor(req));
   }
 }

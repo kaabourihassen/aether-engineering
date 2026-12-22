@@ -5,6 +5,7 @@ import { problems } from '../common/problem.js';
 import { DB, type Db, type DbOrTx } from '../database/database.module.js';
 import { githubInstallations, type GithubInstallationRow } from '../database/schema.js';
 import { GithubApp, githubProblem } from './github-app.js';
+import { assessProtection, type ClassicProtection, type ProtectionAssessment } from './branch-protection.js';
 import { GithubError } from './github.client.js';
 
 /** The `installation` object GitHub sends in API answers and webhooks. */
@@ -110,6 +111,43 @@ export class InstallationsService {
       if (err instanceof GithubError && err.status === 422) throw problems.notFound(`GitHub repository ${githubRepoId}`);
       throw githubProblem(err, `GitHub repository ${githubRepoId}`);
     }
+  }
+
+  /**
+   * IN-75: reads the default branch's rulesets (Metadata read) and, only when the installation was granted
+   * Administration read, its classic protection, with a token limited to the repository. GitHub failures throw.
+   */
+  async protection(installation: GithubInstallationRow, repo: { githubRepoId: number; fullName: string; branch: string }): Promise<ProtectionAssessment> {
+    const { client, broker } = this.github.require();
+    const installationId = installation.installationId;
+    const canReadAdmin = installation.permissions.administration !== undefined;
+    try {
+      const token = await broker.token({
+        installationId, repositoryIds: [repo.githubRepoId], permissions: { metadata: 'read', ...(canReadAdmin ? { administration: 'read' as const } : {}) },
+      });
+      const branch = encodeURIComponent(repo.branch);
+      const rules = (await client.request<unknown[]>('GET', `/repos/${repo.fullName}/rules/branches/${branch}`, { auth: { token }, installationId })).data;
+      let classic: ClassicProtection = 'forbidden';
+      if (canReadAdmin) {
+        classic = await client
+          .request<Record<string, unknown>>('GET', `/repos/${repo.fullName}/branches/${branch}/protection`, { auth: { token }, installationId })
+          .then((r) => r.data)
+          .catch((err: unknown) => {
+            if (err instanceof GithubError && err.code === 'NOT_FOUND') return null;
+            if (err instanceof GithubError && err.code === 'FORBIDDEN') return 'forbidden' as const;
+            throw err;
+          });
+      }
+      return assessProtection({ rules: Array.isArray(rules) ? rules : null, classic });
+    } catch (err) {
+      throw githubProblem(err, `GitHub repository ${repo.fullName}`);
+    }
+  }
+
+  async byId(id: string): Promise<GithubInstallationRow> {
+    const [row] = await this.db.select().from(githubInstallations).where(eq(githubInstallations.id, id));
+    if (!row) throw problems.notFound('GitHub installation');
+    return row;
   }
 }
 
