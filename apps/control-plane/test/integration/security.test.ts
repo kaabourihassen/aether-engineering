@@ -222,3 +222,62 @@ describe('security runs and the current head (IN-104)', () => {
     expect(await runsOf(f.task.id, 'review')).toHaveLength(1); // the code review of this head is done
   });
 });
+
+/** The developer's next implementation run, completed with a report on `sha` (as reviews.test.ts). */
+async function finishDev(taskId: string, workspaceId: string, sha: string) {
+  const runs = await q<{ id: string; input: Record<string, unknown> }>(
+    "SELECT id, input FROM agent_runs WHERE task_id = $1 AND purpose = 'implementation' AND status = 'QUEUED'", [taskId]);
+  expect(runs).toHaveLength(1);
+  h.setHead(workspaceId, sha);
+  const token = await claim(h.t, runs[0]!.id);
+  await h.testRun(workspaceId, 'unit', sha);
+  const [ws] = await q<{ branch: string }>('SELECT branch FROM workspaces WHERE id = $1', [workspaceId]);
+  const [criterion] = await q<{ id: string }>('SELECT id FROM acceptance_criteria WHERE task_id = $1', [taskId]);
+  return complete(h.t, runs[0]!.id, token, {
+    taskId, branch: ws!.branch, headSha: sha, objective: 'Fix the finding', summary: 'Uses execFile', filesChanged: [{ path: 'src/middleware/auth.ts', changeType: 'modified', purpose: 'fix' }],
+    technicalDecisions: [], testsExecuted: [], acceptanceCriteria: [{ criterionId: criterion!.id, status: 'met', evidence: 'auth.spec.ts' }],
+    addressedFindings: [], knownLimitations: [], newDependencies: [],
+  }, 'outputs/ImplementationReport@1');
+}
+/** A security BLOCK on H (a seeded semgrep HIGH) after an approving code review. */
+async function securityBlocked() {
+  const f = await underReview(AUTH_DIFF);
+  await finish(f.review.id, codeReport(f.pr.id), REVIEW);
+  await finish(f.security!.id, secReport(f.pr.id, await scanAll(f, [HIGH])), SEC);
+  await h.relay();
+  return f;
+}
+
+describe('security findings go to the developer and onto the pull request (IN-106)', () => {
+  it('after a security BLOCK the same developer gets a run with the open findings, CRITICAL/HIGH first', async () => {
+    const f = await securityBlocked();
+    expect((await taskRow(f.task.id)).status).toBe('IN_PROGRESS');
+    const dev = await q<{ agent_key: string; input: Record<string, unknown> }>(
+      "SELECT agent_key, input FROM agent_runs WHERE task_id = $1 AND purpose = 'implementation' ORDER BY queued_at", [f.task.id]);
+    expect(dev).toHaveLength(2);
+    expect(dev[1]!.agent_key).toBe(dev[0]!.agent_key);
+    expect(dev[1]!.input).toMatchObject({
+      securityFindings: [{ severity: 'HIGH', cwe: 'CWE-78', file: 'src/middleware/auth.ts', line: 8, title: HIGH.title, source: 'scanner' }],
+    });
+  });
+
+  it('a developer cycle that ends on the blocked head fails NO_CHANGES_SINCE_REVIEW', async () => {
+    const f = await securityBlocked();
+    const res = await finishDev(f.task.id, f.workspace.id, H);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const [run] = await q<{ status: string; error: { code?: string } }>(
+      "SELECT status, error FROM agent_runs WHERE task_id = $1 AND purpose = 'implementation' ORDER BY queued_at DESC LIMIT 1", [f.task.id]);
+    expect(run).toMatchObject({ status: 'FAILED', error: { code: 'NO_CHANGES_SINCE_REVIEW' } });
+  });
+
+  it('the security review is posted once, as a blocking review naming the CWE and the file, beside the code review', async () => {
+    const f = await securityBlocked();
+    await drainGithubSync(h.t);
+    const posted = h.fake.reviews.filter((r) => String(r.body).includes('Aether security review'));
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ event: 'REQUEST_CHANGES', commit_id: H, comments: [{ path: 'src/middleware/auth.ts', line: 8 }] });
+    expect(posted[0]!.body).toContain('CWE-78');
+    expect(posted[0]!.body).toContain('src/middleware/auth.ts:8');
+    expect((await q<{ github_review_id: number | null }>('SELECT github_review_id FROM reviews WHERE run_id = $1', [f.security!.id]))[0]!.github_review_id).not.toBeNull();
+  });
+});

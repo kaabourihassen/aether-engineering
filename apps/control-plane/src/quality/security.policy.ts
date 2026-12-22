@@ -23,6 +23,8 @@ const SECURITY_AGENT = 'security-engineer';
 const ACTOR: Actor = { type: 'system', component: 'quality' };
 /** The review job's outbox effect (ReviewPolicy's REVIEW_EFFECT): a new head, or a restored task, gets its runs. */
 const REVIEW_EFFECT = 'quality.review';
+/** ReviewPolicy's POST_EFFECT: the `review-post` job posts a recorded review to GitHub (IN-91, IN-106). */
+const POST_EFFECT = 'quality.review_post';
 const REVIEWABLE: readonly string[] = ['PR_OPEN', 'IN_REVIEW'];
 const RANK = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 } as const;
 type Severity = keyof typeof RANK;
@@ -140,6 +142,8 @@ export class SecurityPolicy implements OnModuleInit {
       }
       return;
     }
+    // IN-93: the post leaves through the outbox, so a refused move (thrown below) drops it with the review.
+    await this.outbox.enqueue(tx, { type: POST_EFFECT, destination: `workflow:${POST_EFFECT}`, payload: { reviewId } });
     try {
       await this.gate.settle(tx, run.taskId, ACTOR, `security review ${reviewId}`);
     } catch (e) {

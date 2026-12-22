@@ -5,7 +5,7 @@ import type { Actor } from '../audit/audit-hash.js';
 import { ProblemException } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import {
-  acceptanceCriteria, type AgentRunRow, agentRuns, agents, projects, pullRequests, type PullRequestRow, repositories, reviewFindings, reviews, type TaskRow, tasks, workspaces,
+  acceptanceCriteria, type AgentRunRow, agentRuns, agents, projects, pullRequests, type PullRequestRow, repositories, reviewFindings, reviews, securityFindings, type TaskRow, tasks, workspaces,
 } from '../database/schema.js';
 import { GithubSyncQueue } from '../github/github-sync.queue.js';
 import { GithubSyncWorker } from '../github/github-sync.worker.js';
@@ -16,7 +16,7 @@ import { countRuns, UNFINISHED_RUN } from '../planning/plan-runs.service.js';
 import { RunsService } from '../runs/runs.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
-import { renderReview } from './review-comment.js';
+import { renderReview, renderSecurity } from './review-comment.js';
 import { ReviewGate } from './review-gate.js';
 import { SECURITY_PURPOSE, SecurityPolicy } from './security.policy.js';
 import { insertReview } from './reviews.repo.js';
@@ -29,7 +29,7 @@ export const REVIEW_DIFF_LIMIT = 200_000;
 const REVIEWABLE: readonly string[] = ['PR_OPEN', 'IN_REVIEW'];
 /** Outbox effects for jobs decided inside a transaction (final review C1). */
 export const REVIEW_EFFECT = 'quality.review';
-const POST_EFFECT = 'quality.review_post';
+export const POST_EFFECT = 'quality.review_post';
 const MESSAGE_MAX = 4000;
 const clip = (m: string) => m.slice(0, MESSAGE_MAX);
 const blocked = (code: string, message: string): { error: RunError } => ({ error: { class: 'AGENT_BLOCKED', code, message: clip(message) } });
@@ -129,9 +129,19 @@ export class ReviewPolicy implements OnModuleInit {
   async postReview(reviewId: string): Promise<void> {
     const [review] = await this.db.select().from(reviews).where(eq(reviews.id, reviewId));
     if (!review || review.stale || review.githubReviewId !== null) return;
-    const findings = await this.db.select().from(reviewFindings).where(eq(reviewFindings.reviewId, reviewId));
-    const { body, comments } = renderReview(review, findings);
-    const blocking = review.outcome === 'CHANGES_REQUESTED' || review.outcome === 'REJECTED' || findings.some((f) => f.blocking);
+    let rendered: ReturnType<typeof renderReview>;
+    let blocking: boolean;
+    if (review.kind === 'security') {
+      // IN-106: a security review is posted from its stored findings; BLOCK requests changes.
+      const findings = await this.db.select().from(securityFindings).where(eq(securityFindings.reviewId, reviewId));
+      rendered = renderSecurity(review, findings);
+      blocking = review.outcome === 'BLOCK';
+    } else {
+      const findings = await this.db.select().from(reviewFindings).where(eq(reviewFindings.reviewId, reviewId));
+      rendered = renderReview(review, findings);
+      blocking = review.outcome === 'CHANGES_REQUESTED' || review.outcome === 'REJECTED' || findings.some((f) => f.blocking);
+    }
+    const { body, comments } = rendered;
     const post = (inline: typeof comments) => this.reviews.post(review.pullRequestId, { headSha: review.headSha, blocking, body, comments: inline });
     let githubId: number;
     try {
