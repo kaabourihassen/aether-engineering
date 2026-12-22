@@ -11,6 +11,7 @@ import { ProblemFilter } from './common/problem.js';
 import type { AppConfig } from './config/config.js';
 import { ConfigModule } from './config/config.module.js';
 import { DatabaseModule } from './database/database.module.js';
+import { EvidenceModule } from './evidence/evidence.module.js';
 import { HealthModule } from './health/health.module.js';
 import { OutboxModule } from './outbox/outbox.module.js';
 import { WorkflowHooksModule } from './workflow/policy-hooks.js';
@@ -53,6 +54,7 @@ export class AppModule {
         AgentsModule,
         AgentsApiModule,
         MemoryModule,
+        EvidenceModule,
         RealtimeModule,
         OpenApiModule.forRoot(() => collectControllers(app)),
         ...(opts.extraModules ?? []),
