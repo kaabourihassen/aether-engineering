@@ -1,6 +1,6 @@
 import { type AgentRunResult, assertContract, ContractViolationError, type SecurityReport } from '@aether/contracts';
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { newId } from '../common/ids.js';
 import { ProblemException } from '../common/problem.js';
@@ -129,6 +129,8 @@ export class SecurityPolicy implements OnModuleInit {
     if (foreign) return blocked('SECURITY_EVIDENCE_INVALID', `the report cites ${foreign.scanner} run ${foreign.artifactId}, which is not one of this run's scans`);
 
     const rows = this.findings([...latest.values()], report);
+    const [repo] = await tx.select({ id: pullRequests.repositoryId }).from(pullRequests).where(eq(pullRequests.id, pinned.id));
+    if (repo) await carryTriage(tx, repo.id, rows);
     const open = rows.filter((r) => r.status === 'open');
     const high = open.filter((r) => RANK[r.severity] <= RANK.HIGH).length;
     // Doc 05 §5.9: "A BLOCK or any unresolved CRITICAL/HIGH finding blocks REVIEW_APPROVED"; the verdict is ours.
@@ -209,5 +211,31 @@ export class SecurityPolicy implements OnModuleInit {
     const code = (run.error as { code?: string } | null)?.code ?? 'UNKNOWN';
     this.logger.warn(`security run ${run.id} ended ${run.status} (${code}): blocking task ${task.id}`);
     await this.workflow.transition({ taskId: task.id, to: 'BLOCKED', actor: ACTOR, expectedVersion: task.version, reason: `security run ${run.status}: ${code}` }, tx);
+  }
+}
+
+/**
+ * IN-109 (doc 05 §5.9): a scanner finding the PO triaged stays triaged in later scans of the same repository, scanner,
+ * rule and file (the line may move); the PO's latest triage wins, and a finding carried this way names its source.
+ */
+async function carryTriage(tx: Tx, repositoryId: string, rows: FindingRow[]): Promise<void> {
+  const scanned = rows.filter((r) => r.source === 'scanner' && typeof r.details.ruleId === 'string');
+  if (!scanned.length) return;
+  const triaged = await tx
+    .select()
+    .from(securityFindings)
+    .where(and(
+      eq(securityFindings.repositoryId, repositoryId),
+      eq(securityFindings.source, 'scanner'),
+      sql`${securityFindings.details} ? 'humanTriage'`,
+      sql`NOT (${securityFindings.details}->'humanTriage' ? 'from')`,
+    ))
+    .orderBy(desc(sql`${securityFindings.details}->'humanTriage'->>'triagedAt'`));
+  for (const r of scanned) {
+    const by = triaged.find((t) => t.scanner === r.scanner && t.details.ruleId === r.details.ruleId && t.file === r.file);
+    if (!by) continue;
+    const human = by.details.humanTriage as { status: FindingRow['status']; note: string; triagedBy: string; triagedAt: string };
+    r.status = human.status;
+    r.details = { ...r.details, humanTriage: { ...human, from: by.id } };
   }
 }

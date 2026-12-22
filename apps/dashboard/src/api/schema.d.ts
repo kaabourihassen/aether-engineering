@@ -656,6 +656,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/security-findings/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Triage a security finding (owner; a note; TOTP for CRITICAL/HIGH) */
+        patch: operations["SecurityFindings.triage"];
+        trace?: never;
+    };
     "/api/v1/settings/model-prices": {
         parameters: {
             query?: never;
@@ -3140,6 +3157,61 @@ export interface operations {
                         /** Format: date-time */
                         updatedAt: string;
                         version: number;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "SecurityFindings.triage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    status: "false_positive" | "accepted_risk" | "open";
+                    note: string;
+                    totpCode?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        reviewId: string | null;
+                        /** Format: uuid */
+                        repositoryId: string;
+                        headSha: string;
+                        /** @enum {string} */
+                        source: "scanner" | "manual";
+                        scanner: string | null;
+                        cwe: string | null;
+                        /** @enum {string} */
+                        severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+                        file: string | null;
+                        line: number | null;
+                        title: string;
+                        details: {
+                            [key: string]: unknown;
+                        };
+                        /** @enum {string} */
+                        status: "open" | "fixed" | "false_positive" | "accepted_risk";
+                        /** Format: date-time */
+                        createdAt: string;
                     };
                 };
             };

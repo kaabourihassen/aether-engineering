@@ -145,6 +145,12 @@ export const PlanSummaryResponse = z.strictObject({
 });
 
 /** The plan is a ProjectPlan@1 document (packages/contracts); the dashboard types it with @aether/contracts. */
+export const SecurityFindingResponse = z.strictObject({
+  id, reviewId: id.nullable(), repositoryId: id, headSha: z.string(), source: z.enum(['scanner', 'manual']), scanner: z.string().nullable(),
+  cwe: z.string().nullable(), severity: z.enum(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']), file: z.string().nullable(), line: z.number().int().nullable(),
+  title: z.string(), details: json, status: z.enum(['open', 'fixed', 'false_positive', 'accepted_risk']), createdAt: ts,
+});
+
 export const ApprovalSubject = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('project_plan'), plan: json, status: z.string() }),
   z.strictObject({ type: z.literal('memory_document'), kind: z.string(), title: z.string(), status: z.string(), bodyMd: z.string() }),
