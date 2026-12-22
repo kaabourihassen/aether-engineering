@@ -33,6 +33,7 @@ export interface ContractTypes {
   QAReport: T.QAReport;
   BugReport: T.BugReport;
   BugReproductionReport: T.BugReproductionReport;
+  SecurityReport: T.SecurityReport;
   Finding: T.Finding;
   MemoryChunksUpsert: T.MemoryChunksUpsert;
   MemoryIndexJob: T.MemoryIndexJob;

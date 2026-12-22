@@ -18,7 +18,7 @@ export class PullRequestsController {
   async ofTask(@Param('id', uuid) id: string) {
     const pr = await this.prs.ofTask(id);
     if (!pr) throw problems.notFound('Pull request');
-    const { githubNodeId: _node, bodySha256: _body, etag: _etag, checksEtag: _checks, githubUpdatedAt: _seen, ...rest } = pr;
+    const { githubNodeId: _node, bodySha256: _body, etag: _etag, checksEtag: _checks, githubUpdatedAt: _seen, securitySha: _sec, securityReasons: _why, ...rest } = pr;
     return rest;
   }
 

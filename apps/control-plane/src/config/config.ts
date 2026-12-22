@@ -58,6 +58,12 @@ const EnvSchema = z.object({
   CAPABILITY_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(900).default(900),
   REAPER_INTERVAL_MS: z.coerce.number().int().min(100).default(30_000),
   OUTBOX_POLL_INTERVAL_MS: z.coerce.number().int().min(50).default(500),
+  // M5c (IN-104): the scanners a security review needs a successful signed run of, at the head (fail closed).
+  SECURITY_SCANNERS: z
+    .string()
+    .default('gitleaks,semgrep,osv-scanner')
+    .transform((s) => s.split(',').map((x) => x.trim()).filter(Boolean))
+    .pipe(z.array(z.enum(['gitleaks', 'semgrep', 'osv-scanner'])).min(1)),
   SCHEDULER_INTERVAL_MS: z.coerce.number().int().min(100).default(5_000), // IN-36
   BACKGROUND_JOBS: bool.default(true),
   WORKSPACE_RECONCILE_INTERVAL_MS: z.coerce.number().int().min(100).default(5_000), // I-4a: re-submit PROVISIONING
