@@ -1,6 +1,7 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Tx } from '../database/database.module.js';
 import { acceptanceCriteria, agentRuns, agents, approvals, assignments, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, testRuns, users, workspaces, pullRequests, prCheckSuites, reviewFindings } from '../database/schema.js';
+import { bugCount, latestQaReport } from '../quality/qa.repo.js';
 import { latestReview } from '../quality/reviews.repo.js';
 import { type EvidenceFacts, REVIEWED } from './task-state-machine.js';
 import type { TaskFacts } from './task-state-machine.js';
@@ -194,9 +195,14 @@ async function loadEvidence(tx: Tx, task: TaskRow): Promise<EvidenceFacts | null
       .where(and(eq(reviewFindings.reviewId, latest.id), eq(reviewFindings.blocking, true), eq(reviewFindings.status, 'open')));
     review = { outcome: latest.outcome, headSha: latest.headSha, reviewer: reviewer?.key ?? '', author: author?.key ?? '', blockingFindings: blocking?.n ?? 0 };
   }
+  // IN-94: the latest QA report that is not stale.
+  const latestQa = await latestQaReport(tx, taskId);
+  const qa: EvidenceFacts['qa'] = latestQa
+    ? { verdict: latestQa.verdict, headSha: latestQa.headSha, allCriteriaVerified: latestQa.allCriteriaVerified, bugCount: await bugCount(tx, latestQa.id) }
+    : null;
   return {
     headSha, commitsAhead: ws.ahead, worktreeDirty: ws.dirty, testRunsGreenOnHead: green,
     prExistsOnHead: pr?.state === 'open' && pr.headSha === ws.headSha, ciFailingOnHead: ciFailing,
-    review, secVerdict: null, qa: null, merge,
+    review, secVerdict: null, qa, merge,
   };
 }

@@ -1304,6 +1304,24 @@ class EchoOutput(BaseModel):
     steps: int
 
 
+class Result(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    bug_id: Annotated[str, Field(alias="bugId", description="UUID")]
+    test_run_id: Annotated[str, Field(alias="testRunId", description="UUID")]
+
+
+class BugReproductionReport(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    qa_report_id: Annotated[str, Field(alias="qaReportId", description="UUID")]
+    results: list[Result]
+
+
 class AgentRunJob(BaseModel):
     model_config = ConfigDict(
         extra="forbid",

@@ -46,6 +46,7 @@ class FakeExecutor:
         self.records: list[dict[str, Any]] = []
         self.tokens: list[str | None] = []
         self.routes: list[str] = []
+        self.suite_exit = 0  # the exit code qa:run-suite records (M5b)
 
     def handle(self, req: httpx.Request) -> httpx.Response:
         self.tokens.append(req.headers.get("authorization"))
@@ -78,7 +79,7 @@ class FakeExecutor:
                 "workspaceId": WID,
                 "headSha": self.head,
                 "suite": body["suite"],
-                "exitCode": 0,
+                "exitCode": self.suite_exit,
                 "freshInstall": bool(body.get("fresh", True)),
                 "dirty": self.dirty,
                 "scriptsChanged": False,

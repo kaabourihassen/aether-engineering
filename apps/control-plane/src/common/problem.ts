@@ -38,6 +38,7 @@ export type ErrorCode =
   | 'GITHUB_NOT_CONFIGURED'
   | 'STALE_HEAD'
   | 'REVIEW_REFUSED'
+  | 'QA_REFUSED'
   | 'INTERNAL';
 
 export class ProblemException extends HttpException {

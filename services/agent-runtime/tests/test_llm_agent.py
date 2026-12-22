@@ -101,7 +101,7 @@ def test_registry_hashes_match_the_control_plane_rule() -> None:
     prompt = (AGENTS_DIR / "prompts" / "echo.md").read_bytes().decode("utf-8")
     expected = hashlib.sha256(f"{constitution}\n\n---\n\n{prompt}".encode()).hexdigest()
     assert reg.get("echo").prompt_sha256 == expected
-    assert len(reg.keys()) == 11
+    assert len(reg.keys()) == 12
 
 
 def test_values_containing_braces_are_inserted_verbatim() -> None:

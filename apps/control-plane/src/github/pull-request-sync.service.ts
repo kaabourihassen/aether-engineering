@@ -3,7 +3,7 @@ import { and, desc, eq, inArray, isNull, ne, notInArray, sql } from 'drizzle-orm
 import { AuditService } from '../audit/audit.service.js';
 import { ProblemException, problems } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
-import { approvals, githubInstallations, reviews, prCheckSuites, prCommits, pullRequests, repositories, type PullRequestRow, type PullRequestState, type TaskRow, type TaskStatus, tasks } from '../database/schema.js';
+import { approvals, githubInstallations, qaReports, reviews, prCheckSuites, prCommits, pullRequests, repositories, type PullRequestRow, type PullRequestState, type TaskRow, type TaskStatus, tasks } from '../database/schema.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { REVIEWED, TERMINAL } from '../workflow/task-state-machine.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
@@ -263,6 +263,8 @@ export class PullRequestSyncService implements OnModuleInit {
     // IN-87: reviews of another head no longer count; IN-88: the new head gets its review.
     const prIds = this.db.select({ id: pullRequests.id }).from(pullRequests).where(eq(pullRequests.taskId, taskId));
     await this.db.update(reviews).set({ stale: true }).where(and(inArray(reviews.pullRequestId, prIds), eq(reviews.stale, false), ne(reviews.headSha, pr.headSha)));
+    // IN-94: so do QA reports.
+    await this.db.update(qaReports).set({ stale: true }).where(and(eq(qaReports.taskId, taskId), eq(qaReports.stale, false), ne(qaReports.headSha, pr.headSha)));
     await this.queue.add({ kind: 'review', taskId });
   }
 

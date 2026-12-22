@@ -1,0 +1,16 @@
+# M5b (IN-97): scripted, deterministic reproduction of QA bug reports (no LLM). Re-runs each bug's failing suite
+# fresh in the sandbox; the platform judges reproduction from the signed test runs, not from this agent's output.
+key: bug-reproducer
+version: 1.0.0
+display_name: Bug Reproducer (scripted)
+role_class: system
+identity:
+  git_author_name: "Aether Bug Reproducer"
+  github_marker: "aether:bug-reproducer"
+prompt: prompts/bug-reproducer.md
+model_policy: { primary: none }
+limits: { max_steps: 20, max_cost_usd: 0, wall_clock_s: 1800, max_output_tokens: 1 }
+output_schema: outputs/BugReproductionReport@1
+tools: [qa.run_suite]
+activation: []
+concurrency: { max_per_project: 2 }

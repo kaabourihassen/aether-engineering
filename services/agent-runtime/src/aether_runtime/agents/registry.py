@@ -12,6 +12,8 @@ from aether_runtime.agents.developer import DeveloperAgent
 from aether_runtime.agents.echo import EchoAgent
 from aether_runtime.agents.files import AgentFile, AgentFiles, load_agent_files
 from aether_runtime.agents.llm_agent import DEFAULT_CONTEXT_BUDGET_TOKENS, LlmAgent
+from aether_runtime.agents.qa import QaAgent
+from aether_runtime.agents.reproducer import BugReproducerAgent
 from aether_runtime.agents.reviewer import ReviewerAgent
 from aether_runtime.llm import ModelClient
 
@@ -73,6 +75,8 @@ class AgentRegistry:
                 f"prompt of {claimed.key}@{claimed.version} differs between control plane and runtime "
                 f"({claimed.prompt_sha256[:12]} vs {agent.prompt_sha256[:12]}); deploy the same agents/",
             )
+        if claimed.key == BugReproducerAgent.key:
+            return BugReproducerAgent(self._executor_http)  # IN-97: scripted, but it needs the executor
         python_agent = _PYTHON_AGENTS.get(claimed.key)
         if python_agent is not None:
             return python_agent()
@@ -82,6 +86,14 @@ class AgentRegistry:
                 "AGENT_BLOCKED",
                 "LLM_NOT_CONFIGURED",
                 "no LLM API key is configured for the agent runtime (infra/compose/secrets/anthropic_api_key)",
+            )
+        if agent.definition.role_class == "qa":
+            return QaAgent(
+                agent,
+                self._files.constitution,
+                self._model,
+                executor_http=self._executor_http,
+                context_budget_tokens=self._context_budget_tokens,
             )
         if agent.definition.role_class == "reviewer":
             return ReviewerAgent(

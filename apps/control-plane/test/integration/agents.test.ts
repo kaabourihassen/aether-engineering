@@ -40,9 +40,9 @@ async function snapshot() {
 }
 
 describe('agent registry sync (boot)', () => {
-  it('registers all 11 agents at boot, each with an active version whose prompt hash matches the files', async () => {
+  it('registers all 12 agents at boot, each with an active version whose prompt hash matches the files', async () => {
     const rows = await snapshot();
-    expect(rows).toHaveLength(11);
+    expect(rows).toHaveLength(12);
     const constitution = readFileSync(join(REPO_AGENTS_DIR, '_constitution.md'), 'utf8');
     for (const r of rows) {
       const prompt = readFileSync(join(REPO_AGENTS_DIR, 'prompts', `${r.key}.md`), 'utf8');
@@ -57,7 +57,7 @@ describe('agent registry sync (boot)', () => {
     const before = await snapshot();
     const result = await registry.sync(loadAgentFiles(REPO_AGENTS_DIR));
     expect(result.inserted).toEqual([]);
-    expect(result.unchanged).toHaveLength(11);
+    expect(result.unchanged).toHaveLength(12);
     expect(await snapshot()).toEqual(before);
   });
 
@@ -76,7 +76,7 @@ describe('agent registry sync (boot)', () => {
     const dir = copyAgents();
     const p = join(dir, 'definitions', 'qa-engineer.yaml');
     writeFileSync(p, readFileSync(p, 'utf8').replace('max_steps: 60', 'max_steps: 61'));
-    await expect(registry.sync(loadAgentFiles(dir))).rejects.toThrow(/qa-engineer@1\.0\.0/);
+    await expect(registry.sync(loadAgentFiles(dir))).rejects.toThrow(/qa-engineer@1\.1\.0/);
   });
 
   it('activates the deployed version when it is bumped, and redeploying the old files rolls back (final review)', async () => {

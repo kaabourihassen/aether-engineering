@@ -4,7 +4,8 @@ import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { ProblemException, problems } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
-import { acceptanceCriteria, type AgentRunRow, agentRuns, agents, assignments, projects, repositories, reviewFindings, type TaskRow, tasks, workspaces } from '../database/schema.js';
+import { acceptanceCriteria, type AgentRunRow, agentRuns, agents, assignments, projects, bugReports, repositories, reviewFindings, type TaskRow, tasks, workspaces } from '../database/schema.js';
+import { latestQaReport } from '../quality/qa.repo.js';
 import { latestReview } from '../quality/reviews.repo.js';
 import { countRuns, UNFINISHED_RUN } from '../planning/plan-runs.service.js';
 import { RunsService } from '../runs/runs.service.js';
@@ -123,6 +124,20 @@ export class DevelopmentPolicy implements OnModuleInit {
       workspace: { id: ws.id, branch: ws.branch, baseRef: repo!.defaultBranch, suites },
       // IN-90: the changes a code review asked for, when that is why the developer is back.
       ...(await this.requestedChanges(tx, task.id)),
+      // IN-98: the bugs a QA run found, with whether the scripted re-run reproduced them.
+      ...(await this.qaBugs(tx, task.id)),
+    };
+  }
+
+  private async qaBugs(tx: Tx, taskId: string): Promise<{ bugs?: Record<string, unknown>[] }> {
+    const report = await latestQaReport(tx, taskId);
+    if (report?.verdict !== 'FAILED') return {};
+    const rows = await tx.select().from(bugReports).where(eq(bugReports.qaReportId, report.id));
+    return {
+      bugs: rows.map((b) => ({
+        title: b.title, severity: b.severity, stepsToReproduce: b.body.stepsToReproduce, expected: b.body.expected, actual: b.body.actual,
+        suspectedArea: b.body.suspectedArea ?? null, reproduced: b.reproduced,
+      })),
     };
   }
 
@@ -171,6 +186,10 @@ export class DevelopmentPolicy implements OnModuleInit {
     const head = (result.output as { headSha?: string }).headSha;
     if (asked?.outcome === 'CHANGES_REQUESTED' && asked.headSha === head) {
       return { error: { class: 'AGENT_BLOCKED', code: 'NO_CHANGES_SINCE_REVIEW', message: `the head is still ${head}, the commit the review asked to change` } };
+    }
+    const failedQa = await latestQaReport(tx, task.id);
+    if (failedQa?.verdict === 'FAILED' && failedQa.headSha === head) {
+      return { error: { class: 'AGENT_BLOCKED', code: 'NO_CHANGES_SINCE_QA', message: `the head is still ${head}, the commit QA failed` } };
     }
     try {
       await this.workflow.transition(

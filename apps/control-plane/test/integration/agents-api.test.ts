@@ -47,7 +47,7 @@ describe('agents API (M2 AC 1)', () => {
     const res = await agent.get('/api/v1/agents');
     expect(res.status).toBe(200);
     const items = res.body.items as Array<{ key: string; enabled: boolean; activeVersion: string; promptSha256: string; outputSchema: string; roleClass: string }>;
-    expect(items.map((i) => i.key).sort()).toEqual([...DOC05_KEYS, 'echo'].sort());
+    expect(items.map((i) => i.key).sort()).toEqual([...DOC05_KEYS, 'echo', 'bug-reproducer'].sort());
     for (const i of items) {
       expect(i.promptSha256).toMatch(/^[a-f0-9]{64}$/);
       expect(i.outputSchema).toMatch(/^outputs\/[A-Za-z]+@1$/);
@@ -143,22 +143,22 @@ describe('agents API (M2 AC 1)', () => {
 
   it('activating an unknown version → 404; a version this deployment does not ship → 409 POLICY_DENIED / VERSION_NOT_DEPLOYED (final review)', async () => {
     expect((await agent.post('/api/v1/agents/qa-engineer/versions/9.9.9/activate').set('x-csrf-token', csrf)).status).toBe(404);
-    // Publish 1.1.0 directly (as a later sync would) and activate it.
+    // Publish 9.0.0 directly (as a later sync would) and activate it.
     const { rows } = await infra.ownerPool.query(
       `SELECT a.id AS agent_id, av.definition, av.prompt_version_id FROM agents a JOIN agent_versions av ON av.id = a.active_version_id WHERE a.key = 'qa-engineer'`,
     );
-    const def = { ...rows[0].definition, version: '1.1.0' };
-    await infra.ownerPool.query(`INSERT INTO agent_versions (id, agent_id, version, definition, prompt_version_id) VALUES ($1,$2,'1.1.0',$3,$4)`, [
+    const def = { ...rows[0].definition, version: '9.0.0' };
+    await infra.ownerPool.query(`INSERT INTO agent_versions (id, agent_id, version, definition, prompt_version_id) VALUES ($1,$2,'9.0.0',$3,$4)`, [
       newId(), rows[0].agent_id, def, rows[0].prompt_version_id,
     ]);
-    // The runtime ships only the deployed agents/ files: activating 1.1.0 would make every run fail AGENT_UNAVAILABLE.
-    const act = await agent.post('/api/v1/agents/qa-engineer/versions/1.1.0/activate').set('x-csrf-token', csrf);
+    // The runtime ships only the deployed agents/ files: activating 9.0.0 would make every run fail AGENT_UNAVAILABLE.
+    const act = await agent.post('/api/v1/agents/qa-engineer/versions/9.0.0/activate').set('x-csrf-token', csrf);
     expect(act.status).toBe(409);
     expect(act.body).toMatchObject({ code: 'POLICY_DENIED', reason: 'VERSION_NOT_DEPLOYED' });
     // Re-activating the deployed version is a no-op that succeeds.
-    const same = await agent.post('/api/v1/agents/qa-engineer/versions/1.0.0/activate').set('x-csrf-token', csrf);
+    const same = await agent.post('/api/v1/agents/qa-engineer/versions/1.1.0/activate').set('x-csrf-token', csrf);
     expect(same.status).toBe(200);
-    expect(same.body).toMatchObject({ key: 'qa-engineer', activeVersion: '1.0.0' });
+    expect(same.body).toMatchObject({ key: 'qa-engineer', activeVersion: '1.1.0' });
     const run = await createRun('qa-engineer');
     const runs = await agent.get('/api/v1/agents/qa-engineer/runs');
     expect(runs.body.items.map((i: { id: string }) => i.id)).toContain(run.body.id);
