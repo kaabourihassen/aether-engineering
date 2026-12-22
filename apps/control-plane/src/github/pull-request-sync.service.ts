@@ -299,14 +299,23 @@ export class PullRequestSyncService implements OnModuleInit {
         .where(and(eq(approvals.subjectType, 'task'), eq(approvals.subjectId, task.id), eq(approvals.kind, 'merge'), eq(approvals.status, 'approved')))
         .orderBy(desc(approvals.createdAt))
         .limit(1);
+      let merged: TaskRow | undefined;
       try {
         // Each transition runs in a savepoint: a refusal leaves the outer transaction usable.
-        const merged = await this.workflow.transition({ taskId: task.id, to: 'MERGED', actor: GITHUB_SYNC, expectedVersion: task.version, approvalId: approval?.id }, tx);
-        await this.workflow.transition({ taskId: task.id, to: 'DONE', actor: GITHUB_SYNC, expectedVersion: merged.task.version }, tx);
-        return;
+        merged = (await this.workflow.transition({ taskId: task.id, to: 'MERGED', actor: GITHUB_SYNC, expectedVersion: task.version, approvalId: approval?.id }, tx)).task;
       } catch (err) {
         if (!(err instanceof ProblemException) || err.getStatus() !== 409) throw err;
         refused = err.detail;
+      }
+      if (merged) {
+        // M5d: the task is MERGED either way; a refused T19 leaves it there for a later check, it never blocks it.
+        try {
+          await this.workflow.transition({ taskId: task.id, to: 'DONE', actor: GITHUB_SYNC, expectedVersion: merged.version }, tx);
+        } catch (err) {
+          if (!(err instanceof ProblemException) || err.getStatus() !== 409) throw err;
+          this.logger.warn(`task ${task.id}: merged, T19 refused: ${err.detail ?? err.code}`);
+        }
+        return;
       }
     }
     const login = s.mergedBy ?? 'someone';

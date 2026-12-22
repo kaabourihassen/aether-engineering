@@ -47,6 +47,8 @@ export interface TaskFacts {
   pendingArchitecture: boolean;
   projectPaused: boolean;
   assignedAuthor: string | null;
+  /** A pull request of the task that GitHub reports merged (T19; the write workspace is gone after T17). */
+  mergedPullRequest: boolean;
   evidence: EvidenceFacts | null;
   /** The approval named by the caller (loaded from the DB, never trusted from the payload). */
   approval: {
@@ -121,6 +123,8 @@ const READY_GUARDS: readonly Guard[] = [hasCriteria, hasRole, repoEnabled, depsD
 const projectActive: Guard = (f) => need(!f.projectPaused, 'project is paused');
 const hasAuthor: Guard = (f) => need(f.assignedAuthor !== null, 'no author assignment');
 const hasEvidence: Guard = (f) => need(ev(f) !== null, noEvidence);
+/** T19 (M5d): doc 12's post-merge checks (default-branch CI, release linkage) are later work; the merge is the fact. */
+const mergedPullRequest: Guard = (f) => need(f.mergedPullRequest, 'no merged pull request');
 const testsGreen: Guard = (f) => need(ev(f)?.testRunsGreenOnHead === true, 'no green test run on the current head SHA');
 const aheadOfBase: Guard = (f) => need((ev(f)?.commitsAhead ?? 0) >= 1, 'branch has no commit ahead of base');
 const cleanWorktree: Guard = (f) => need(ev(f)?.worktreeDirty === false, 'worktree has uncommitted changes');
@@ -239,8 +243,8 @@ const TABLE: readonly TransitionDef[] = [
     id: 'T17', from: 'AWAITING_HUMAN_APPROVAL', to: 'MERGED', actors: ['SYS'], guards: [mergedAsApproved],
     effects: [{ type: 'workspace.teardown' }, { type: 'memory.task_summary' }],
   },
-  { id: 'T18', from: 'AWAITING_HUMAN_APPROVAL', to: 'CHANGES_REQUESTED', actors: ['PO'], guards: [mergeApprovalRejected], effects: [{ type: 'runs.dev' }] },
-  { id: 'T19', from: 'MERGED', to: 'DONE', actors: ['SYS'], guards: [hasEvidence], effects: [{ type: 'dependents.reevaluate' }] },
+  { id: 'T18', from: 'AWAITING_HUMAN_APPROVAL', to: 'CHANGES_REQUESTED', actors: ['PO'], guards: [mergeApprovalRejected], effects: [{ type: 'workflow.changes_requested' }] },
+  { id: 'T19', from: 'MERGED', to: 'DONE', actors: ['SYS'], guards: [mergedPullRequest], effects: [{ type: 'dependents.reevaluate' }] },
   { id: 'T20', from: REVIEWED, to: 'IN_REVIEW', actors: ['SYS'], guards: [headMoved], effects: [{ type: 'reviews.supersede' }] },
   {
     id: 'T21', from: '*blockable', to: 'BLOCKED', actors: ANY_AGENT_SYS_PO, guards: [reasonGiven], allKinds: true,

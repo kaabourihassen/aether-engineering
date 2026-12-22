@@ -79,6 +79,7 @@ export function arbFacts(opts: { evidence?: 'random' | 'none' } = {}): fc.Arbitr
     pendingArchitecture: mostly(0.1),
     projectPaused: mostly(0.1),
     assignedAuthor: fc.constantFrom('backend-developer', 'backend-developer', 'backend-developer', null),
+    mergedPullRequest: mostly(0.5),
     evidence: opts.evidence === 'none' ? fc.constant(null) : fc.option(arbEvidence(), { freq: 9 }),
     approval: fc.option(
       fc.record({

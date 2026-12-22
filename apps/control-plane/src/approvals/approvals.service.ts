@@ -7,7 +7,7 @@ import { newId } from '../common/ids.js';
 import { problems } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
-import { type ApprovalKind, type ApprovalRow, type ApprovalStatus, approvals, memoryDocuments, projectPlans } from '../database/schema.js';
+import { type ApprovalKind, type ApprovalRow, type ApprovalStatus, approvals, memoryDocuments, projectPlans, pullRequests, tasks } from '../database/schema.js';
 import { retryOnConflict } from '../database/tx-retry.js';
 
 /** Decisions that need a fresh TOTP code when the user has TOTP enabled (doc 10 §3, doc 12 T22). */
@@ -67,8 +67,24 @@ export class ApprovalsService {
   async decide(id: string, decision: 'approve' | 'reject', userId: string, note?: string, totpCode?: string): Promise<ApprovalRow> {
     const current = await this.get(id);
     if (current.status !== 'pending') throw problems.conflict('INVALID_TRANSITION', `Approval is already ${current.status}`);
+    // M5d (doc 12 T18): a rejected merge goes back to the developer with the PO's note.
+    if (current.kind === 'merge' && decision === 'reject' && !note?.trim()) {
+      throw problems.validation([{ path: 'note', message: 'a merge rejection needs a note for the developer' }]);
+    }
     const mfaVerified = STEP_UP_KINDS.has(current.kind) ? await this.auth.verifyStepUp(userId, totpCode) : false;
     const status: ApprovalStatus = decision === 'approve' ? 'approved' : 'rejected';
+    const stale = await retryOnConflict(() => this.db.transaction(async (tx) => {
+      // M5d (IN-108): a merge approval is approved only for the head it is bound to, while the task awaits it.
+      if (current.kind === 'merge' && decision === 'approve') {
+        const why = await this.mergeStale(tx, current);
+        if (why) {
+          await this.supersede(tx, id, { type: 'human', userId }, why);
+          return why;
+        }
+      }
+      return null;
+    }));
+    if (stale) throw problems.conflict('STALE_APPROVAL', `${stale}: this approval no longer applies; the task asks again for its head`);
     return retryOnConflict(() => this.db.transaction(async (tx) => {
       // The status predicate makes concurrent decisions race-safe: exactly one update matches.
       const [row] = await tx
@@ -84,6 +100,20 @@ export class ApprovalsService {
       await this.hooks.approvalDecided(tx, row);
       return row;
     }));
+  }
+
+  /** Why a merge approval no longer applies, or null: the task must await it and the PR head must be its bound SHA. */
+  private async mergeStale(tx: Tx, approval: ApprovalRow): Promise<string | null> {
+    const [task] = await tx.select({ status: tasks.status }).from(tasks).where(eq(tasks.id, approval.subjectId)).for('update');
+    if (task?.status !== 'AWAITING_HUMAN_APPROVAL') return `the task is ${task?.status ?? 'gone'}`;
+    const [pr] = await tx
+      .select({ headSha: pullRequests.headSha, state: pullRequests.state })
+      .from(pullRequests)
+      .where(eq(pullRequests.taskId, approval.subjectId))
+      .orderBy(desc(pullRequests.createdAt))
+      .limit(1);
+    if (pr?.state !== 'open') return `the pull request is ${pr?.state ?? 'missing'}`;
+    return pr.headSha === approval.boundSha ? null : `the pull request head is ${pr.headSha.slice(0, 7)}, not ${approval.boundSha?.slice(0, 7)}`;
   }
 
   /** A pending approval whose subject was replaced (IN-34); deciding it afterwards is a 409. Returns whether it was pending. */

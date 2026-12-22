@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { Tx } from '../database/database.module.js';
 import { acceptanceCriteria, agentRuns, agents, approvals, assignments, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, testRuns, users, workspaces, pullRequests, prCheckSuites, reviewFindings } from '../database/schema.js';
 import { bugCount, latestQaReport } from '../quality/qa.repo.js';
@@ -60,7 +60,11 @@ export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Pro
       const used = await tx
         .select({ id: taskTransitions.id })
         .from(taskTransitions)
-        .where(sql`${taskTransitions.evidence} @> ${JSON.stringify([{ type: 'approval', id: approval.a.id }])}::jsonb`)
+        // M5d: T16 only announces a merge approval (into AWAITING_HUMAN_APPROVAL); its decision, T17 or T18, uses it.
+        .where(and(
+          sql`${taskTransitions.evidence} @> ${JSON.stringify([{ type: 'approval', id: approval.a.id }])}::jsonb`,
+          ne(taskTransitions.toStatus, 'AWAITING_HUMAN_APPROVAL'),
+        ))
         .limit(1);
       if (used.length) unusable = 'the approval was already used for an earlier transition';
     }
@@ -108,6 +112,7 @@ export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Pro
     pendingArchitecture: (architecture?.n ?? 0) + (revising?.n ?? 0) > 0,
     projectPaused: project?.status !== 'active',
     assignedAuthor: author,
+    mergedPullRequest: (await tx.select({ id: pullRequests.id }).from(pullRequests).where(and(eq(pullRequests.taskId, task.id), eq(pullRequests.state, 'merged'))).limit(1)).length > 0,
     evidence: await loadEvidence(tx, task),
     approval: approval
       ? {
@@ -167,7 +172,7 @@ async function loadEvidence(tx: Tx, task: TaskRow): Promise<EvidenceFacts | null
   }
   // The task's live merge approval; `mergedSha` is the head GitHub merged (doc 10 §8: "the merged head SHA").
   const [approval] = await tx
-    .select({ boundSha: approvals.boundSha, status: approvals.status, decidedBy: approvals.decidedBy, role: users.role })
+    .select({ boundSha: approvals.boundSha, status: approvals.status, decidedBy: approvals.decidedBy, mfa: approvals.mfaVerified, role: users.role })
     .from(approvals)
     .leftJoin(users, eq(users.id, approvals.decidedBy))
     .where(and(eq(approvals.subjectType, 'task'), eq(approvals.subjectId, taskId), eq(approvals.kind, 'merge'), inArray(approvals.status, ['pending', 'approved'])))
@@ -177,7 +182,8 @@ async function loadEvidence(tx: Tx, task: TaskRow): Promise<EvidenceFacts | null
     ? {
         mergedSha: pr?.state === 'merged' ? pr.headSha : '',
         approvalBoundSha: approval.boundSha,
-        approvedByHuman: approval.status === 'approved' && approval.decidedBy !== null && approval.role === 'owner',
+        // M5d: decided by the PO with a fresh TOTP code (doc 10 §3); a row written any other way does not count.
+        approvedByHuman: approval.status === 'approved' && approval.decidedBy !== null && approval.role === 'owner' && approval.mfa,
       }
     : null;
   // IN-87: the latest code review that is not stale, with its open blocking findings.

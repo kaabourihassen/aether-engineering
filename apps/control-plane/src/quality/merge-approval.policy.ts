@@ -3,7 +3,7 @@ import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import type { Actor } from '../audit/audit-hash.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
-import { agentRuns, approvals, prCheckSuites, pullRequests, type PullRequestRow, tasks, type TaskRow } from '../database/schema.js';
+import { agentRuns, type ApprovalRow, approvals, prCheckSuites, pullRequests, type PullRequestRow, tasks, type TaskRow } from '../database/schema.js';
 import { retryOnConflict } from '../database/tx-retry.js';
 import { OutboxService } from '../outbox/outbox.service.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
@@ -36,6 +36,7 @@ export class MergeApprovalPolicy implements OnModuleInit {
 
   onModuleInit(): void {
     this.hooks.onEffect(REQUEST_MERGE, (p) => this.request(String(p.taskId)));
+    this.hooks.onApprovalDecided((tx, a) => this.onDecided(tx, a));
     this.hooks.onTaskTransitioned(async (tx, task, from) => {
       if (from === 'BLOCKED' && task.status === 'QA_PASSED') {
         await this.outbox.enqueue(tx, { type: REQUEST_MERGE, destination: `workflow:${REQUEST_MERGE}`, payload: { taskId: task.id } });
@@ -63,6 +64,17 @@ export class MergeApprovalPolicy implements OnModuleInit {
       const approvalId = pending?.id ?? (await this.create(tx, task, pr));
       await this.workflow.transition({ taskId, to: 'AWAITING_HUMAN_APPROVAL', actor: ACTOR, expectedVersion: task.version, approvalId }, tx);
     }));
+  }
+
+  /** IN-108 (doc 12 T18): the PO rejected the merge: the task goes back to the same developer with the note. */
+  private async onDecided(tx: Tx, a: ApprovalRow): Promise<void> {
+    if (a.kind !== 'merge' || a.status !== 'rejected' || a.subjectType !== 'task' || !a.decidedBy) return;
+    const [task] = await tx.select().from(tasks).where(eq(tasks.id, a.subjectId)).for('update');
+    if (task?.status !== 'AWAITING_HUMAN_APPROVAL') return;
+    await this.workflow.transition(
+      { taskId: task.id, to: 'CHANGES_REQUESTED', actor: { type: 'human', userId: a.decidedBy }, expectedVersion: task.version, approvalId: a.id, reason: a.decisionNote ?? 'merge rejected' },
+      tx,
+    );
   }
 
   private async create(tx: Tx, task: TaskRow, pr: PullRequestRow): Promise<string> {

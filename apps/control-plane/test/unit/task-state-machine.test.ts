@@ -17,6 +17,7 @@ function f(over: Over = {}): TaskFacts {
     pendingArchitecture: false,
     projectPaused: false,
     assignedAuthor: null,
+    mergedPullRequest: false,
     evidence: null,
     approval: null,
   };
@@ -259,9 +260,11 @@ describe('decide — transition table (doc 12 §2)', () => {
     expect(decide(f({ status: 'AWAITING_HUMAN_APPROVAL' }), 'CHANGES_REQUESTED', 'PO').ok).toBe(false);
   });
 
-  it('T19 MERGED → DONE', () => {
-    const r = decide(f({ status: 'MERGED', evidence: ev() }), 'DONE', 'SYS');
+  it('T19 MERGED → DONE needs the merged pull request, not the torn-down workspace (M5d)', () => {
+    // T17 tears the write workspace down, so the workspace evidence is gone by T19.
+    const r = decide(f({ status: 'MERGED', mergedPullRequest: true, evidence: null }), 'DONE', 'SYS');
     expect(r).toMatchObject({ ...ok('DONE'), transition: 'T19' });
+    expect(decide(f({ status: 'MERGED', mergedPullRequest: false, evidence: ev() }), 'DONE', 'SYS')).toMatchObject(denied('GUARD_FAILED'));
     expect(r.ok && r.effects.map((e) => e.type)).toContain('dependents.reevaluate');
   });
 

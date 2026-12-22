@@ -1,10 +1,10 @@
 import { assertContract, type AgentRunResult, ContractViolationError } from '@aether/contracts';
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { ProblemException, problems } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
-import { acceptanceCriteria, type AgentRunRow, agentRuns, agents, assignments, projects, bugReports, repositories, reviewFindings, securityFindings, type TaskRow, tasks, workspaces } from '../database/schema.js';
+import { acceptanceCriteria, type AgentRunRow, type ApprovalRow, approvals, agentRuns, agents, assignments, projects, bugReports, repositories, reviewFindings, securityFindings, type TaskRow, tasks, workspaces } from '../database/schema.js';
 import { latestQaReport } from '../quality/qa.repo.js';
 import { remediationOf } from '../quality/review-comment.js';
 import { latestReview } from '../quality/reviews.repo.js';
@@ -143,7 +143,13 @@ export class DevelopmentPolicy implements OnModuleInit {
   }
 
   private async requestedChanges(tx: Tx, taskId: string): Promise<{ review?: Record<string, unknown>; securityFindings?: Record<string, unknown>[] }> {
-    return { ...(await this.codeChanges(tx, taskId)), ...(await this.securityChanges(tx, taskId)) };
+    return { ...(await this.codeChanges(tx, taskId)), ...(await this.securityChanges(tx, taskId)), ...(await this.mergeRejection(tx, taskId)) };
+  }
+
+  /** IN-108: the PO's note when the latest merge approval of the task was rejected (T18). */
+  private async mergeRejection(tx: Tx, taskId: string): Promise<{ mergeRejection?: { note: string; headSha: string | null } }> {
+    const rejected = await latestRejectedMerge(tx, taskId);
+    return rejected ? { mergeRejection: { note: rejected.decisionNote ?? '', headSha: rejected.boundSha } } : {};
   }
 
   /** IN-106: a security BLOCK's open findings, CRITICAL/HIGH first, for the developer to fix. */
@@ -209,6 +215,10 @@ export class DevelopmentPolicy implements OnModuleInit {
     if (asked?.outcome === 'CHANGES_REQUESTED' && asked.headSha === head) {
       return { error: { class: 'AGENT_BLOCKED', code: 'NO_CHANGES_SINCE_REVIEW', message: `the head is still ${head}, the commit the review asked to change` } };
     }
+    const rejected = await latestRejectedMerge(tx, task.id);
+    if (rejected?.boundSha === head) {
+      return { error: { class: 'AGENT_BLOCKED', code: 'NO_CHANGES_SINCE_REVIEW', message: `the head is still ${head}, the commit the PO declined to merge` } };
+    }
     const secured = await latestReview(tx, task.id, 'security');
     if (secured?.outcome === 'BLOCK' && secured.headSha === head) {
       return { error: { class: 'AGENT_BLOCKED', code: 'NO_CHANGES_SINCE_REVIEW', message: `the head is still ${head}, the commit the security review blocked` } };
@@ -238,4 +248,15 @@ export class DevelopmentPolicy implements OnModuleInit {
     this.logger.warn(`implementation run ${run.id} ended ${run.status} (${code}): blocking task ${task.id}`);
     await this.workflow.transition({ taskId: task.id, to: 'BLOCKED', actor: DEVELOPMENT_ACTOR, expectedVersion: task.version, reason: `implementation run ${run.status}: ${code}` }, tx);
   }
+}
+
+/** The task's latest merge approval, when the PO rejected it (a later request supersedes the rejection). */
+async function latestRejectedMerge(tx: Tx, taskId: string): Promise<ApprovalRow | null> {
+  const [latest] = await tx
+    .select()
+    .from(approvals)
+    .where(and(eq(approvals.subjectType, 'task'), eq(approvals.subjectId, taskId), eq(approvals.kind, 'merge')))
+    .orderBy(desc(approvals.createdAt))
+    .limit(1);
+  return latest?.status === 'rejected' ? latest : null;
 }
