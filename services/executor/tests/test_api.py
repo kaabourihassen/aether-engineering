@@ -725,3 +725,19 @@ def test_unfresh_suite_records_false(sandboxed: tuple[TestClient, Storage, FakeS
     assert resp.status_code == 200, resp.text
     assert resp.json()["freshInstall"] is False
     assert _phases(fake) == [("test", ["npm", "test"])]
+
+
+def test_admin_git_state_reports_head_ahead_dirty(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    """M3e (T5 evidence): the control plane reads head, commits ahead and dirtiness with its service token."""
+    c, storage, _, wid = sandboxed
+    (storage.workspace(wid) / "a.txt").write_bytes(b"a\n")
+    commit = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "feat: a"}, headers=commit_auth(wid))
+    sha = commit.json()["sha"]
+    resp = c.get(f"/v1/admin/workspaces/{wid}/git", headers=ADMIN)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["headSha"], body["ahead"], body["dirty"], body["files"]) == (sha, 1, False, [])
+    (storage.workspace(wid) / "b.txt").write_bytes(b"b\n")
+    assert c.get(f"/v1/admin/workspaces/{wid}/git", headers=ADMIN).json()["dirty"] is True
+    assert c.get(f"/v1/admin/workspaces/{wid}/git", headers=commit_auth(wid)).status_code == 401
+    assert c.get(f"/v1/admin/workspaces/{new_id()}/git", headers=ADMIN).status_code == 404

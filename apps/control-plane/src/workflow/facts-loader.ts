@@ -1,13 +1,16 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Tx } from '../database/database.module.js';
-import { acceptanceCriteria, agentRuns, agents, approvals, assignments, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, users } from '../database/schema.js';
+import { acceptanceCriteria, agentRuns, agents, approvals, assignments, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, testRuns, users, workspaces } from '../database/schema.js';
+import type { EvidenceFacts } from './task-state-machine.js';
 import type { TaskFacts } from './task-state-machine.js';
 
 /**
  * Builds the facts `decide` judges, from the database only: nothing a caller sends is trusted.
  *
- * - `evidence` is always null until M3/M4 bring runs, PRs, reviews and QA reports, so every evidence-gated transition
- *   fails closed (IN-13).
+ * - `evidence` (IN-63, M3e) comes from the task's READY/IN_USE write workspace: the head, commits ahead and dirtiness the
+ *   executor last reported (`refreshHead`), and whether every suite of the repository's profile has a green, fresh,
+ *   clean signed test run on that head. Without such a workspace it is null and evidence-gated transitions fail closed
+ *   (IN-13). PR, review, QA and merge evidence arrive with M4/M5.
  * - `assignedAuthor` is the key of the task's active `author` assignment (IN-14, M2b), or null.
  * - An approval counts only when it is about this task (subject_type 'task', subject_id = task id), was decided by an
  *   owner, has not expired and has not already authorised a transition (single use, doc 13 §5).
@@ -102,7 +105,7 @@ export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Pro
     pendingArchitecture: (architecture?.n ?? 0) + (revising?.n ?? 0) > 0,
     projectPaused: project?.status !== 'active',
     assignedAuthor: author,
-    evidence: null,
+    evidence: await loadEvidence(tx, task.id),
     approval: approval
       ? {
           kind: approval.a.kind,
@@ -111,5 +114,32 @@ export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Pro
           ...(unusable ? { unusable } : {}),
         }
       : null,
+  };
+}
+
+/** IN-63: the evidence of the task's write workspace (see `loadFacts`). */
+async function loadEvidence(tx: Tx, taskId: string): Promise<EvidenceFacts | null> {
+  const [ws] = await tx
+    .select({ id: workspaces.id, headSha: workspaces.headSha, ahead: workspaces.commitsAhead, dirty: workspaces.headDirty, profile: repositories.executionProfile })
+    .from(workspaces)
+    .innerJoin(repositories, eq(repositories.id, workspaces.repositoryId))
+    .where(and(eq(workspaces.taskId, taskId), eq(workspaces.mode, 'write'), inArray(workspaces.status, ['READY', 'IN_USE'])))
+    .limit(1);
+  if (!ws?.headSha) return null;
+  const suites = Object.keys(((ws.profile as { suites?: Record<string, unknown> }).suites) ?? {});
+  let green = false;
+  if (suites.length > 0) {
+    const rows = await tx
+      .selectDistinct({ suite: testRuns.suite })
+      .from(testRuns)
+      .where(and(
+        eq(testRuns.workspaceId, ws.id), eq(testRuns.headSha, ws.headSha), inArray(testRuns.suite, suites),
+        eq(testRuns.exitCode, 0), eq(testRuns.timedOut, false), eq(testRuns.dirty, false), eq(testRuns.scriptsChanged, false), eq(testRuns.freshInstall, true),
+      ));
+    green = rows.length === suites.length;
+  }
+  return {
+    headSha: ws.headSha, commitsAhead: ws.ahead, worktreeDirty: ws.dirty, testRunsGreenOnHead: green,
+    prExistsOnHead: false, review: null, secVerdict: null, qa: null, merge: null,
   };
 }

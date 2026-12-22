@@ -158,6 +158,28 @@ export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /**
+   * M3e (IN-63): asks the executor for the task branch's current head and stores it on the workspace row, where the
+   * T5 guards read it. Called outside any transaction (a network call). Null when the task has no READY/IN_USE
+   * workspace or the executor cannot say; the stored values are then left as they were.
+   */
+  async refreshHead(taskId: string): Promise<{ headSha: string; ahead: number; dirty: boolean } | null> {
+    const ws = await this.writeWorkspaceOf(taskId);
+    if (!ws || (ws.status !== 'READY' && ws.status !== 'IN_USE')) return null;
+    let state;
+    try {
+      state = await this.executor.gitState(ws.id);
+    } catch (err) {
+      this.logger.warn(`head of workspace ${ws.id} unavailable: ${String(err)}`);
+      return null;
+    }
+    await this.db
+      .update(workspaces)
+      .set({ headSha: state.headSha, commitsAhead: state.ahead, headDirty: state.dirty, updatedAt: new Date() })
+      .where(eq(workspaces.id, ws.id));
+    return { headSha: state.headSha, ahead: state.ahead, dirty: state.dirty };
+  }
+
   /** The `workspace.teardown` effect: removes the worktree on the executor, then marks the workspace DELETED. */
   async teardown(taskId: string): Promise<void> {
     const [ws] = await this.db

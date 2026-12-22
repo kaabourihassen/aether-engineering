@@ -31,6 +31,8 @@ const SHA = 'a'.repeat(40);
 function ev(over: Partial<EvidenceFacts> = {}): EvidenceFacts {
   return {
     headSha: SHA,
+    commitsAhead: 1,
+    worktreeDirty: false,
     testRunsGreenOnHead: true,
     prExistsOnHead: true,
     review: { outcome: 'APPROVED', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0 },
@@ -110,6 +112,18 @@ describe('decide — transition table (doc 12 §2)', () => {
     expect(decide(f({ ...s, evidence: ev() }), 'IMPLEMENTATION_COMPLETE', 'DEV')).toMatchObject({ ...ok('IMPLEMENTATION_COMPLETE'), transition: 'T5' });
     expect(decide(f({ status: 'IN_PROGRESS' }), 'IMPLEMENTATION_COMPLETE', 'DEV')).toMatchObject(denied('GUARD_FAILED')); // IN-13
     expect(decide(f({ ...s, evidence: ev({ testRunsGreenOnHead: false }) }), 'IMPLEMENTATION_COMPLETE', 'DEV').ok).toBe(false);
+  });
+  it('test_t5_refused_without_green_fresh_run_on_head (M3e): each missing piece of evidence refuses T5', () => {
+    const s = { status: 'IN_PROGRESS' as TaskStatus, assignedAuthor: 'backend-developer' };
+    const detail = (e: EvidenceFacts | null) => {
+      const d = decide(f({ ...s, evidence: e }), 'IMPLEMENTATION_COMPLETE', 'DEV');
+      return d.ok ? 'ok' : d.detail;
+    };
+    expect(detail(null)).toMatch(/evidence/);
+    expect(detail(ev({ commitsAhead: 0 }))).toBe('branch has no commit ahead of base');
+    expect(detail(ev({ worktreeDirty: true }))).toBe('worktree has uncommitted changes');
+    expect(detail(ev({ testRunsGreenOnHead: false }))).toBe('no green test run on the current head SHA');
+    expect(detail(ev())).toBe('ok');
     expect(decide(f({ ...s, evidence: ev() }), 'IMPLEMENTATION_COMPLETE', 'SYS')).toMatchObject(denied('ACTOR_NOT_PERMITTED'));
   });
 

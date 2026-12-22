@@ -1,4 +1,4 @@
-import { assertContract, type WorkspaceProvisionRequest, type WorkspaceProvisionResult } from '@aether/contracts';
+import { assertContract, type GitStatusResult, type WorkspaceProvisionRequest, type WorkspaceProvisionResult } from '@aether/contracts';
 import { Inject, Injectable } from '@nestjs/common';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 
@@ -30,6 +30,12 @@ export class ExecutorClient {
       return null;
     }
     return assertContract('WorkspaceProvisionResult', await res.json());
+  }
+
+  /** M3e (IN-63): the branch's current head, commits ahead of base and dirtiness, as the executor's host-side git sees them. */
+  async gitState(workspaceId: string): Promise<GitStatusResult> {
+    const res = await this.call('GET', `/v1/admin/workspaces/${encodeURIComponent(workspaceId)}/git`, undefined);
+    return assertContract('GitStatusResult', await res.json());
   }
 
   /** A workspace the executor does not know is already gone: 404 counts as done. */

@@ -195,6 +195,12 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
             raise Upstream("host-side git is not configured on this executor")
         return ctx.git_ws
 
+    @adm.get("/workspaces/{workspace_id}/git")
+    async def admin_git_state(workspace_id: str) -> dict[str, Any]:
+        """M3e (T5 evidence): the current head, commits ahead of base and dirtiness, for the control plane."""
+        state = to_wire(await git_ws().status(checked_id(workspace_id, "workspaceId")))
+        return {**state, "files": [], "truncated": False}
+
     @ws.post("/git:status")
     async def git_status(workspace_id: str, cap: Cap) -> dict[str, Any]:
         """doc 07 §6: host-side git status of the workspace (explicit git-dir; the sandbox has no git)."""
