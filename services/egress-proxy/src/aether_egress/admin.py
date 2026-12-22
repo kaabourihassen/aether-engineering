@@ -1,6 +1,7 @@
 """The proxy's admin API, for the executor only (bearer token from a Docker secret).
 
-PUT    /v1/sessions/{sid}   {"subnet": "172.30.0.0/16", "allow": ["registry.npmjs.org"]} → 204 (409: subnet overlap)
+PUT    /v1/sessions/{sid}   {"subnet": "172.30.0.0/16", "allow": ["registry.npmjs.org"]} → 204
+       (an existing session on an overlapping subnet is stale: it is replaced)
 GET    /v1/sessions/{sid}   → {"connections": [...], "dropped": n}
 DELETE /v1/sessions/{sid}   → the same log; the session's tunnels are closed
 
@@ -54,10 +55,7 @@ def _route(sessions: Sessions, method: str, path: str, body: bytes) -> tuple[int
             subnet, allow = _session_body(body)
         except BadRequest:
             return 400, None
-        try:
-            sessions.put(sid, subnet, allow)
-        except ValueError:
-            return 409, None
+        sessions.put(sid, subnet, allow)
         return 204, None
     if method in ("GET", "DELETE"):
         result = sessions.log(sid) if method == "GET" else sessions.close(sid)

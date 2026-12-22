@@ -125,6 +125,7 @@ class RevocationList:
         # Called for each new revocation of a run (M3b: its sandbox containers are removed). A run paused, resumed
         # and cancelled is revoked twice; a repeated feed item is not a new revocation.
         self.on_revoked = on_revoked
+        self._cleanups: set[asyncio.Task[None]] = set()
 
     def is_revoked(self, run_id: str, issued_at: int) -> bool:
         at = self._revoked_at.get(run_id)
@@ -138,19 +139,38 @@ class RevocationList:
             )
             resp.raise_for_status()
             page = resp.json()
+            newly: list[str] = []
             for item in page["items"]:
                 at = datetime.fromisoformat(str(item["at"]).replace("Z", "+00:00")).timestamp()
                 run_id = str(item["runId"])
-                newer = at > self._revoked_at.get(run_id, float("-inf"))
+                if at > self._revoked_at.get(run_id, float("-inf")):
+                    newly.append(run_id)
                 self._revoked_at[run_id] = max(at, self._revoked_at.get(run_id, 0.0))
-                if newer and self.on_revoked is not None:
-                    try:
-                        await self.on_revoked(run_id)
-                    except Exception as exc:  # a Docker hiccup must not stop the revocation feed
-                        log.warning("cleanup of revoked run %s failed: %s", run_id, exc)
+            # The whole page is enforced before any cleanup: sandbox cleanup waits on Docker, revocation must not.
+            for run_id in newly:
+                self._cleanup(run_id)
             self.cursor = str(page["cursor"])
             if len(page["items"]) < 500:
                 return
+
+    def _cleanup(self, run_id: str) -> None:
+        if self.on_revoked is None:
+            return
+        task = asyncio.ensure_future(self._run_cleanup(self.on_revoked, run_id))
+        self._cleanups.add(task)
+        task.add_done_callback(self._cleanups.discard)
+
+    @staticmethod
+    async def _run_cleanup(hook: Callable[[str], Awaitable[None]], run_id: str) -> None:
+        try:
+            await hook(run_id)
+        except Exception as exc:  # a Docker hiccup must not stop the revocation feed
+            log.warning("cleanup of revoked run %s failed: %s", run_id, exc)
+
+    async def settle(self) -> None:
+        """Waits for the cleanups started so far (tests, shutdown)."""
+        while self._cleanups:
+            await asyncio.gather(*list(self._cleanups), return_exceptions=True)
 
     async def run_forever(self, interval_seconds: float) -> None:
         while True:

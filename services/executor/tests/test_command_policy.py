@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import json
-import os
-from pathlib import Path
 from typing import Any
 
 import pytest
 from aether_contracts import ExecutionProfile
-from aether_executor.command_policy import DENIED, PHASE_TIMEOUTS, check, package_scripts
+from aether_executor.command_policy import DENIED, PHASE_TIMEOUTS, check, scripts_of
 from aether_executor.errors import PolicyDenied
 
 SCRIPTS = {"lint": "eslint .", "test": "node --test", "build": "tsc"}
@@ -158,23 +156,7 @@ def test_timeouts() -> None:
     assert check(["node", "x.js"], "test", profile(), SCRIPTS, 30).timeout_s == 30
 
 
-def test_package_scripts(tmp_path: Path) -> None:
-    assert package_scripts(tmp_path) == {}
-    (tmp_path / "package.json").write_text(json.dumps({"scripts": {"test": "node --test", "n": 1}}), encoding="utf-8")
-    assert package_scripts(tmp_path) == {"test": "node --test"}
-    (tmp_path / "package.json").write_text("{not json", encoding="utf-8")
-    assert package_scripts(tmp_path) == {}
-    (tmp_path / "package.json").write_text(json.dumps(["x"]), encoding="utf-8")
-    assert package_scripts(tmp_path) == {}
-    (tmp_path / "package.json").write_bytes(b" " * (1024 * 1024 + 1))
-    assert package_scripts(tmp_path) == {}
-
-
-@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
-def test_package_scripts_ignores_a_symlink(tmp_path: Path) -> None:
-    target = tmp_path / "elsewhere.json"
-    target.write_text(json.dumps({"scripts": {"test": "x"}}), encoding="utf-8")
-    ws = tmp_path / "ws"
-    ws.mkdir()
-    (ws / "package.json").symlink_to(target)
-    assert package_scripts(ws) == {}
+def test_scripts_of() -> None:
+    assert scripts_of(json.dumps({"scripts": {"test": "node --test", "n": 1}}).encode()) == {"test": "node --test"}
+    for bad in (b"{not json", b'["x"]', b'{"scripts": []}', b"\xff"):
+        assert scripts_of(bad) == {}

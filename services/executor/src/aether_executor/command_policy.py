@@ -8,10 +8,8 @@ from __future__ import annotations
 
 import json
 import re
-import stat
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
 
 from aether_contracts import ExecutionProfile
 
@@ -168,15 +166,12 @@ def check(
     return Decision(argv=list(argv), timeout_s=min(timeout_sec or default, default), shell_text=shell_text)
 
 
-def package_scripts(worktree: Path) -> dict[str, str]:
-    """The worktree's package.json scripts; empty when the file is absent, not a regular file, too big or invalid."""
-    path = worktree / "package.json"
+def scripts_of(package_json: bytes) -> dict[str, str]:
+    """The string-valued scripts of a package.json document; {} when it is invalid or has none. Reading the file
+    safely (it is sandbox-writable) is the caller's job: WorkspaceFiles.package_scripts."""
     try:
-        st = path.lstat()
-        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_PACKAGE_JSON:
-            return {}
-        data = json.loads(path.read_bytes()[: MAX_PACKAGE_JSON + 1])
-    except (OSError, ValueError):
+        data = json.loads(package_json)
+    except ValueError:
         return {}
     scripts = data.get("scripts") if isinstance(data, dict) else None
     if not isinstance(scripts, dict):

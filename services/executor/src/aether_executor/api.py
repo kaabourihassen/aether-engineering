@@ -23,7 +23,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .auth import Capability, CapabilityVerifier, RevocationList, require, service_token_matches
-from .command_policy import check, package_scripts
+from .command_policy import check
 from .errors import InvalidInput, ProblemError, Unauthenticated, Upstream
 from .files import WorkspaceFiles
 from .sandbox import SandboxManager
@@ -155,13 +155,20 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
         profile = ctx.workspaces.profile(wid)
         project = ctx.workspaces.project_of(wid)
         cwd = ctx.files.directory(wid, str(body.cwd)) if body.cwd else None
-        root = ctx.storage.workspace(wid)
-        scripts = package_scripts(root / cwd if cwd else root)
+        scripts = await ctx.files.package_scripts(wid, cwd)
         argv = [a.root for a in body.argv]
         phase = str(body.phase)
         decision = check(argv, phase, profile, scripts, body.timeout_sec)
         result = await ctx.sandbox.run(
-            wid, cap.run_id, decision, phase=phase, cwd=cwd, profile=profile, project_id=project
+            wid,
+            cap.run_id,
+            decision,
+            phase=phase,
+            cwd=cwd,
+            profile=profile,
+            project_id=project,
+            # Re-checked under the workspace lock: a run revoked while this request waited starts nothing (I2).
+            active=lambda: not ctx.revocations.is_revoked(cap.run_id, cap.iat),
         )
         return to_wire(result)
 

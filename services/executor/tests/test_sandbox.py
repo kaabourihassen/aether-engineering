@@ -400,3 +400,179 @@ async def test_concurrent_execs_on_one_workspace_share_the_container(storage: St
     assert all(r.exit_code == 0 for r in results)
     assert [c for c in d.calls if c[0] == "create"] == [("create", "run")]
     assert await m.running_count() == 1
+
+
+class HungDocker(FakeDocker):
+    """Every exec hangs, and does not close its output, until its own container is removed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gone: dict[str, threading.Event] = {}
+
+    def start(self, cid: str) -> None:
+        super().start(cid)
+        self.gone[cid] = threading.Event()
+
+    def remove(self, cid: str) -> None:
+        super().remove(cid)
+        if cid in self.gone:
+            self.gone[cid].set()
+
+    def exec_stream(self, cid: str, argv: list[str], *, workdir: str) -> tuple[str, Iterator[Any]]:
+        exec_id = f"e{next(self.ids)}"
+        self.execs[exec_id] = None
+        gone = self.gone[cid]
+
+        def hang() -> Iterator[Any]:
+            yield (b"started\n", None)
+            gone.wait(60)
+
+        return exec_id, hang()
+
+
+async def test_more_hung_commands_than_pool_threads_all_time_out(storage: Storage) -> None:
+    """C2: a command's output pump must not hold a default-pool thread, or hung commands starve the timeout kill."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    loop = asyncio.get_running_loop()
+    pool = ThreadPoolExecutor(max_workers=2)
+    loop.set_default_executor(pool)
+    d = HungDocker()
+    m = manager(storage, d, capacity=4)
+    results = await asyncio.wait_for(
+        asyncio.gather(*(run(m, new_id(), new_id(), ["node", "spin.js"], timeout_s=1) for _ in range(4))), 30
+    )
+    assert [r.timed_out for r in results] == [True] * 4
+    assert d.containers == {}
+
+
+async def test_execs_beyond_capacity_wait_for_a_slot(storage: Storage) -> None:
+    d = HungDocker()
+    m = manager(storage, d, capacity=1)
+    started = time.monotonic()
+    results = await asyncio.wait_for(
+        asyncio.gather(*(run(m, new_id(), new_id(), ["node", "spin.js"], timeout_s=1) for _ in range(2))), 30
+    )
+    assert [r.timed_out for r in results] == [True, True]
+    assert time.monotonic() - started >= 2  # one at a time
+
+
+async def test_command_that_closes_its_output_does_not_outlive_the_call(storage: Storage) -> None:
+    """I1: the attach stream ends at stdio EOF, not at process exit. No exit code → the container goes."""
+    d = FakeDocker()
+    d.script = lambda argv: ([(b"bye", None)], None)  # type: ignore[assignment,return-value]
+    m = manager(storage, d, exit_poll_s=0.05)
+    with pytest.raises(Upstream):
+        await run(m, new_id(), new_id(), ["node", "detach.js"])
+    assert d.containers == {}
+
+
+async def test_exit_code_that_arrives_late_is_used(storage: Storage) -> None:
+    d = FakeDocker()
+    reads = itertools.count()
+    d.script = lambda argv: ([(b"ok", None)], 0)
+    original = d.exec_exit_code
+    d.exec_exit_code = lambda exec_id: None if next(reads) < 2 else original(exec_id)  # type: ignore[method-assign]
+    m = manager(storage, d, exit_poll_s=1.0)
+    result = await run(m, new_id(), new_id(), ["npm", "test"])
+    assert result.exit_code == 0
+    assert len(d.containers) == 1
+
+
+async def test_revocation_during_container_creation_leaves_no_container(storage: Storage) -> None:
+    """I2: remove_run must not miss a container that an exec of the run is creating."""
+    d = FakeDocker()
+    gate = threading.Event()
+    creating = threading.Event()
+    original = d.create
+
+    def slow_create(spec: dict[str, Any]) -> str:
+        creating.set()
+        gate.wait(10)
+        return original(spec)
+
+    d.create = slow_create  # type: ignore[method-assign]
+    m = manager(storage, d)
+    wid, rid = new_id(), new_id()
+    revoked = [False]
+    exec_task = asyncio.ensure_future(
+        m.run(
+            wid,
+            rid,
+            decision(["npm", "test"]),
+            phase="test",
+            cwd=None,
+            profile=PROFILE,
+            project_id=PRJ,
+            active=lambda: not revoked[0],
+        )
+    )
+    await asyncio.to_thread(creating.wait, 10)
+    revoked[0] = True
+    removal = asyncio.ensure_future(m.remove_run(rid))
+    await asyncio.sleep(0.1)
+    gate.set()
+    await asyncio.gather(exec_task, removal, return_exceptions=True)
+    assert d.containers == {}
+
+
+async def test_exec_of_a_revoked_run_creates_nothing(storage: Storage) -> None:
+    from aether_executor.errors import RunNotActive
+
+    d = FakeDocker()
+    m = manager(storage, d)
+    with pytest.raises(RunNotActive):
+        await m.run(
+            new_id(),
+            new_id(),
+            decision(["npm", "test"]),
+            phase="test",
+            cwd=None,
+            profile=PROFILE,
+            project_id=PRJ,
+            active=lambda: False,
+        )
+    assert d.containers == {} and not [c for c in d.calls if c[0] == "create"]
+
+
+async def test_exec_after_teardown_creates_nothing(storage: Storage) -> None:
+    """I2: an exec queued behind remove_workspace must not start a container on a worktree being deleted."""
+    from aether_executor.errors import NotFound
+
+    d = FakeDocker()
+    m = manager(storage, d, FakeEgress())
+    wid = new_id()
+    await m.remove_workspace(wid)
+    with pytest.raises(NotFound):
+        await run(m, wid, new_id(), ["npm", "test"])
+    with pytest.raises(NotFound):
+        await run(m, wid, new_id(), ["npm", "ci"], phase="install")
+    assert d.containers == {} and d.networks == {}
+
+
+async def test_reaper_sweeps_install_leftovers_of_a_crash(storage: Storage) -> None:
+    """I4: an install container and network that no install in this process owns (executor crash) are removed."""
+    from aether_executor.sandbox_spec import build_network_spec, build_spec
+
+    d = FakeDocker()
+    m = manager(storage, d, FakeEgress())
+    orphan, live = new_id(), new_id()
+    for wid in (orphan, live):
+        net = build_network_spec(wid)
+        d.create_network(net)
+        d.connect_network(net["name"], PROXY, ["egress-proxy"])
+        spec = build_spec(
+            image_ref=IMAGE,
+            workspace_id=wid,
+            run_id=new_id(),
+            project_id=PRJ,
+            profile=PROFILE,
+            data_volume=VOLUME,
+            install=True,
+            command=["sleep", "infinity"],
+        )
+        d.start(d.create(spec))
+    m._installing.add(live)  # an install of this process is under way there
+    await m.reap_idle()
+    assert [c["Labels"]["aether.workspace"] for c in d.containers.values()] == [live]
+    assert list(d.networks) == [f"aether-sandbox-{live}"]

@@ -69,10 +69,13 @@ class Sessions:
         self._sessions: dict[str, Session] = {}
 
     def put(self, sid: str, subnet: Network, allow: set[str], *, max_entries: int = MAX_ENTRIES) -> None:
-        """Registers (or replaces) a session; ValueError when another session's subnet overlaps."""
-        for other in self._sessions.values():
+        """Registers (or replaces) a session. Docker never gives two live networks overlapping subnets, so another
+        session whose subnet overlaps belongs to a network that is gone (its install crashed before closing it): it is
+        closed, its tunnels with it."""
+        for other in list(self._sessions.values()):
             if other.sid != sid and other.subnet.version == subnet.version and other.subnet.overlaps(subnet):
-                raise ValueError(f"subnet {subnet} overlaps session {other.sid}")
+                log.warning("session %s replaces stale session %s on an overlapping subnet", sid, other.sid)
+                self.close(other.sid)
         self._sessions[sid] = Session(sid, subnet, frozenset(allow), max_entries)
 
     def match(self, ip: str) -> Session | None:

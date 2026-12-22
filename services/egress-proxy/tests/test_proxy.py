@@ -199,10 +199,16 @@ async def test_admin_rejects_bad_bodies(env: Env, body: object) -> None:
     assert (await admin(env, "PUT", "/v1/sessions/a", body))[0] == 400
 
 
-async def test_overlapping_subnet_conflict(env: Env) -> None:
+async def test_overlapping_subnet_replaces_the_stale_session(env: Env) -> None:
+    """Docker never gives two live networks overlapping subnets, so an overlap means the older session's network is
+    gone (an executor crash before it closed the session): the new session replaces it, instead of every install
+    that lands on that subnet failing with 409 until the proxy restarts (I4)."""
     assert (await admin(env, "PUT", "/v1/sessions/a", {"subnet": "172.30.0.0/16", "allow": []}))[0] == 204
-    assert (await admin(env, "PUT", "/v1/sessions/b", {"subnet": "172.30.5.0/24", "allow": []}))[0] == 409
-    assert (await admin(env, "PUT", "/v1/sessions/b", {"subnet": "172.31.0.0/16", "allow": []}))[0] == 204
+    assert (await admin(env, "PUT", "/v1/sessions/c", {"subnet": "172.31.0.0/16", "allow": []}))[0] == 204
+    assert (await admin(env, "PUT", "/v1/sessions/b", {"subnet": "172.30.5.0/24", "allow": []}))[0] == 204
+    assert (await admin(env, "GET", "/v1/sessions/a"))[0] == 404
+    assert (await admin(env, "GET", "/v1/sessions/b"))[0] == 200
+    assert (await admin(env, "GET", "/v1/sessions/c"))[0] == 200
 
 
 async def test_delete_returns_log_and_closes_tunnels(env: Env) -> None:

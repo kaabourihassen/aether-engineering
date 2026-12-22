@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from aether_executor.artifacts import ArtifactStore
 from aether_executor.command_policy import Decision
 from aether_executor.docker_client import SandboxDocker
 from aether_executor.egress import EgressClient
-from aether_executor.errors import PolicyDenied
+from aether_executor.errors import PolicyDenied, Upstream
 from aether_executor.sandbox import SandboxManager
 from aether_executor.sandbox_spec import build_spec
 from aether_executor.storage import Storage
@@ -394,3 +395,22 @@ async def test_timeout_and_output_cap_live(live: Any) -> None:
     assert flood.truncated and len(flood.stdout) == 2 * 1024 * 1024
     path = m.artifacts.path(flood.artifacts.stdout)
     assert path is not None and path.stat().st_size == 3 * 1024 * 1024
+
+
+async def test_command_that_closes_its_output_is_stopped_live(live: Any) -> None:
+    """I1 against a real daemon: a process that closes stdout/stderr and keeps running must not outlive the call.
+    Observed (Docker 2026-12-22, through docker-socket-proxy): the attach stream stays open until the process exits,
+    so it ends at its timeout; if a daemon ended the stream at stdio EOF instead, the missing exit code removes the
+    container (Upstream). Either way nothing is left running."""
+    m, wid, project, _ = live
+    detach = "const fs=require('fs');fs.closeSync(1);fs.closeSync(2);setInterval(()=>{},1000)"
+    started = time.monotonic()
+    try:
+        result = await mexec(m, wid, project, ["node", "-e", detach], timeout_s=3)
+        assert (result.timed_out, result.exit_code) == (True, 124)
+    except Upstream:
+        pass
+    assert time.monotonic() - started < 3 + 15
+    assert m.docker.list_managed({"aether.workspace": wid}) == []
+    after = await mexec(m, wid, project, ["node", "-e", "console.log('fresh')"])
+    assert (after.exit_code, after.stdout) == (0, "fresh\n")

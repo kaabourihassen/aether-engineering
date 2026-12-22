@@ -7,7 +7,9 @@
 - Limits: a command past its timeout gets its container removed (the only reliable way to end a `docker exec`).
   Output is capped in the result and stored in full (redacted) as artifacts.
 
-Docker calls are blocking (docker SDK); they run in threads.
+Docker calls are blocking (docker SDK); they run in threads. A command's output pump runs for the command's whole
+life, so pumps get their own pool, and at most `capacity` commands run at once: hung commands can never take the
+threads that Docker calls (the timeout kill among them) need.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from aether_contracts import ExecResult, ExecutionProfile
@@ -27,7 +30,7 @@ from .artifacts import ArtifactStore, Capture
 from .command_policy import Decision
 from .docker_client import SandboxDocker
 from .egress import EgressClient
-from .errors import Upstream
+from .errors import NotFound, RunNotActive, Upstream
 from .redact import redact
 from .sandbox_spec import CACHE_TARGETS, WORKSPACE_TARGET, build_network_spec, build_spec
 from .storage import Storage, checked_id
@@ -39,10 +42,16 @@ PROXY_ALIAS = "egress-proxy"
 TIMEOUT_EXIT = 124
 KILL_GRACE_S = 15.0
 IDLE_SECONDS = 900.0
+EXIT_POLL_S = 2.0  # how long an exit code may lag the end of the output stream
+NETWORK_PREFIX = "aether-sandbox-"
 
 
 def _text(capture: Capture) -> str:
     return redact(capture.text().encode("utf-8")).decode("utf-8", "replace")
+
+
+def _always() -> bool:
+    return True
 
 
 class SandboxManager:
@@ -58,6 +67,8 @@ class SandboxManager:
         proxy_container: str | None,
         idle_seconds: float = IDLE_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        capacity: int = 4,
+        exit_poll_s: float = EXIT_POLL_S,
     ) -> None:
         self.docker = docker
         self.storage = storage
@@ -71,6 +82,12 @@ class SandboxManager:
         self._locks: dict[str, asyncio.Lock] = {}
         self._install_locks: dict[str, asyncio.Lock] = {}
         self._last_used: dict[str, float] = {}
+        self.exit_poll_s = exit_poll_s
+        self._slots = asyncio.Semaphore(capacity)
+        self._pumps = ThreadPoolExecutor(max_workers=2 * capacity, thread_name_prefix="exec-pump")
+        self._run_workspaces: dict[str, set[str]] = {}  # run → workspaces it has started execs on (I2)
+        self._torn_down: set[str] = set()  # workspaces removed: no container is created there again
+        self._installing: set[str] = set()  # workspaces with an install under way in this process
 
     def _lock(self, wid: str) -> asyncio.Lock:
         """Serialises container create/remove/pause and exec starts of one workspace (not the commands' run time)."""
@@ -91,7 +108,10 @@ class SandboxManager:
         cwd: str | None,
         profile: ExecutionProfile,
         project_id: str,
+        active: Callable[[], bool] = _always,
     ) -> ExecResult:
+        """`active` is re-checked under the workspace lock, right before a container is created or a command
+        started: a run revoked after its request was authorised starts nothing (remove_run takes the same lock)."""
         wid = checked_id(workspace_id, "workspaceId")
         rid = checked_id(run_id, "runId")
         pid = checked_id(project_id, "projectId")
@@ -101,8 +121,23 @@ class SandboxManager:
         workdir = f"{WORKSPACE_TARGET}/{cwd}" if cwd else WORKSPACE_TARGET
         if decision.shell_text is not None:
             log.info("shell exec run=%s workspace=%s text=%r", rid, wid, decision.shell_text)
-        if phase == "install":
-            return await self._install(wid, rid, pid, image, profile, decision, workdir)
+        self._run_workspaces.setdefault(rid, set()).add(wid)
+        async with self._slots:
+            if phase == "install":
+                return await self._install(wid, rid, pid, image, profile, decision, workdir, active)
+            return await self._run(wid, rid, pid, image, profile, decision, workdir, active)
+
+    async def _run(
+        self,
+        wid: str,
+        rid: str,
+        pid: str,
+        image: str,
+        profile: ExecutionProfile,
+        decision: Decision,
+        workdir: str,
+        active: Callable[[], bool],
+    ) -> ExecResult:
         spec = build_spec(
             image_ref=image,
             workspace_id=wid,
@@ -113,12 +148,21 @@ class SandboxManager:
             command=["sleep", "infinity"],
         )
         async with self._lock(wid):
+            self._may_start(wid, active)
             cid = await self._run_container(wid, rid, spec)
             started = await self._start_exec(cid, decision.argv, workdir)
         try:
             return await self._finish_exec(cid, started, decision.timeout_s)
         finally:
-            self._last_used[cid] = self.clock()
+            if cid in self._last_used:  # not when the container was removed (timeout, dead command)
+                self._last_used[cid] = self.clock()
+
+    def _may_start(self, wid: str, active: Callable[[], bool]) -> None:
+        """Under the workspace lock: nothing starts on a torn-down workspace or for a revoked run."""
+        if wid in self._torn_down:
+            raise NotFound("the workspace was torn down")
+        if not active():
+            raise RunNotActive("The run of this token is no longer active")
 
     @contextlib.asynccontextmanager
     async def paused(self, workspace_id: str) -> AsyncIterator[None]:
@@ -130,7 +174,12 @@ class SandboxManager:
             frozen: list[str] = []
             try:
                 for cid in running:
-                    await self._call(self.docker.pause, cid)
+                    try:
+                        await self._call(self.docker.pause, cid)
+                    except Exception:
+                        if await self._call(self.docker.state, cid) in (None, "exited", "dead"):
+                            continue  # removed meanwhile (a timeout kill): nothing left to freeze
+                        raise
                     frozen.append(cid)
                 yield
             finally:
@@ -139,27 +188,51 @@ class SandboxManager:
                         await self._call(self.docker.unpause, cid)
 
     async def remove_run(self, run_id: str) -> None:
-        """A revoked or finished run: its containers go (doc 11 §3 IN_USE → READY)."""
-        for c in await self._managed({"aether.run": run_id}):
-            async with self._lock(c["Labels"]["aether.workspace"]):
-                await self._remove(c["Id"])
+        """A revoked or finished run: its containers go (doc 11 §3 IN_USE → READY). Each workspace is cleaned under
+        its lock, so a container an exec of the run is creating right now is seen and removed too."""
+        wids = set(self._run_workspaces.pop(run_id, set()))
+        wids.update(c["Labels"]["aether.workspace"] for c in await self._managed({"aether.run": run_id}))
+        for wid in sorted(wids):
+            async with self._lock(wid):
+                for c in await self._managed({"aether.run": run_id, "aether.workspace": wid}):
+                    await self._remove(c["Id"])
 
     async def remove_workspace(self, workspace_id: str) -> None:
         """Teardown: every container and network of the workspace."""
         wid = checked_id(workspace_id, "workspaceId")
         async with self._lock(wid):
+            self._torn_down.add(wid)
             for c in await self._managed({"aether.workspace": wid}):
                 await self._remove(c["Id"])
             await self._remove_networks(wid)
 
     async def reap_idle(self) -> None:
-        """Removes run containers unused for idle_seconds (also ones found after an executor restart)."""
+        """Removes run containers unused for idle_seconds (also ones found after an executor restart), and install
+        containers and networks that no install of this process owns (left by a crash: open-ended egress otherwise)."""
         now = self.clock()
         for c in await self._managed({"aether.kind": "run"}):
             last = self._last_used.setdefault(c["Id"], now)
             if now - last > self.idle_seconds:
                 async with self._lock(c["Labels"]["aether.workspace"]):
+                    if now - self._last_used.get(c["Id"], now) > self.idle_seconds:  # no exec started meanwhile
+                        await self._remove(c["Id"])
+        await self.sweep_installs()
+
+    async def sweep_installs(self) -> None:
+        orphans = {c["Labels"].get("aether.workspace", "") for c in await self._managed({"aether.kind": "install"})}
+        for n in await self._call(self.docker.list_networks, {"aether.managed": "true"}):
+            if str(n["Name"]).startswith(NETWORK_PREFIX):
+                orphans.add(str(n["Labels"].get("aether.workspace", "")))
+        for wid in sorted(orphans - self._installing):
+            if not wid:
+                continue
+            async with self._lock(wid):
+                if wid in self._installing:
+                    continue
+                log.warning("removing install leftovers of workspace %s (no install of this process owns them)", wid)
+                for c in await self._managed({"aether.workspace": wid, "aether.kind": "install"}):
                     await self._remove(c["Id"])
+                await self._remove_networks(wid)
 
     async def running_count(self) -> int:
         return sum(1 for c in await self._managed() if c["State"] == "running")
@@ -206,7 +279,7 @@ class SandboxManager:
                         if e:
                             err.feed(e)
 
-            pumping = asyncio.ensure_future(asyncio.to_thread(pump))
+            pumping = asyncio.get_running_loop().run_in_executor(self._pumps, pump)
             timed_out = False
             try:
                 await asyncio.wait_for(asyncio.shield(pumping), timeout_s)
@@ -218,10 +291,16 @@ class SandboxManager:
             duration_ms = int((time.monotonic() - t0) * 1000)
             code: int | None = None
             if not timed_out:
-                with contextlib.suppress(Exception):
-                    code = await self._call(self.docker.exec_exit_code, exec_id)
+                code = await self._exit_code(exec_id)
                 if code is None:
-                    raise Upstream("the sandbox container ended during the command; it is recreated on the next exec")
+                    # The output stream ended without the process exiting (it closed its stdio) or the container
+                    # died: either way the container goes, so nothing keeps running past this call.
+                    with contextlib.suppress(Exception):
+                        await self._remove(cid)
+                    raise Upstream(
+                        "the command ended its output without exiting, or its sandbox died; the sandbox "
+                        "was removed and is recreated on the next exec"
+                    )
             stdout_sha = await self._call(self.artifacts.put, out.artifact_bytes())
             stderr_sha = await self._call(self.artifacts.put, err.artifact_bytes())
             body: dict[str, Any] = {
@@ -239,6 +318,17 @@ class SandboxManager:
             out.close()
             err.close()
 
+    async def _exit_code(self, exec_id: str) -> int | None:
+        """The exec's exit code; it may lag the end of the stream briefly."""
+        deadline = time.monotonic() + self.exit_poll_s
+        while True:
+            code: int | None = None
+            with contextlib.suppress(Exception):
+                code = await self._call(self.docker.exec_exit_code, exec_id)
+            if code is not None or time.monotonic() >= deadline:
+                return code
+            await asyncio.sleep(min(0.1, self.exit_poll_s))
+
     async def _install(
         self,
         wid: str,
@@ -248,17 +338,20 @@ class SandboxManager:
         profile: ExecutionProfile,
         decision: Decision,
         workdir: str,
+        active: Callable[[], bool],
     ) -> ExecResult:
-        if self.egress is None or not self.proxy_container:
+        egress, proxy = self.egress, self.proxy_container
+        if egress is None or not proxy:
             raise Upstream("the egress proxy is not configured: the install phase is unavailable")
         for kind in CACHE_TARGETS:
             (self.storage.caches / pid / kind).mkdir(parents=True, exist_ok=True)
         net = build_network_spec(wid)
         sid = str(uuid.uuid4())
         allow = sorted({*DEFAULT_ALLOW, *(str(getattr(h, "root", h)) for h in profile.egress_allowlist or [])})
-        lock = self._install_locks.setdefault(wid, asyncio.Lock())
-        async with lock:
+        async with self._install_locks.setdefault(wid, asyncio.Lock()):
             async with self._lock(wid):
+                self._may_start(wid, active)
+                self._installing.add(wid)  # from here the reaper leaves this workspace's install resources alone
                 for c in await self._managed({"aether.workspace": wid, "aether.kind": "install"}):
                     await self._remove(c["Id"])
                 await self._remove_networks(wid)
@@ -267,10 +360,11 @@ class SandboxManager:
             egress_log: dict[str, Any] = {"connections": [], "dropped": 0}
             try:
                 async with self._lock(wid):
+                    self._may_start(wid, active)
                     await self._call(self.docker.create_network, net)
                     subnet = await self._call(self.docker.network_subnet, net["name"])
-                    await self._call(self.docker.connect_network, net["name"], self.proxy_container, [PROXY_ALIAS])
-                    await self.egress.open(sid, subnet, allow)
+                    await self._call(self.docker.connect_network, net["name"], proxy, [PROXY_ALIAS])
+                    await egress.open(sid, subnet, allow)
                     session = True
                     spec = build_spec(
                         image_ref=image,
@@ -288,13 +382,16 @@ class SandboxManager:
                 # The proxy session is named after the command, so its log is traceable to it.
                 result = await self._finish_exec(cid, started, decision.timeout_s, command_run_id=sid)
             finally:
-                if session:
-                    with contextlib.suppress(Exception):
-                        egress_log = await self.egress.close(sid)
-                async with self._lock(wid):
-                    if cid is not None:
-                        await self._remove(cid)
-                    await self._remove_networks(wid)
+                try:
+                    if session:
+                        with contextlib.suppress(Exception):
+                            egress_log = await egress.close(sid)
+                    async with self._lock(wid):
+                        if cid is not None:
+                            await self._remove(cid)
+                        await self._remove_networks(wid)
+                finally:
+                    self._installing.discard(wid)
         return await self._with_egress(result, egress_log)
 
     async def _with_egress(self, result: ExecResult, egress_log: dict[str, Any]) -> ExecResult:

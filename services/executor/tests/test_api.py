@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -340,6 +342,66 @@ async def test_revocation_removes_run_containers() -> None:
     http = httpx.AsyncClient(base_url="http://cp", transport=httpx.MockTransport(feed))
     revs = RevocationList(http, SERVICE_TOKEN, on_revoked=on_revoked)
     await revs.poll_once()
+    await revs.settle()
     await revs.poll_once()
+    await revs.settle()
     assert removed == [run_a, run_b, run_a]  # each new revocation (paused, resumed, cancelled), not a repeated item
     await http.aclose()
+
+
+async def test_revocation_does_not_wait_for_sandbox_cleanup() -> None:
+    """I3: a hung Docker must not delay revoking the page's other runs; cleanup runs in the background."""
+    run_a, run_b = new_id(), new_id()
+    page = {
+        "items": [{"runId": run_a, "at": "2026-12-22T00:00:00Z"}, {"runId": run_b, "at": "2026-12-22T00:00:01Z"}],
+        "cursor": "c1",
+    }
+    hang = asyncio.Event()
+    from aether_executor.auth import RevocationList
+
+    async def on_revoked(run_id: str) -> None:
+        await hang.wait()
+
+    http = httpx.AsyncClient(
+        base_url="http://cp", transport=httpx.MockTransport(lambda r: httpx.Response(200, json=page))
+    )
+    revs = RevocationList(http, SERVICE_TOKEN, on_revoked=on_revoked)
+    await asyncio.wait_for(revs.poll_once(), 2)
+    issued = int(datetime(2026, 12, 21, tzinfo=UTC).timestamp())
+    assert revs.is_revoked(run_a, issued) and revs.is_revoked(run_b, issued)
+    hang.set()
+    await revs.settle()
+    await http.aclose()
+
+
+def test_exec_rechecks_revocation_when_it_starts(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    """I2: the sandbox gets a check it runs under its workspace lock; it turns false once the run is revoked."""
+    c, _, fake, wid = sandboxed
+    run_id = new_id()
+    resp = c.post(
+        f"/v1/workspaces/{wid}/exec", json={"argv": ["npm", "test"], "phase": "test"}, headers=exec_auth(wid, run_id)
+    )
+    assert resp.status_code == 200, resp.text
+    active = fake.runs[0]["active"]
+    assert active() is True
+    c.app.state.executor.revocations._revoked_at[run_id] = 4e9  # type: ignore[attr-defined]
+    assert active() is False
+
+
+async def test_reaper_sweeps_at_startup() -> None:
+    """I4: install leftovers of a crashed executor are swept when it starts, not one interval later."""
+    from aether_executor.main import reaper_loop
+
+    fake = FakeSandbox()
+    calls: list[int] = []
+
+    async def reap() -> None:
+        calls.append(1)
+
+    fake.reap_idle = reap  # type: ignore[method-assign]
+    task = asyncio.ensure_future(reaper_loop(fake, interval_seconds=3600))  # type: ignore[arg-type]
+    await asyncio.sleep(0.1)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    assert calls == [1]

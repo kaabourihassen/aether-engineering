@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from datetime import UTC, datetime
 
+import pytest
 from aether_executor.artifacts import ArtifactStore
 from aether_executor.redact import redact
 from aether_executor.storage import Storage
@@ -54,3 +56,26 @@ def test_put_stores_redacted_bytes(storage: Storage) -> None:
     assert stored is not None
     assert GH not in stored.read_bytes()
     assert sha == hashlib.sha256(stored.read_bytes()).hexdigest()
+
+
+ADVERSARIAL = [
+    b"-----BEGIN A PRIVATE KEY-----",  # BEGIN markers with no END
+    b"eyJ",  # a JWT prefix repeated: one long token-character run
+    b"-----BEGIN " + b"A " * 20,  # a BEGIN line that never reaches "PRIVATE KEY"
+    b"eyJaaaaaaaaaaaa.",  # JWT heads with no third segment
+]
+
+
+@pytest.mark.parametrize("unit", ADVERSARIAL)
+def test_redact_is_linear_on_adversarial_output(unit: bytes) -> None:
+    """Sandbox output is hostile: 2 MiB of it must redact in well under a second (C1: the regex held the GIL for
+    minutes and froze the executor's event loop)."""
+    data = unit * (2 * 1024 * 1024 // len(unit))
+    started = time.perf_counter()
+    redact(data)
+    assert time.perf_counter() - started < 2.0
+
+
+def test_unterminated_private_key_is_redacted_to_the_end() -> None:
+    out = redact(b"before\n-----BEGIN RSA PRIVATE KEY-----\nMIIEsecretmaterial\n")
+    assert out == b"before\n[REDACTED]"

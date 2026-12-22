@@ -70,12 +70,13 @@ async def heartbeat_loop(
 
 
 async def reaper_loop(sandbox: SandboxManager, interval_seconds: float = 60.0) -> None:
+    """Idle run containers and orphaned install resources; the first pass runs at startup (a crash's leftovers)."""
     while True:
-        await asyncio.sleep(interval_seconds)
         try:
             await sandbox.reap_idle()
         except Exception as exc:
             log.warning("idle sandbox reaping failed: %s", exc)
+        await asyncio.sleep(interval_seconds)
 
 
 def build_sandbox(settings: Settings, storage: Storage) -> tuple[SandboxManager | None, httpx.AsyncClient | None]:
@@ -100,6 +101,7 @@ def build_sandbox(settings: Settings, storage: Storage) -> tuple[SandboxManager 
         data_volume=settings.data_volume,
         proxy_container=settings.egress_proxy_container if egress else None,
         idle_seconds=settings.idle_container_seconds,
+        capacity=settings.sandbox_capacity,
     )
     return manager, egress_http
 
