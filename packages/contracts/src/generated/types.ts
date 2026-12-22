@@ -1530,6 +1530,10 @@ export interface GitCommitResult {
  */
 export interface RunSuiteRequest {
   suite: string;
+  /**
+   * Remove the gitignored files and run the profile's install before the suite (M3d, I3); absent means true. false skips both; the record then says freshInstall=false.
+   */
+  fresh?: boolean;
 }
 /**
  * This interface was referenced by `AetherContracts`'s JSON-Schema
@@ -1569,6 +1573,10 @@ export interface TestRunRecord {
    * package.json scripts differ from the workspace's base: the suite's command may not be what it was.
    */
   scriptsChanged: boolean;
+  /**
+   * The gitignored files were removed and the profile's install exited 0 in this call, before the suite: a tampered node_modules (or any ignored file) cannot have shaped the result.
+   */
+  freshInstall: boolean;
   artifacts: {
     stdout: ArtifactRef;
     stderr: ArtifactRef;

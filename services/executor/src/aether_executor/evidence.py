@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from .command_policy import PHASE_TIMEOUTS, Decision
-from .errors import Upstream
+from .errors import InstallFailed, Upstream
 
 if TYPE_CHECKING:
     from aether_contracts import ExecutionProfile
@@ -80,6 +80,45 @@ class EvidenceClient:
             raise Upstream(f"the control plane refused the test run ({resp.status_code}): {resp.text[:300]}")
 
 
+RM_BATCH = 200
+
+
+async def _fresh_tree(
+    git: WorkspaceGit,
+    sandbox: SandboxManager,
+    workspace_id: str,
+    run_id: str,
+    profile: ExecutionProfile,
+    project_id: str,
+    active: Callable[[], bool],
+) -> None:
+    """Removes the ignored paths in the sandbox (never host-side: sandbox code may have planted symlinks), as
+    `./`-prefixed operands after `--`, then runs the profile's install. Failures stop the suite."""
+    paths = ["./" + p.rstrip("/") for p in await git.ignored(workspace_id)]
+    for i in range(0, len(paths), RM_BATCH):
+        rm = Decision(
+            argv=["rm", "-rf", "--", *paths[i : i + RM_BATCH]], timeout_s=PHASE_TIMEOUTS["test"], shell_text=None
+        )
+        result = await sandbox.run(
+            workspace_id, run_id, rm, phase="test", cwd=None, profile=profile, project_id=project_id, active=active
+        )
+        if result.exit_code != 0:
+            raise Upstream(f"removing the ignored files failed (exit {result.exit_code})")
+    if profile.install is None:
+        return
+    install = Decision(
+        argv=[a.root for a in profile.install.argv], timeout_s=PHASE_TIMEOUTS["install"], shell_text=None
+    )
+    result = await sandbox.run(
+        workspace_id, run_id, install, phase="install", cwd=None, profile=profile, project_id=project_id, active=active
+    )
+    if result.exit_code != 0 or result.timed_out:
+        raise InstallFailed(
+            f"the profile's install failed (exit {result.exit_code}{', timed out' if result.timed_out else ''}); "
+            f"stdout artifact {result.artifacts.stdout}"
+        )
+
+
 async def run_suite_record(
     *,
     git: WorkspaceGit,
@@ -94,11 +133,15 @@ async def run_suite_record(
     project_id: str,
     key: bytes,
     active: Callable[[], bool] = lambda: True,
+    fresh: bool = True,
 ) -> dict[str, Any]:
     """doc 11 §8: runs the profile's suite in the sandbox, bracketed by head and dirty checks, and returns the signed
     TestRunRecord. The head is read before and after: a commit or an uncommitted change on either side marks it
-    dirty."""
+    dirty. `fresh` (M3d, I3) first removes every gitignored path inside the sandbox and runs the profile's install,
+    so ignored files an agent changed (node_modules, build output) cannot shape the result."""
     head0, dirty0 = await git.head(workspace_id), await git.is_dirty(workspace_id)
+    if fresh:
+        await _fresh_tree(git, sandbox, workspace_id, run_id, profile, project_id, active)
     argv = [a.root for a in suite.argv]
     decision = Decision(argv=argv, timeout_s=suite.timeout_sec or PHASE_TIMEOUTS["test"], shell_text=None)
     started = datetime.now(UTC)
@@ -135,6 +178,7 @@ async def run_suite_record(
         "timedOut": result.timed_out,
         "dirty": dirty0 or dirty1 or head0 != head1,
         "scriptsChanged": changed,
+        "freshInstall": fresh,
         "artifacts": {"stdout": ref(str(result.artifacts.stdout)), "stderr": ref(str(result.artifacts.stderr))},
     }
     record[SIGNATURE_FIELD] = sign(key, record)

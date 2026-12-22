@@ -525,6 +525,7 @@ export const testRuns = pgTable('test_runs', {
   timedOut: boolean('timed_out').notNull(),
   dirty: boolean('dirty').notNull(),
   scriptsChanged: boolean('scripts_changed').notNull(),
+  freshInstall: boolean('fresh_install').notNull().default(false), // M3d (I3)
   record: jsonb('record').$type<Record<string, unknown>>().notNull(),
   createdAt: tz('created_at').notNull().defaultNow(),
 });

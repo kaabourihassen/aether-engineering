@@ -24,6 +24,7 @@ from .workspaces import SHA, Workspaces
 MAX_DIFF_BYTES = 1024 * 1024
 MAX_STATUS_FILES = 5000
 MAX_STATUS_BYTES = 8 * 1024 * 1024
+MAX_IGNORED = 10_000  # ignored entries a fresh suite removes (directories count once)
 QUOTE = ["-c", "core.quotepath=false"]
 MAX_COMMIT_FILE_BYTES = 10 * 1024 * 1024
 MAX_STAGED_DIFF_BYTES = 32 * 1024 * 1024
@@ -91,6 +92,20 @@ class WorkspaceGit:
                 i += 1  # a rename/copy is followed by its source path
             entries.append((code, path))
         return entries, cut
+
+    async def ignored(self, workspace_id: str) -> list[str]:
+        """The gitignored paths of the worktree (an ignored directory is one entry, ending in `/`), which a fresh
+        suite removes (M3d, I3). Paths come back as git prints them, relative to the worktree root."""
+        wid = checked_id(workspace_id, "workspaceId")
+        data, cut = await self.git.capped(
+            [*self.tree_args(wid), "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
+            cwd=self._root(wid),
+            max_bytes=MAX_STATUS_BYTES,
+        )
+        paths = [p.decode("utf-8", "surrogateescape") for p in data.split(b"\0") if p]
+        if cut or len(paths) > MAX_IGNORED:
+            raise Conflict(f"more than {MAX_IGNORED} ignored paths: clean the worktree before a fresh suite")
+        return paths
 
     async def is_dirty(self, workspace_id: str) -> bool:
         entries, cut = await self._porcelain(checked_id(workspace_id, "workspaceId"))

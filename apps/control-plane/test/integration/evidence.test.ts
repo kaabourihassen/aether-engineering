@@ -56,7 +56,7 @@ function record(workspaceId: string, runId: string, over: Partial<TestRunRecord>
   const unsigned = {
     id: randomUUID(), workspaceId, runId, headSha: HEAD, suite: 'unit', argv: ['npm', 'test'],
     sandboxImage: 'aether/sandbox-node:0.1.0', startedAt: '2026-12-22T10:11:12.345Z', durationMs: 1234, exitCode: 0,
-    timedOut: false, dirty: false, scriptsChanged: false,
+    timedOut: false, dirty: false, scriptsChanged: false, freshInstall: true,
     artifacts: {
       // Review I2: stored in an earlier month than the run (content-addressed reuse); the record's path is kept.
       stdout: { sha256: 'b'.repeat(64), sizeBytes: 120, storagePath: `artifacts/2026/12/${'b'.repeat(64)}` },
@@ -82,7 +82,7 @@ describe('POST /internal/v1/evidence/test-runs (doc 11 §8, TH6)', () => {
     const [row] = await q<Record<string, unknown>>('SELECT * FROM test_runs WHERE id = $1', [r.id]);
     expect(row).toMatchObject({
       workspace_id: s.workspaceId, run_id: s.runId, head_sha: HEAD, suite: 'unit', argv: ['npm', 'test'], exit_code: 0,
-      duration_ms: 1234, timed_out: false, dirty: false, scripts_changed: false, executor_signature: r.executorSignature,
+      duration_ms: 1234, timed_out: false, dirty: false, scripts_changed: false, fresh_install: true, executor_signature: r.executorSignature,
       sandbox_image: 'aether/sandbox-node:0.1.0',
     });
     expect(row!.record).toEqual(r);
@@ -136,10 +136,11 @@ describe('POST /internal/v1/evidence/test-runs (doc 11 §8, TH6)', () => {
 
   it('stores a dirty record, flagged', async () => {
     const s = await seeded();
-    const r = record(s.workspaceId, s.runId, { dirty: true, scriptsChanged: true });
+    const r = record(s.workspaceId, s.runId, { dirty: true, scriptsChanged: true, freshInstall: false });
     expect((await postRun(r)).status).toBe(201);
-    const [row] = await q<{ dirty: boolean; scripts_changed: boolean }>('SELECT dirty, scripts_changed FROM test_runs WHERE id = $1', [r.id]);
-    expect(row).toEqual({ dirty: true, scripts_changed: true });
+    const [row] = await q<{ dirty: boolean; scripts_changed: boolean; fresh_install: boolean }>(
+      'SELECT dirty, scripts_changed, fresh_install FROM test_runs WHERE id = $1', [r.id]);
+    expect(row).toEqual({ dirty: true, scripts_changed: true, fresh_install: false });
   });
 
   it('refuses a body that is not a TestRunRecord', async () => {

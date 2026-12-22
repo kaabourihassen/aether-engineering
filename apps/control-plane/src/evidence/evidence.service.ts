@@ -54,6 +54,7 @@ export class EvidenceService {
         argv: record.argv, sandboxImage: record.sandboxImage, exitCode: record.exitCode ?? null, durationMs: record.durationMs,
         stdoutArtifactId: stdout.id, stderrArtifactId: stderr.id, executorSignature: record.executorSignature,
         startedAt: new Date(record.startedAt), timedOut: record.timedOut, dirty: record.dirty, scriptsChanged: record.scriptsChanged,
+        freshInstall: record.freshInstall,
         record: record as unknown as Record<string, unknown>,
       });
       await this.audit.append(tx, {
@@ -62,6 +63,7 @@ export class EvidenceService {
         data: {
           workspaceId: record.workspaceId, runId: record.runId, headSha: record.headSha, suite: record.suite,
           exitCode: record.exitCode, timedOut: record.timedOut, dirty: record.dirty, scriptsChanged: record.scriptsChanged,
+          freshInstall: record.freshInstall,
         },
       });
       return { id: record.id, created: true };

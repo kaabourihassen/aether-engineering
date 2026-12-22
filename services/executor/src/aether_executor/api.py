@@ -246,6 +246,7 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
                 project_id=ctx.workspaces.project_of(wid),
                 key=ctx.evidence_key,
                 active=lambda: not ctx.revocations.is_revoked(cap.run_id, cap.iat),
+                fresh=body.fresh is not False,  # M3d (I3): absent means fresh
             )
         await ctx.evidence.post_test_run(record)
         return record

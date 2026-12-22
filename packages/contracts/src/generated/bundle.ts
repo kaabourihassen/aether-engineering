@@ -1114,6 +1114,10 @@ export const contractsBundle = {
         "suite": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9-]{0,31}$"
+        },
+        "fresh": {
+          "type": "boolean",
+          "description": "Remove the gitignored files and run the profile's install before the suite (M3d, I3); absent means true. false skips both; the record then says freshInstall=false."
         }
       }
     },
@@ -1158,6 +1162,7 @@ export const contractsBundle = {
         "timedOut",
         "dirty",
         "scriptsChanged",
+        "freshInstall",
         "artifacts",
         "executorSignature"
       ],
@@ -1207,6 +1212,10 @@ export const contractsBundle = {
         "scriptsChanged": {
           "type": "boolean",
           "description": "package.json scripts differ from the workspace's base: the suite's command may not be what it was."
+        },
+        "freshInstall": {
+          "type": "boolean",
+          "description": "The gitignored files were removed and the profile's install exited 0 in this call, before the suite: a tampered node_modules (or any ignored file) cannot have shaped the result."
         },
         "artifacts": {
           "type": "object",

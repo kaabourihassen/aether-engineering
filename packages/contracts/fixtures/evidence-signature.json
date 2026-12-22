@@ -18,6 +18,7 @@
     "timedOut": false,
     "dirty": false,
     "scriptsChanged": false,
+    "freshInstall": true,
     "artifacts": {
       "stdout": {
         "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
@@ -31,6 +32,6 @@
       }
     }
   },
-  "canonical": "{\"argv\":[\"node\",\"--test\",\"tést\"],\"artifacts\":{\"stderr\":{\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"sizeBytes\":0,\"storagePath\":\"artifacts/2026/11/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"},\"stdout\":{\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"sizeBytes\":12,\"storagePath\":\"artifacts/2026/12/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}},\"dirty\":false,\"durationMs\":1530,\"exitCode\":0,\"headSha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"id\":\"0193f2c1-7b2a-7cc0-8f00-0000000000e1\",\"runId\":\"0193f2c1-7b2a-7cc0-8f00-0000000000e1\",\"sandboxImage\":\"aether/sandbox-node:0.1.0\",\"scriptsChanged\":false,\"startedAt\":\"2026-12-22T10:00:00.000Z\",\"suite\":\"unit\",\"timedOut\":false,\"workspaceId\":\"0193f2c1-7b2a-7cc0-8f00-0000000000e1\"}",
-  "signature": "3c1122ded4d36b0934003f61ea8e55592e0106bac99579a28e55f249634f43de"
+  "canonical": "{\"argv\":[\"node\",\"--test\",\"tést\"],\"artifacts\":{\"stderr\":{\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"sizeBytes\":0,\"storagePath\":\"artifacts/2026/11/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"},\"stdout\":{\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"sizeBytes\":12,\"storagePath\":\"artifacts/2026/12/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}},\"dirty\":false,\"durationMs\":1530,\"exitCode\":0,\"freshInstall\":true,\"headSha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"id\":\"0193f2c1-7b2a-7cc0-8f00-0000000000e1\",\"runId\":\"0193f2c1-7b2a-7cc0-8f00-0000000000e1\",\"sandboxImage\":\"aether/sandbox-node:0.1.0\",\"scriptsChanged\":false,\"startedAt\":\"2026-12-22T10:00:00.000Z\",\"suite\":\"unit\",\"timedOut\":false,\"workspaceId\":\"0193f2c1-7b2a-7cc0-8f00-0000000000e1\"}",
+  "signature": "3b9ed61eae4fb2a2ca526757c4abb3ffecf0b34983d6df53db7a85ed5dc1013b"
 }

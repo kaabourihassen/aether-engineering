@@ -210,3 +210,15 @@ async def test_scan_sees_content_marked_binary(wsg: tuple[WorkspaceGit, str, Pat
     with pytest.raises(PolicyDenied) as exc:
         await commit(g, wid)
     assert exc.value.reason == "SECRET_DETECTED"
+
+
+async def test_ignored_lists_ignored_paths_only(wsg: tuple[WorkspaceGit, str, Path]) -> None:
+    """M3d (I3): what a fresh suite removes. An ignored directory is one entry; tracked and untracked files are not
+    listed."""
+    ws, wid, path = wsg
+    (path / ".gitignore").write_bytes(b"node_modules/\n*.log\n")
+    (path / "node_modules" / "pkg").mkdir(parents=True)
+    (path / "node_modules" / "pkg" / "index.js").write_bytes(b"module.exports = 'tampered';\n")
+    (path / "debug.log").write_bytes(b"x\n")
+    (path / "new.txt").write_bytes(b"untracked\n")
+    assert sorted(await ws.ignored(wid)) == ["debug.log", "node_modules/"]

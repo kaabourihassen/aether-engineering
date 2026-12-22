@@ -68,6 +68,12 @@ class Upstream(ProblemError):
     status, code, title = 502, "UPSTREAM_ERROR", "Upstream error"
 
 
+class InstallFailed(ProblemError):
+    """M3d (I3): the profile's install, run before a fresh suite, did not exit 0; no evidence is recorded."""
+
+    status, code, title = 409, "INSTALL_FAILED", "Install failed"
+
+
 class DiskWatermark(ProblemError):
     """doc 11 §9: the data volume is above the watermark; provisioning waits (the control plane retries 5xx)."""
 
