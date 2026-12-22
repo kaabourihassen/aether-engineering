@@ -1304,6 +1304,172 @@
         }
       }
     },
+    "ScannerName": {
+      "enum": [
+        "gitleaks",
+        "semgrep",
+        "osv-scanner"
+      ]
+    },
+    "SecurityScanRequest": {
+      "type": "object",
+      "description": "POST /v1/workspaces/{id}/security:scan (security.scan, M5c IN-101): runs the named scanners (absent: every scanner this executor is configured with) on the committed HEAD tree.",
+      "additionalProperties": false,
+      "properties": {
+        "scanners": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/ScannerName"
+          }
+        }
+      }
+    },
+    "ScannerFinding": {
+      "type": "object",
+      "description": "One normalised scanner finding. It names the rule and the location, never a secret (gitleaks runs with --redact; semgrep's matched lines are dropped).",
+      "additionalProperties": false,
+      "required": [
+        "ruleId",
+        "severity",
+        "title"
+      ],
+      "properties": {
+        "ruleId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "severity": {
+          "enum": [
+            "CRITICAL",
+            "HIGH",
+            "MEDIUM",
+            "LOW"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "file": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "cwe": {
+          "type": "string",
+          "pattern": "^CWE-[0-9]{1,5}$"
+        }
+      }
+    },
+    "ScannerRunRecord": {
+      "type": "object",
+      "description": "Evidence (M5c IN-102; doc 05 §5.9 scanner output is evidence): one scanner's run on the committed HEAD tree, made by the executor and HMAC-SHA256-signed like TestRunRecord. Only status ok is evidence of a clean or findings-bearing scan.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "workspaceId",
+        "runId",
+        "headSha",
+        "scanner",
+        "version",
+        "startedAt",
+        "durationMs",
+        "status",
+        "findings",
+        "artifacts",
+        "executorSignature"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "workspaceId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "runId": {
+          "$ref": "#/$defs/Uuid"
+        },
+        "headSha": {
+          "$ref": "#/$defs/GitSha"
+        },
+        "scanner": {
+          "$ref": "#/$defs/ScannerName"
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "exitCode": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "ok",
+            "failed",
+            "unavailable"
+          ],
+          "description": "ok: the scanner ran and its report was read; failed: it errored, timed out or wrote an unreadable report; unavailable: it is not installed."
+        },
+        "findings": {
+          "type": "array",
+          "maxItems": 5000,
+          "items": {
+            "$ref": "#/$defs/ScannerFinding"
+          }
+        },
+        "artifacts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "report"
+          ],
+          "properties": {
+            "report": {
+              "$ref": "#/$defs/ArtifactRef"
+            }
+          }
+        },
+        "executorSignature": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "SecurityScanResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "headSha",
+        "records"
+      ],
+      "properties": {
+        "headSha": {
+          "$ref": "#/$defs/GitSha"
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ScannerRunRecord"
+          }
+        }
+      }
+    },
     "Embedding": {
       "type": "array",
       "description": "One vector of the deployment's embedding model; the dimension is fixed per deployment (U-02, IN-24)",

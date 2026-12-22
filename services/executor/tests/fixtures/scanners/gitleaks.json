@@ -1,0 +1,22 @@
+[
+ {
+  "RuleID": "generic-api-key",
+  "Description": "Detected a Generic API Key, potentially exposing access to various services and sensitive operations.",
+  "StartLine": 4,
+  "EndLine": 4,
+  "StartColumn": 8,
+  "EndColumn": 50,
+  "Match": "apiKey = \"REDACTED\"",
+  "Secret": "REDACTED",
+  "File": "/src/src/middleware/auth.ts",
+  "SymlinkFile": "",
+  "Commit": "",
+  "Entropy": 5,
+  "Author": "",
+  "Email": "",
+  "Date": "",
+  "Message": "",
+  "Tags": [],
+  "Fingerprint": "/src/src/middleware/auth.ts:generic-api-key:4"
+ }
+]

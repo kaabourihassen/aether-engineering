@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
     from .artifacts import ArtifactStore
     from .sandbox import SandboxManager
+    from .scanners import ScanOutcome
     from .workspace_git import WorkspaceGit
 
 SIGNATURE_FIELD = "executorSignature"
@@ -68,16 +69,53 @@ class EvidenceClient:
         self.service_token = service_token
 
     async def post_test_run(self, record: dict[str, Any]) -> None:
+        await self._post("/internal/v1/evidence/test-runs", record, "test run")
+
+    async def post_scanner_run(self, record: dict[str, Any]) -> None:
+        await self._post("/internal/v1/evidence/scanner-runs", record, "scanner run")
+
+    async def _post(self, path: str, record: dict[str, Any], what: str) -> None:
         try:
-            resp = await self.http.post(
-                "/internal/v1/evidence/test-runs",
-                json=record,
-                headers={"Authorization": f"Bearer {self.service_token}"},
-            )
+            resp = await self.http.post(path, json=record, headers={"Authorization": f"Bearer {self.service_token}"})
         except httpx.HTTPError as exc:
-            raise Upstream(f"the control plane did not take the test run: {exc}") from exc
+            raise Upstream(f"the control plane did not take the {what}: {exc}") from exc
         if resp.status_code not in (200, 201):
-            raise Upstream(f"the control plane refused the test run ({resp.status_code}): {resp.text[:300]}")
+            raise Upstream(f"the control plane refused the {what} ({resp.status_code}): {resp.text[:300]}")
+
+
+def artifact_ref(artifacts: ArtifactStore, sha: str) -> dict[str, Any]:
+    """Where the store really holds an artifact (review I2: a file is reused from the month it was first written)."""
+    path = artifacts.path(sha)
+    if path is None:
+        raise Upstream(f"artifact {sha} is missing from the store")
+    return {
+        "sha256": sha,
+        "sizeBytes": path.stat().st_size,
+        "storagePath": path.relative_to(artifacts.root.parent).as_posix(),
+    }
+
+
+def scanner_run_record(
+    outcome: ScanOutcome, *, workspace_id: str, run_id: str, head_sha: str, artifacts: ArtifactStore, key: bytes
+) -> dict[str, Any]:
+    """M5c (IN-101): one scanner's run on the committed HEAD tree, signed like a TestRunRecord."""
+    record: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "workspaceId": workspace_id,
+        "runId": run_id,
+        "headSha": head_sha,
+        "scanner": outcome.scanner,
+        "version": outcome.version,
+        "startedAt": outcome.started_at.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        "durationMs": outcome.duration_ms,
+        "exitCode": outcome.exit_code,
+        "status": outcome.status,
+        "findings": outcome.findings,
+        "artifacts": {"report": artifact_ref(artifacts, artifacts.put(outcome.report))},
+    }
+    signed: dict[str, Any] = _drop_none(record)
+    signed[SIGNATURE_FIELD] = sign(key, signed)
+    return signed
 
 
 RM_BATCH = 200

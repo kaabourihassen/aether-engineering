@@ -3,7 +3,7 @@
 #   docker build -f services/Dockerfile --build-arg PACKAGE=aether-agent-runtime --build-arg ENTRYPOINT=aether-runtime \
 #                --build-arg WITH_CLAUDE_CODE=1 .
 #   docker build -f services/Dockerfile --build-arg PACKAGE=aether-executor      --build-arg ENTRYPOINT=aether-executor \
-#                --build-arg APT_PACKAGES=git --build-arg WITH_GITLEAKS=1 .
+#                --build-arg APT_PACKAGES=git --build-arg WITH_GITLEAKS=1 --build-arg WITH_SCANNERS=1 .
 #   docker build -f services/Dockerfile --build-arg PACKAGE=aether-egress        --build-arg ENTRYPOINT=aether-egress .
 FROM python:3.12-slim-bookworm AS build
 COPY --from=ghcr.io/astral-sh/uv:0.11.16 /uv /bin/uv
@@ -36,6 +36,30 @@ RUN set -eu; \
     echo "$sum  /tmp/gitleaks.tgz" | sha256sum -c -; \
     mkdir /out && tar -xzf /tmp/gitleaks.tgz -C /out gitleaks && /out/gitleaks version
 
+# M5c (IN-101): the security scanners for security:scan. osv-scanner is pinned and checked against the release
+# checksums; semgrep is pinned on PyPI and installed in its own venv, so its dependencies never meet the executor's.
+# Only images built with WITH_SCANNERS=1 (the executor) install them.
+FROM python:3.12-slim-bookworm AS scanners
+COPY --from=ghcr.io/astral-sh/uv:0.11.16 /uv /bin/uv
+ARG TARGETARCH
+ARG OSV_SCANNER_VERSION=2.8.1
+ARG OSV_SCANNER_SHA256_AMD64=57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f
+ARG OSV_SCANNER_SHA256_ARM64=883a9bd165b837e92a745ec87d7a307d663420009f553d1a78415a399a7d63fc
+ARG SEMGREP_VERSION=1.190.0
+RUN set -eu; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) arch=amd64; sum="$OSV_SCANNER_SHA256_AMD64" ;; \
+      arm64) arch=arm64; sum="$OSV_SCANNER_SHA256_ARM64" ;; \
+      *) echo "no osv-scanner build pinned for $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    url="https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_${arch}"; \
+    python -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], '/tmp/osv-scanner')" "$url"; \
+    echo "$sum  /tmp/osv-scanner" | sha256sum -c -; \
+    mkdir -p /out && install -m 0755 /tmp/osv-scanner /out/osv-scanner && /out/osv-scanner --version
+RUN UV_PYTHON_DOWNLOADS=never uv venv /opt/semgrep --python /usr/local/bin/python3.12 \
+ && UV_PYTHON_DOWNLOADS=never uv pip install --python /opt/semgrep/bin/python "semgrep==${SEMGREP_VERSION}" \
+ && /opt/semgrep/bin/semgrep --version
+
 # D-15 (IN-68): the Claude Code CLI for LLM_PROVIDER=claude-code, pinned. Only images built with WITH_CLAUDE_CODE=1
 # (the agent runtime) install it; the package ships a native executable, so no Node in the final image.
 FROM node:24-bookworm-slim AS claude-code
@@ -46,6 +70,7 @@ RUN npm install --global --prefix /opt/claude-code "@anthropic-ai/claude-code@${
 FROM python:3.12-slim-bookworm
 ARG ENTRYPOINT
 ARG WITH_GITLEAKS=""
+ARG WITH_SCANNERS=""
 ARG WITH_CLAUDE_CODE=""
 # Extra OS packages of one service (the executor needs git for host-side git, doc 11 §5).
 ARG APT_PACKAGES=""
@@ -54,6 +79,12 @@ RUN if [ -n "$APT_PACKAGES" ]; then \
     fi
 RUN --mount=type=bind,from=gitleaks,source=/out,target=/gitleaks \
     if [ "$WITH_GITLEAKS" = "1" ]; then install -m 0755 /gitleaks/gitleaks /usr/local/bin/gitleaks; fi
+RUN --mount=type=bind,from=scanners,source=/,target=/scanners \
+    if [ "$WITH_SCANNERS" = "1" ]; then \
+      install -m 0755 /scanners/out/osv-scanner /usr/local/bin/osv-scanner \
+      && cp -a /scanners/opt/semgrep /opt/semgrep && ln -s /opt/semgrep/bin/semgrep /usr/local/bin/semgrep \
+      && semgrep --version && osv-scanner --version; \
+    fi
 RUN --mount=type=bind,from=claude-code,source=/opt/claude-code,target=/claude-code \
     if [ "$WITH_CLAUDE_CODE" = "1" ]; then \
       cp -a /claude-code /opt/claude-code && ln -s /opt/claude-code/bin/claude /usr/local/bin/claude && claude --version; \

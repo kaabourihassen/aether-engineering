@@ -53,6 +53,7 @@ export interface ContractTypes {
   GitCommitResult: T.GitCommitResult;
   RunSuiteRequest: T.RunSuiteRequest;
   TestRunRecord: T.TestRunRecord;
+  ScannerRunRecord: T.ScannerRunRecord;
 }
 
 export class ContractViolationError extends Error {

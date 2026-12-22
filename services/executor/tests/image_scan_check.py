@@ -1,0 +1,38 @@
+"""Run inside the executor image (CI, M5c IN-101): the installed, pinned scanners on the seeded fixture.
+
+`docker run --rm -v <repo>/services/executor/tests/fixtures/seeded:/src:ro --entrypoint python aether/executor:ci \
+    /check/image_scan_check.py /src`
+
+Every scanner must run ok, and the seeded vulnerabilities must come out as findings: semgrep's command injection
+(HIGH, CWE-78) in the auth middleware, gitleaks' API key (HIGH, redacted) and osv-scanner's lodash advisories.
+"""
+
+import json
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+from aether_executor.scanners import ScannerSet, run_scanner
+
+
+def main(src: str) -> int:
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = Path(tmp) / "tree"
+        shutil.copytree(src, tree)
+        paths = {n: shutil.which(n) for n in ("gitleaks", "semgrep", "osv-scanner")}
+        scanners = ScannerSet(paths=paths, timeout_s=600)
+        out = {n: run_scanner(n, tree, scanners) for n in paths}
+    summary = {}
+    for n, o in out.items():
+        summary[n] = (o.status, o.version, [(f["ruleId"], f["severity"], f.get("file")) for f in o.findings])
+    print(json.dumps(summary, indent=1))
+    assert all(o.status == "ok" for o in out.values()), "every scanner must run ok"
+    assert ("aether.js-command-injection", "HIGH", "src/middleware/auth.ts") in summary["semgrep"][2]
+    assert ("gitleaks.generic-api-key", "HIGH", "src/middleware/auth.ts") in summary["gitleaks"][2]
+    assert b"hX9q2LmZ7vR4tB8nW3kY6pD1sF5jC0aE" not in out["gitleaks"].report
+    assert any(r.startswith("osv.GHSA-") and s == "HIGH" for r, s, _ in summary["osv-scanner"][2])
+    return 0
+
+
+sys.exit(main(sys.argv[1]))

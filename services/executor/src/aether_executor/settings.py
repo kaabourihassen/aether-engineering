@@ -51,3 +51,12 @@ class Settings(BaseSettings):
     reconcile_interval_seconds: float = Field(default=300.0, alias="RECONCILE_INTERVAL_SECONDS")
     gc_interval_seconds: float = Field(default=600.0, alias="GC_INTERVAL_SECONDS")
     gitleaks_path: str | None = Field(default_factory=lambda: shutil.which("gitleaks"), alias="GITLEAKS_PATH")
+    # M5c (IN-101): the security scanners security:scan runs, where they are, and how long each may take.
+    scanners: str = Field(default="gitleaks,semgrep,osv-scanner", alias="SCANNERS")
+    semgrep_path: str | None = Field(default_factory=lambda: shutil.which("semgrep"), alias="SEMGREP_PATH")
+    semgrep_rules: str | None = Field(default=None, alias="SEMGREP_RULES")
+    osv_scanner_path: str | None = Field(default_factory=lambda: shutil.which("osv-scanner"), alias="OSV_SCANNER_PATH")
+    osv_scanner_args: str = Field(
+        default="--offline-vulnerabilities --download-offline-databases", alias="OSV_SCANNER_ARGS"
+    )
+    scan_timeout_s: float = Field(default=300.0, alias="SCAN_TIMEOUT_S")
