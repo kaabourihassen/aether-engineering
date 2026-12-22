@@ -3,7 +3,7 @@ import { type PrSnapshot, PullRequestSyncService } from '../../src/github/pull-r
 import { WorkflowHooks } from '../../src/workflow/policy-hooks.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
 import { drainGithubSync } from '../support/drain-queue.js';
-import { login } from './harness.js';
+import { bearer, login } from './harness.js';
 import { claim, complete } from './runtime-sim.js';
 import { H, usePrHarness } from './pr-harness.js';
 
@@ -196,5 +196,72 @@ describe('deciding a merge approval (IN-108; M5 AC 6)', () => {
     }, 'outputs/ImplementationReport@1', token);
     const [run] = await q<{ status: string; error: { code?: string } }>('SELECT status, error FROM agent_runs WHERE id = $1', [dev!.id]);
     expect(run).toMatchObject({ status: 'FAILED', error: { code: 'NO_CHANGES_SINCE_REVIEW' } });
+  });
+});
+
+describe('no path to MERGED without a PO-approved, SHA-bound merge approval (IN-110; M5 AC 7)', () => {
+  beforeAll(async () => {
+    // The PO's session from the block above (once enrolled, a new login needs a code), or a first login when run alone.
+    po ??= secret ? await login(h.t, totp(secret)) : await login(h.t);
+  });
+  const neverMerged = async (taskId: string) => {
+    expect(await q("SELECT 1 FROM task_transitions WHERE task_id = $1 AND to_status = 'MERGED'", [taskId])).toHaveLength(0);
+    const t = await taskRow(taskId);
+    expect(t.status).not.toBe('MERGED');
+    return t;
+  };
+
+  it('the PO moving the task to MERGED through the API is refused (only the GitHub merge, as SYS, makes T17)', async () => {
+    const f = await awaitingApproval();
+    expect((await approve(f.approval.id)).status).toBe(200);
+    const t = await taskRow(f.task.id);
+    const res = await po.agent.post(`/api/v1/tasks/${f.task.id}/transitions`).set('x-csrf-token', po.csrf).set('If-Match', `"${t.version}"`)
+      .send({ to: 'MERGED', approvalId: f.approval.id });
+    expect(res.status).toBe(409);
+    await neverMerged(f.task.id);
+  });
+
+  it("an agent's tokens cannot decide an approval: the runtime's service token and a run's capability token are 401", async () => {
+    const f = await awaitingApproval();
+    // A run's capability token: an echo run the PO queues, as the runtime claims it.
+    const run = await po.agent.post('/api/v1/runs').set('x-csrf-token', po.csrf).set('Idempotency-Key', `merge-${f.task.id}`)
+      .send({ agentKey: 'echo', purpose: 'test', input: { durationSeconds: 0 } });
+    expect(run.status, JSON.stringify(run.body)).toBe(201);
+    const tokens = [...Object.values(h.t.config.serviceTokens), await claim(h.t, run.body.id as string)];
+    for (const token of tokens) {
+      const res = await h.t.http.post(`/api/v1/approvals/${f.approval.id}/approve`).set(bearer(token)).send({ totpCode: '123456' });
+      expect(res.status).toBe(401);
+    }
+    expect((await mergeApprovals(f.task.id))[0]).toMatchObject({ status: 'pending' });
+  });
+
+  it('a GitHub merge while the approval is pending → BLOCKED (MERGED_WITHOUT_AETHER_APPROVAL), never MERGED', async () => {
+    const f = await awaitingApproval();
+    await mergeOnGithub(f.pr.id);
+    const t = await neverMerged(f.task.id);
+    expect(t.status).toBe('BLOCKED');
+    expect(String(t.blocked_reason)).toContain('MERGED_WITHOUT_AETHER_APPROVAL');
+  });
+
+  it('a GitHub merge after the PO rejected → BLOCKED, never MERGED', async () => {
+    const f = await awaitingApproval();
+    await enrolled();
+    expect((await decide(f.approval.id, 'reject', { totpCode: totp(secret), note: 'No.' })).status).toBe(200);
+    await h.relay();
+    await mergeOnGithub(f.pr.id);
+    expect((await neverMerged(f.task.id)).status).toBe('BLOCKED');
+  });
+
+  it('an approval written to the database, not decided through the API, never satisfies T17', async () => {
+    for (const decidedBy of [null, 'owner'] as const) {
+      const f = await awaitingApproval();
+      const [owner] = await q<{ id: string }>("SELECT id FROM users WHERE role = 'owner' LIMIT 1");
+      // No decider, or the owner as decider but without the TOTP step-up.
+      await q("UPDATE approvals SET status = 'approved', decided_at = now(), decided_by = $2 WHERE id = $1", [f.approval.id, decidedBy ? owner!.id : null]);
+      await mergeOnGithub(f.pr.id);
+      const t = await neverMerged(f.task.id);
+      expect(t.status).toBe('BLOCKED');
+      expect(String(t.blocked_reason)).toContain('merge approval was not decided by a human');
+    }
   });
 });

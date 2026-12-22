@@ -4,6 +4,7 @@
 import * as fc from 'fast-check';
 import type { TaskStatus } from '../../src/database/schema.js';
 import { decide, type TaskFacts, TERMINAL } from '../../src/workflow/task-state-machine.js';
+import { TASK_STATUSES } from '../../src/database/schema.js';
 import { arbCommand, arbFacts, type Command, initialState, type LogEntry, type ModelState, step } from './support/task-model.js';
 
 const RUNS = 10_000;
@@ -86,4 +87,31 @@ describe('task state machine invariants (doc 12 §3)', () => {
       { numRuns: 1_000 },
     );
   });
+
+  it('M5 AC 7: from any status, for any actor, MERGED needs a human approval bound to the merged SHA (10,000 runs)', async () => {
+    const actors = ['PO', 'PM', 'TL', 'DEV', 'REV', 'QA', 'SEC', 'SYS', null] as const;
+    let merged = 0;
+    await fc.assert(
+      fc.property(arbFacts(), fc.constantFrom(...TASK_STATUSES), fc.constantFrom(...actors), fc.boolean(), (world, status, actor, aligned) => {
+        const facts: TaskFacts = { ...world, task: { ...world.task, status } };
+        const e = facts.evidence;
+        if (aligned && e?.merge && e.review && e.qa) {
+          // Make the SHAs agree, so the human gate alone decides (otherwise most draws fail on the SHAs).
+          const sha = e.merge.mergedSha;
+          facts.evidence = { ...e, merge: { ...e.merge, approvalBoundSha: sha }, review: { ...e.review, headSha: sha }, qa: { ...e.qa, headSha: sha } };
+        }
+        const d = decide(facts, 'MERGED', actor, 'x');
+        const m = facts.evidence?.merge;
+        const allowed = status === 'AWAITING_HUMAN_APPROVAL' && actor === 'SYS' && m?.approvedByHuman === true && m.mergedSha === m.approvalBoundSha
+          && facts.evidence?.review?.headSha === m.mergedSha && facts.evidence?.qa?.headSha === m.mergedSha;
+        expect(d.ok, JSON.stringify({ status, actor, merge: m })).toBe(allowed);
+        if (d.ok) {
+          expect(d.transition).toBe('T17');
+          merged += 1;
+        }
+      }),
+      { numRuns: RUNS },
+    );
+    expect(merged, 'the property is not vacuous: some draws reach MERGED').toBeGreaterThan(0);
+  }, TIMEOUT);
 });
