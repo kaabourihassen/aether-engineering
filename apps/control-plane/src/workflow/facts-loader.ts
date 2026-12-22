@@ -150,7 +150,9 @@ async function loadEvidence(tx: Tx, task: TaskRow): Promise<EvidenceFacts | null
     .where(and(eq(pullRequests.taskId, taskId), inArray(pullRequests.state, ['open', 'merged'])))
     .orderBy(desc(pullRequests.createdAt))
     .limit(1);
-  const headSha = pr && ON_PULL_REQUEST.has(task.status) ? pr.headSha : ws.headSha;
+  // A blocked task is judged as the status it returns to (final review I2).
+  const judgedAs = task.status === 'BLOCKED' ? (task.statusBeforeBlock ?? task.status) : task.status;
+  const headSha = pr && ON_PULL_REQUEST.has(judgedAs) ? pr.headSha : ws.headSha;
   let ciFailing = false;
   if (pr) {
     const failing = await tx

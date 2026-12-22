@@ -27,11 +27,22 @@ export class GithubSyncWorker implements OnModuleInit, OnApplicationShutdown {
   onModuleInit(): void {
     if (!this.config.BACKGROUND_JOBS || !this.config.github) return;
     this.worker = new Worker(QUEUES.githubSync, (job) => this.process(job.data as GithubSyncJob), { connection: createRedis(this.config), concurrency: 4 });
-    this.worker.on('failed', (job, err) => this.logger.warn(`github-sync job ${job?.id} failed: ${scrub(err.message)}`));
+    this.worker.on('failed', (job, err) => {
+      this.logger.warn(`github-sync job ${job?.id} failed: ${scrub(err.message)}`);
+      if (job && job.attemptsMade >= (job.opts.attempts ?? 1)) void this.exhausted(job.data as GithubSyncJob, scrub(err.message)).catch(() => undefined);
+    });
   }
 
   async onApplicationShutdown(): Promise<void> {
     await this.worker?.close();
+  }
+
+  /**
+   * A job out of attempts (final review C1): an ensure blocks its task, as the outbox's endless retry no longer
+   * stands behind it; a sync waits for the next poll, which adds the id again.
+   */
+  async exhausted(job: GithubSyncJob, message: string): Promise<void> {
+    if (job.kind === 'ensure') await this.prs.giveUp(job.taskId, message);
   }
 
   async process(job: GithubSyncJob): Promise<void> {

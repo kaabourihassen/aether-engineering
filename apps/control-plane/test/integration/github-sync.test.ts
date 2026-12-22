@@ -1,9 +1,18 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import type { Queue } from 'bullmq';
+import { type Queue, UnrecoverableError, Worker } from 'bullmq';
+import { APP_CONFIG, type AppConfig } from '../../src/config/config.js';
+import { GithubSyncQueue } from '../../src/github/github-sync.queue.js';
+import { GithubSyncWorker } from '../../src/github/github-sync.worker.js';
+import { PullRequestsService } from '../../src/github/pull-requests.service.js';
+import { createRedis, QUEUES } from '../../src/queue/queue.module.js';
+import { DB, type Db } from '../../src/database/database.module.js';
+import { loadFacts } from '../../src/workflow/facts-loader.js';
 import { GithubApp } from '../../src/github/github-app.js';
 import { GithubEventsWorker } from '../../src/github/github-events.worker.js';
 import { PullRequestReviewsService } from '../../src/github/pull-request-reviews.service.js';
 import { GITHUB_EVENTS_QUEUE, GITHUB_SYNC_QUEUE } from '../../src/queue/queue.module.js';
+import { eq } from 'drizzle-orm';
+import { tasks } from '../../src/database/schema.js';
 import { scanForTokens } from '../support/token-scan.js';
 import { PrPoller } from '../../src/github/pr-poller.js';
 import { type PrSnapshot, PullRequestSyncService } from '../../src/github/pull-request-sync.service.js';
@@ -336,6 +345,92 @@ describe('review posting (IN-86)', () => {
     await expect(client.request('POST', '/repos/acme/pr1/pulls/1/reviews', opts)).rejects.toThrow(/never submits APPROVE/);
     await expect(client.request('POST', '/repos/acme/pr1/pulls/1/reviews/9/events', opts)).rejects.toThrow(/never submits APPROVE/);
     expect(h.fake.requests.filter((r) => r.path.includes('/reviews'))).toHaveLength(0);
+  });
+});
+
+describe('final review fixes', () => {
+  const syncQueue = () => h.t.app.get<Queue>(GITHUB_SYNC_QUEUE);
+
+  it('C1: a job that failed for good does not swallow later adds of its id', async () => {
+    const { pr } = await openTask();
+    await drainGithubSync(h.t);
+    const failing = new Worker(QUEUES.githubSync, () => { throw new UnrecoverableError('GitHub unreachable'); }, { connection: createRedis(h.t.app.get<AppConfig>(APP_CONFIG)) });
+    try {
+      await h.t.app.get(GithubSyncQueue).add({ kind: 'sync', pullRequestId: pr.id });
+      for (let i = 0; i < 100 && (await (await syncQueue().getJob(`sync-${pr.id}`))?.getState()) !== 'failed'; i++) await new Promise((r) => setTimeout(r, 50));
+      expect(await (await syncQueue().getJob(`sync-${pr.id}`))?.getState()).toBe('failed');
+    } finally {
+      await failing.close();
+    }
+    await h.t.app.get(GithubSyncQueue).add({ kind: 'sync', pullRequestId: pr.id });
+    expect(await waitingGithubSyncJobIds(h.t)).toContain(`sync-${pr.id}`);
+    await drainGithubSync(h.t);
+  });
+
+  it('C1: an ensure job that ran out of attempts blocks its task', async () => {
+    const { task } = await completedTask();
+    await h.relay();
+    await h.t.app.get(GithubSyncWorker).exhausted({ kind: 'ensure', taskId: task.id }, 'GitHub 502 after 10 attempts');
+    expect(await taskRow(task.id)).toMatchObject({ status: 'BLOCKED', blocked_reason: 'PR_POLICY: SYNC_EXHAUSTED GitHub 502 after 10 attempts' });
+    await drainGithubSync(h.t);
+  });
+
+  it('I1: the commit the platform pushes is recorded before the push, so a sync during the push is no external push', async () => {
+    const { task, pr, workspace, runId } = await openTask();
+    await setStatus(task.id, 'IMPLEMENTATION_COMPLETE');
+    await q('UPDATE workspaces SET head_sha = $2 WHERE id = $1', [workspace.id, H3]);
+    h.heads[workspace.id] = H3;
+    h.onNextPush(() => sync().apply(pr.id, snap({ headSha: H3 })));
+    await h.t.app.get(PullRequestsService).ensure(task.id);
+    expect(await prAudits(pr.id, 'github.external_push')).toHaveLength(0);
+    expect(await q('SELECT run_id FROM pr_commits WHERE pull_request_id = $1 AND sha = $2', [pr.id, H3])).toEqual([{ run_id: runId }]);
+    expect((await taskRow(task.id)).status).toBe('PR_OPEN');
+  });
+
+  it('I1: a head someone else pushed during the push is not overwritten; the task is blocked', async () => {
+    const { task, pr } = await openTask();
+    await setStatus(task.id, 'IMPLEMENTATION_COMPLETE');
+    h.onNextPush(() => sync().apply(pr.id, snap({ headSha: H2 })));
+    await h.t.app.get(PullRequestsService).ensure(task.id);
+    expect((await q('SELECT head_sha FROM pull_requests WHERE id = $1', [pr.id]))[0]).toEqual({ head_sha: H2 });
+    const row = await taskRow(task.id);
+    expect(row.status).toBe('BLOCKED');
+    expect(row.blocked_reason).toContain('HEAD_MOVED_ON_GITHUB');
+  });
+
+  it('I2: a BLOCKED task is judged on the PR head, and unblocking a reviewed task after a push runs T20', async () => {
+    const { task, pr } = await openTask();
+    await mergeApproval(task.id, H);
+    await q("UPDATE tasks SET status = 'BLOCKED', status_before_block = 'AWAITING_HUMAN_APPROVAL', blocked_reason = 'paused' WHERE id = $1", [task.id]);
+    await sync().apply(pr.id, snap({ headSha: H2 }));
+    const facts = await h.t.app.get<Db>(DB).transaction(async (tx) => loadFacts(tx, (await tx.select().from(tasks).where(eq(tasks.id, task.id)))[0]!));
+    expect(facts.evidence?.headSha).toBe(H2);
+    const { version } = await taskRow(task.id);
+    // Restored into AWAITING_HUMAN_APPROVAL (QA_PASSED's own entry guard needs M5's QA record), then T20.
+    await h.t.app.get(WorkflowService).transition({ taskId: task.id, to: 'AWAITING_HUMAN_APPROVAL', actor: h.po, expectedVersion: version });
+    expect((await taskRow(task.id)).status).toBe('IN_REVIEW');
+  });
+
+  it('I3: a merge of a BLOCKED task is audited, and unblocking it into AWAITING_HUMAN_APPROVAL reacts to the merge', async () => {
+    const { task, pr } = await openTask();
+    await q("UPDATE tasks SET status = 'BLOCKED', status_before_block = 'AWAITING_HUMAN_APPROVAL', blocked_reason = 'paused' WHERE id = $1", [task.id]);
+    await sync().apply(pr.id, snap({ state: 'closed', merged: true, mergedSha: 'f'.repeat(40), mergedBy: 'octo', closedBy: 'octo' }));
+    expect(await audits(task.id, 'merge.unapproved_by_platform')).toHaveLength(1);
+    const { version } = await taskRow(task.id);
+    await h.t.app.get(WorkflowService).transition({ taskId: task.id, to: 'AWAITING_HUMAN_APPROVAL', actor: h.po, expectedVersion: version });
+    const row = await taskRow(task.id);
+    expect(row.status).toBe('BLOCKED');
+    expect(row.blocked_reason).toMatch(/^MERGED_WITHOUT_AETHER_APPROVAL: merged on GitHub by octo/);
+    expect(await audits(task.id, 'merge.unapproved_by_platform')).toHaveLength(1);
+  });
+
+  it('I4: a repository the App can no longer reach blocks the task as PR_GONE', async () => {
+    const { task, pr, repo } = await openTask();
+    await drainGithubSync(h.t);
+    const [n] = await q<{ number: number }>('SELECT number FROM pull_requests WHERE id = $1', [pr.id]);
+    h.fake.repos.splice(h.fake.repos.findIndex((r) => r.full_name === repo.full), 1);
+    await sync().poll(pr.id);
+    expect(await taskRow(task.id)).toMatchObject({ status: 'BLOCKED', blocked_reason: `PR_GONE: ${repo.full}#${n!.number} is no longer visible to the App` });
   });
 });
 

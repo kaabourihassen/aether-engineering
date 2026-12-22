@@ -69,6 +69,28 @@ export class PullRequestSyncService implements OnModuleInit {
 
   onModuleInit(): void {
     this.hooks.onEffect('reviews.supersede', (p) => this.supersede(String(p.taskId)));
+    this.hooks.onTaskTransitioned((tx, task, from) => (from === 'BLOCKED' ? this.afterUnblock(tx, task) : Promise.resolve()));
+  }
+
+  /**
+   * Final review I2/I3: what happened on GitHub while a task was blocked counts once it is unblocked. A reviewed task
+   * whose PR head moved goes back to review (T20); a task awaiting the merge whose PR was merged reacts to it.
+   */
+  private async afterUnblock(tx: Tx, task: TaskRow): Promise<void> {
+    const [pr] = await tx
+      .select()
+      .from(pullRequests)
+      .where(and(eq(pullRequests.taskId, task.id), inArray(pullRequests.state, ['open', 'merged'])))
+      .orderBy(desc(pullRequests.createdAt))
+      .limit(1);
+    if (!pr) return;
+    if (pr.state === 'merged' && task.status === 'AWAITING_HUMAN_APPROVAL') {
+      const s: PrSnapshot = {
+        state: 'closed', merged: true, mergedSha: pr.mergedSha, mergedBy: pr.mergedByLogin, headSha: pr.headSha, draft: pr.draft, closedBy: pr.mergedByLogin, githubUpdatedAt: null,
+      };
+      return this.onMerged(tx, task, pr, s, false);
+    }
+    if (pr.state === 'open' && REVIEWED.includes(task.status)) await this.stale(tx, task);
   }
 
   async apply(pullRequestId: string, s: PrSnapshot): Promise<'unchanged' | 'updated'> {
@@ -99,7 +121,12 @@ export class PullRequestSyncService implements OnModuleInit {
 
       if (headChanged) await this.recordHead(tx, pr, s.headSha);
       const [task] = await tx.select().from(tasks).where(eq(tasks.id, pr.taskId)).for('update');
-      if (!task || SETTLED.includes(task.status)) return 'updated';
+      if (!task) return 'updated';
+      if (SETTLED.includes(task.status)) {
+        // Final review I3: a merge that bypassed the approval is audited whatever the task's state.
+        if (state === 'merged' && stateChanged && task.status !== 'MERGED' && task.status !== 'DONE') await this.auditUnapproved(tx, task, pr, s);
+        return 'updated';
+      }
       if (state === 'merged' && stateChanged) await this.onMerged(tx, task, pr, s);
       else if (state === 'closed' && stateChanged) await this.block(tx, task, `PR_CLOSED: closed on GitHub by ${s.closedBy ?? 'someone'}`);
       else if (headChanged && REVIEWED.includes(task.status)) await this.stale(tx, task);
@@ -131,13 +158,15 @@ export class PullRequestSyncService implements OnModuleInit {
       .where(eq(pullRequests.id, pullRequestId));
     if (!row || row.pr.state !== 'open' || row.repoId === null) return;
     const { client, broker } = this.github.require();
-    const token = await broker.token({ installationId: row.installationId, repositoryIds: [row.repoId], permissions: { pull_requests: 'read', checks: 'read' } });
-    const auth = { auth: { token }, installationId: row.installationId };
+    let auth;
     let res;
     try {
+      // Final review I4: a repository the App lost refuses the token itself (422) or the read (403/404).
+      const token = await broker.token({ installationId: row.installationId, repositoryIds: [row.repoId], permissions: { pull_requests: 'read', checks: 'read' } });
+      auth = { auth: { token }, installationId: row.installationId };
       res = await client.request<GithubPull>('GET', `/repos/${row.full}/pulls/${row.pr.number}`, { ...auth, ...(row.pr.etag ? { etag: row.pr.etag } : {}) });
     } catch (err) {
-      if (err instanceof GithubError && err.status === 404) return this.gone(row.pr, `${row.full}#${row.pr.number}`);
+      if (err instanceof GithubError && [403, 404, 422].includes(err.status) && err.code !== 'RATE_LIMITED') return this.gone(row.pr, `${row.full}#${row.pr.number}`);
       throw err;
     }
     let head = row.pr.headSha;
@@ -149,9 +178,15 @@ export class PullRequestSyncService implements OnModuleInit {
       head = res.data.head.sha;
     }
     const sameHead = head === row.pr.headSha;
-    const checks = await client.request<GithubCheckSuites>('GET', `/repos/${row.full}/commits/${head}/check-suites`, {
-      ...auth, ...(sameHead && row.pr.checksEtag ? { etag: row.pr.checksEtag } : {}),
-    });
+    let checks;
+    try {
+      checks = await client.request<GithubCheckSuites>('GET', `/repos/${row.full}/commits/${head}/check-suites`, {
+        ...auth, ...(sameHead && row.pr.checksEtag ? { etag: row.pr.checksEtag } : {}),
+      });
+    } catch (err) {
+      if (err instanceof GithubError && err.status === 404) return; // the head is gone (force-pushed away): the next poll
+      throw err;
+    }
     if (checks.status === 304) return;
     await this.recordChecks(row.pr.id, checks.data.check_suites);
     await this.db.update(pullRequests).set({ checksEtag: checks.etag ?? null }).where(eq(pullRequests.id, row.pr.id));
@@ -172,6 +207,8 @@ export class PullRequestSyncService implements OnModuleInit {
 
   private async gone(pr: PullRequestRow, name: string): Promise<void> {
     await this.db.transaction(async (tx) => {
+      const [current] = await tx.select({ state: pullRequests.state }).from(pullRequests).where(eq(pullRequests.id, pr.id)).for('update');
+      if (current?.state !== 'open') return;
       await tx.update(pullRequests).set({ state: 'closed', lastSyncedAt: new Date(), updatedAt: new Date() }).where(eq(pullRequests.id, pr.id));
       const [task] = await tx.select().from(tasks).where(eq(tasks.id, pr.taskId)).for('update');
       if (task && !SETTLED.includes(task.status)) await this.block(tx, task, `PR_GONE: ${name} is no longer visible to the App`);
@@ -230,7 +267,15 @@ export class PullRequestSyncService implements OnModuleInit {
     });
   }
 
-  private async onMerged(tx: Tx, task: TaskRow, pr: PullRequestRow, s: PrSnapshot): Promise<void> {
+  private async auditUnapproved(tx: Tx, task: TaskRow, pr: PullRequestRow, s: PrSnapshot): Promise<void> {
+    this.logger.warn(`task ${task.id}: pull request ${pr.id} merged on GitHub without the platform's approval`);
+    await this.audit.append(tx, {
+      actor: GITHUB_SYNC, action: 'merge.unapproved_by_platform', projectId: task.projectId, subject: { type: 'task', id: task.id },
+      data: { pullRequestId: pr.id, mergedSha: s.mergedSha, headSha: s.headSha, mergedBy: s.mergedBy },
+    });
+  }
+
+  private async onMerged(tx: Tx, task: TaskRow, pr: PullRequestRow, s: PrSnapshot, audit = true): Promise<void> {
     let refused: string | undefined;
     if (task.status === 'AWAITING_HUMAN_APPROVAL') {
       const [approval] = await tx
@@ -250,11 +295,7 @@ export class PullRequestSyncService implements OnModuleInit {
       }
     }
     const login = s.mergedBy ?? 'someone';
-    this.logger.warn(`task ${task.id}: pull request ${pr.id} merged on GitHub without the platform's approval`);
-    await this.audit.append(tx, {
-      actor: GITHUB_SYNC, action: 'merge.unapproved_by_platform', projectId: task.projectId, subject: { type: 'task', id: task.id },
-      data: { pullRequestId: pr.id, mergedSha: s.mergedSha, headSha: s.headSha, mergedBy: s.mergedBy },
-    });
+    if (audit) await this.auditUnapproved(tx, task, pr, s);
     await this.block(tx, task, `MERGED_WITHOUT_AETHER_APPROVAL: merged on GitHub by ${login} at ${s.headSha.slice(0, 7)}${refused ? ` (${refused})` : ''}`);
   }
 

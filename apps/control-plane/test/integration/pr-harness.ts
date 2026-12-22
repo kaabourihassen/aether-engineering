@@ -33,6 +33,8 @@ const seen: Seen[] = [];
 const heads: Record<string, string> = {};
 /** The next push answers with this (status, problem code) instead of succeeding. */
 let pushAnswer: { status: number; code: string; detail: string } | null = null;
+/** Runs once while the next push is in flight (after GitHub has the commit, before the executor answers). */
+let duringPush: (() => Promise<unknown>) | null = null;
 const branchOf: Record<string, { full: string; branch: string }> = {};
 let executor: Server;
 let infra: Infra;
@@ -51,7 +53,7 @@ const readBody = (req: IncomingMessage) =>
 
 beforeAll(async () => {
   executor = createServer((req, res) => {
-    void readBody(req).then((body) => {
+    void readBody(req).then(async (body) => {
       seen.push({ method: req.method!, path: req.url!, body });
       const json = (status: number, b?: unknown) => {
         res.writeHead(status, { 'content-type': status < 300 ? 'application/json' : 'application/problem+json' });
@@ -72,6 +74,9 @@ beforeAll(async () => {
         const sha = String(body!.expectedLocalSha);
         const created = fake.branchHeads[`${b.full}:${b.branch}`] !== sha;
         fake.setHead(b.full, b.branch, sha);
+        const hook = duringPush;
+        duringPush = null;
+        await hook?.();
         return json(200, { remoteSha: sha, created });
       }
       if (req.method === 'DELETE') return json(204);
@@ -178,5 +183,6 @@ async function testRun(workspaceId: string, suite: string, headSha: string) {
     repoIdOf: (full: string) => fake.repos.find((r) => r.full_name === full)!.id,
     nextSeq: () => ++seq,
     answerNextPush: (a: { status: number; code: string; detail: string }) => { pushAnswer = a; },
+    onNextPush: (fn: () => Promise<unknown>) => { duringPush = fn; },
   };
 }

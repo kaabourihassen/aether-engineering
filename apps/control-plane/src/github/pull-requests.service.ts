@@ -106,6 +106,15 @@ export class PullRequestsService implements OnModuleInit {
       // the executor refuse with HEAD_MOVED and the task is blocked (final review I-5).
       const head = ws.headSha;
       if (!head) throw new PolicyRefusal('', 'the task has no verified head');
+      // Final review I1: the platform's commit is known before GitHub can report it, so a sync during the push does
+      // not take it for an external push; and a head someone else pushed meanwhile is not overwritten below.
+      const startedAt = new Date();
+      const [known] = await this.db
+        .select({ id: pullRequests.id })
+        .from(pullRequests)
+        .where(and(eq(pullRequests.repositoryId, repo.id), eq(pullRequests.headBranch, ws.branch), eq(pullRequests.state, 'open')))
+        .limit(1);
+      if (known) await this.db.insert(prCommits).values({ pullRequestId: known.id, sha: head, runId: run.id, pushedAt: startedAt }).onConflictDoNothing();
       try {
         const pushToken = await broker.token({ ...scope, permissions: { contents: 'write' } });
         await this.executor.push(ws.id, {
@@ -159,7 +168,14 @@ export class PullRequestsService implements OnModuleInit {
       pr = (await client.request<ApiPull>('PATCH', `/repos/${repo.fullName}/pulls/${pr.number}`, { ...auth, body: { title, body } })).data;
 
       const now = new Date();
-      await this.db.transaction(async (tx) => {
+      const movedTo = await this.db.transaction(async (tx) => {
+        const [before] = await tx
+          .select()
+          .from(pullRequests)
+          .where(and(eq(pullRequests.repositoryId, repo.id), eq(pullRequests.number, pr.number)))
+          .for('update');
+        // A sync recorded another head after this ensure began: GitHub moved on, keep its head.
+        const moved = before && before.headSha !== head && before.updatedAt >= startedAt ? before.headSha : null;
         const values = {
           id: newId(), taskId, repositoryId: repo.id, number: pr.number, githubNodeId: pr.node_id, url: pr.html_url, title: pr.title,
           headBranch: ws.branch, baseBranch: pr.base.ref, headSha: head, baseSha: pr.base.sha, state: 'open' as const, draft: pr.draft ?? false,
@@ -170,16 +186,21 @@ export class PullRequestsService implements OnModuleInit {
           .values(values)
           .onConflictDoUpdate({
             target: [pullRequests.repositoryId, pullRequests.number],
-            set: { title: values.title, headSha: head, baseSha: values.baseSha, state: 'open', bodySha256: values.bodySha256, lastSyncedAt: now, updatedAt: now },
+            set: { title: values.title, headSha: moved ?? head, baseSha: values.baseSha, state: 'open', bodySha256: values.bodySha256, lastSyncedAt: now, updatedAt: now },
           })
           .returning();
         await tx.insert(prCommits).values({ pullRequestId: saved!.id, sha: head, runId: run.id, pushedAt: now }).onConflictDoNothing();
+        if (moved) return moved;
         const [current] = await tx.select().from(tasks).where(eq(tasks.id, taskId)).for('update');
-        if (current?.status !== 'IMPLEMENTATION_COMPLETE') return; // a concurrent ensure moved it already
+        if (current?.status !== 'IMPLEMENTATION_COMPLETE') return null; // a concurrent ensure moved it already
         await this.workflow.transition(
           { taskId, to: 'PR_OPEN', actor: GITHUB_SYNC, expectedVersion: current.version, evidence: [{ type: 'pull_request', id: saved!.id }] }, tx,
         );
+        return null;
       });
+      if (movedTo) {
+        throw new PolicyRefusal('HEAD_MOVED_ON_GITHUB', `the pull request moved to ${movedTo.slice(0, 7)} while Aether pushed ${head.slice(0, 7)}`);
+      }
     } catch (err) {
       // A GitHub refusal no retry fixes (403, 404, 422: no commits, a renamed base, access removed) blocks the task
       // with GitHub's reason; rate limits, 5xx and network failures throw and the outbox retries (final review I-4).
@@ -190,6 +211,11 @@ export class PullRequestsService implements OnModuleInit {
       if (!(err instanceof PolicyRefusal)) throw err;
       await this.block(taskId, err);
     }
+  }
+
+  /** An ensure that ran out of retries blocks its task (final review C1). */
+  async giveUp(taskId: string, message: string): Promise<void> {
+    await this.block(taskId, new PolicyRefusal('SYNC_EXHAUSTED', message));
   }
 
   /** The task's latest pull request, or null (IN-81). */
