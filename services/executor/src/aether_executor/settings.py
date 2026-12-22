@@ -31,3 +31,7 @@ class Settings(BaseSettings):
     data_volume: str = Field(default="aether-data", alias="AETHER_DATA_VOLUME")
     docker_host: str | None = Field(default=None, alias="DOCKER_HOST")
     revocation_poll_seconds: float = Field(default=2.0, alias="REVOCATION_POLL_SECONDS")
+    # M3b (doc 11 §6): the egress proxy the executor attaches to install networks, and its admin API.
+    egress_proxy_container: str | None = Field(default=None, alias="EGRESS_PROXY_CONTAINER")
+    egress_admin_url: str | None = Field(default=None, alias="EGRESS_ADMIN_URL")
+    idle_container_seconds: float = Field(default=900.0, alias="IDLE_CONTAINER_SECONDS")

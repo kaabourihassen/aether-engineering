@@ -43,7 +43,13 @@ class ArtifactStore:
         tmp = folder / f".{sha}.tmp-{uuid.uuid4().hex}"
         try:
             tmp.write_bytes(clean)
-            os.replace(tmp, folder / sha)
+            try:
+                os.replace(tmp, folder / sha)
+            except OSError:
+                # A concurrent put of the same bytes won the rename (Windows refuses to replace a file in use):
+                # content addressing makes theirs identical to ours.
+                if not (folder / sha).is_file():
+                    raise
         finally:
             tmp.unlink(missing_ok=True)
         return sha

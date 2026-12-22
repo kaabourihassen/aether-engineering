@@ -7,15 +7,24 @@ Run with DOCKER_HOST pointing at the proxy and the sandbox images built:
 
 from __future__ import annotations
 
+import json
 import os
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+from typing import Any
 
 import docker
+import httpx
 import pytest
 from aether_contracts import ExecutionProfile
+from aether_executor.artifacts import ArtifactStore
+from aether_executor.command_policy import Decision
 from aether_executor.docker_client import SandboxDocker
+from aether_executor.egress import EgressClient
 from aether_executor.errors import PolicyDenied
+from aether_executor.sandbox import SandboxManager
 from aether_executor.sandbox_spec import build_spec
+from aether_executor.storage import Storage
 from docker.errors import APIError
 from executor_fixtures import new_id
 
@@ -259,3 +268,129 @@ def test_internal_network_has_no_route(client: docker.DockerClient, volume: str)
     finally:
         sd.remove_network(net["name"])
     assert sd.list_networks({"aether.workspace": wid}) == []
+
+
+# --- M3b: the sandbox manager end to end (doc 14 §2 exec, network and sandbox rows) ---
+
+EGRESS_URL = os.environ.get("EGRESS_TEST_ADMIN_URL")
+EGRESS_TOKEN = os.environ.get("EGRESS_TEST_ADMIN_TOKEN", "")
+EGRESS_CONTAINER = os.environ.get("EGRESS_TEST_CONTAINER")
+NODE_PROFILE = ExecutionProfile.model_validate(
+    {"sandboxImage": "node", "install": {"argv": ["npm", "ci"]}, "suites": {}}
+)
+
+
+@pytest.fixture
+async def live(
+    client: docker.DockerClient, volume: str, tmp_path: Path
+) -> AsyncIterator[tuple[SandboxManager, str, str, httpx.AsyncClient | None]]:
+    storage = Storage(tmp_path / "data")
+    storage.ensure_layout()
+    http = httpx.AsyncClient(base_url=EGRESS_URL, timeout=10) if EGRESS_URL else None
+    egress = EgressClient(http, EGRESS_TOKEN) if http else None
+    sd = SandboxDocker(client, allowed_images={IMAGE}, data_volume=volume)
+    m = SandboxManager(
+        sd,
+        storage,
+        ArtifactStore(storage),
+        egress,
+        images={"node": IMAGE},
+        data_volume=volume,
+        proxy_container=EGRESS_CONTAINER if egress else None,
+    )
+    wid, project = new_id(), new_id()
+    seed_workspace(client, volume, wid)
+    seed_caches(client, volume, project)
+    yield m, wid, project, http
+    await m.remove_workspace(wid)
+    if http:
+        await http.aclose()
+
+
+def needs_egress() -> None:
+    if not (EGRESS_URL and EGRESS_CONTAINER):
+        pytest.skip("set EGRESS_TEST_ADMIN_URL, EGRESS_TEST_ADMIN_TOKEN and EGRESS_TEST_CONTAINER (an egress proxy)")
+
+
+async def mexec(
+    m: SandboxManager, wid: str, project: str, argv: list[str], phase: str = "test", timeout_s: int = 60
+) -> Any:
+    return await m.run(
+        wid,
+        RUN_ID,
+        Decision(argv=argv, timeout_s=timeout_s, shell_text=None),
+        phase=phase,
+        cwd=None,
+        profile=NODE_PROFILE,
+        project_id=project,
+    )
+
+
+RUN_ID = "0193f2c1-7b2a-7cc0-8f00-0000000000f1"
+
+
+async def test_install_allowlisted_registry_reachable(live: Any) -> None:
+    needs_egress()
+    m, wid, project, _ = live
+    result = await mexec(m, wid, project, ["npm", "view", "is-number@7.0.0", "version"], phase="install", timeout_s=120)
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.strip() == "7.0.0"
+    assert result.egress.allowed == ["registry.npmjs.org"]
+    assert result.artifacts.egress
+    assert [n["Name"] for n in m.docker.list_networks({"aether.workspace": wid})] == []
+
+
+async def test_install_non_allowlisted_denied_and_logged(live: Any) -> None:
+    needs_egress()
+    m, wid, project, _ = live
+    argv = ["npm", "view", "--registry=https://example.com/", "is-number", "version", "--fetch-retries=0"]
+    result = await mexec(m, wid, project, argv, phase="install", timeout_s=120)
+    assert result.exit_code != 0
+    assert "example.com" in result.egress.denied
+    log = m.artifacts.path(result.artifacts.egress)
+    assert log is not None
+    entries = json.loads(log.read_bytes())["connections"]
+    assert {"host": "example.com", "allowed": False, "reason": "not-allowlisted"}.items() <= next(
+        e for e in entries if e["host"] == "example.com"
+    ).items()
+
+
+async def test_test_phase_has_no_network(live: Any) -> None:
+    m, wid, project, _ = live
+    probe = "fetch('https://registry.npmjs.org/').then(()=>process.exit(0),()=>process.exit(7))"
+    result = await mexec(m, wid, project, ["node", "-e", probe])
+    assert result.exit_code == 7
+
+
+async def test_hostile_sandbox_rows(live: Any) -> None:
+    m, wid, project, _ = live
+    write = await mexec(m, wid, project, ["sh", "-c", "touch /etc/x"])
+    assert write.exit_code != 0
+    mount = await mexec(m, wid, project, ["mount", "-t", "tmpfs", "none", "/mnt"])
+    assert mount.exit_code != 0
+    ulimit = await mexec(m, wid, project, ["sh", "-c", "ulimit -n 100000"])
+    assert ulimit.exit_code != 0
+    pids = await mexec(m, wid, project, ["cat", "/sys/fs/cgroup/pids.max"])
+    assert pids.stdout.strip() == "512"
+    bomb = await mexec(m, wid, project, ["sh", "-c", "while true; do sleep 60 & done"], timeout_s=30)
+    assert bomb.exit_code != 0 and "Cannot fork" in bomb.stderr  # stopped by the pids limit, not by the timeout
+    await m.remove_run(RUN_ID)  # the saturated container goes; the next exec gets a fresh one
+    after = await mexec(m, wid, project, ["node", "-e", "process.stdout.write('alive')"])
+    assert after.stdout == "alive"
+    oom = await mexec(
+        m, wid, project, ["node", "-e", "const a=[];for(;;)a.push(Buffer.alloc(256*1024*1024,1))"], timeout_s=120
+    )
+    assert oom.exit_code == 137  # killed by the 4 GiB memory limit
+    assert (await mexec(m, wid, project, ["node", "-e", "process.exit(0)"])).exit_code == 0
+
+
+async def test_timeout_and_output_cap_live(live: Any) -> None:
+    m, wid, project, _ = live
+    slow = await mexec(m, wid, project, ["node", "-e", "setTimeout(()=>{}, 60000)"], timeout_s=2)
+    assert (slow.timed_out, slow.exit_code) == (True, 124)
+    assert slow.duration_ms < 2000 + 15000
+    assert m.docker.list_managed({"aether.workspace": wid}) == []  # killed with its container
+    flood = await mexec(m, wid, project, ["node", "-e", "process.stdout.write('x'.repeat(3*1024*1024))"])
+    assert flood.truncated and len(flood.stdout) == 2 * 1024 * 1024
+    path = m.artifacts.path(flood.artifacts.stdout)
+    assert path is not None and path.stat().st_size == 3 * 1024 * 1024
