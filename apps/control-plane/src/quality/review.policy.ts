@@ -5,15 +5,17 @@ import type { Actor } from '../audit/audit-hash.js';
 import { ProblemException } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import {
-  acceptanceCriteria, type AgentRunRow, agentRuns, agents, projects, pullRequests, type PullRequestRow, repositories, reviews, type TaskRow, tasks,
+  acceptanceCriteria, type AgentRunRow, agentRuns, agents, projects, pullRequests, type PullRequestRow, repositories, reviewFindings, reviews, type TaskRow, tasks,
 } from '../database/schema.js';
 import { GithubSyncQueue } from '../github/github-sync.queue.js';
 import { GithubSyncWorker } from '../github/github-sync.worker.js';
+import { PullRequestReviewsService } from '../github/pull-request-reviews.service.js';
 import { PullRequestsService } from '../github/pull-requests.service.js';
 import { UNFINISHED_RUN } from '../planning/plan-runs.service.js';
 import { RunsService } from '../runs/runs.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
+import { renderReview } from './review-comment.js';
 import { insertReview } from './reviews.repo.js';
 
 export const QUALITY_ACTOR: Actor = { type: 'system', component: 'quality' };
@@ -47,6 +49,7 @@ export class ReviewPolicy implements OnModuleInit {
     private readonly prs: PullRequestsService,
     private readonly queue: GithubSyncQueue,
     private readonly worker: GithubSyncWorker,
+    private readonly reviews: PullRequestReviewsService,
   ) {}
 
   onModuleInit(): void {
@@ -92,9 +95,28 @@ export class ReviewPolicy implements OnModuleInit {
   }
 
   /** The `review-post` job (IN-91). */
-  postReview(reviewId: string): Promise<void> {
-    this.logger.debug(`review ${reviewId}: posting is not wired yet`);
-    return Promise.resolve();
+  async postReview(reviewId: string): Promise<void> {
+    const [review] = await this.db.select().from(reviews).where(eq(reviews.id, reviewId));
+    if (!review || review.stale || review.githubReviewId !== null) return;
+    const findings = await this.db.select().from(reviewFindings).where(eq(reviewFindings.reviewId, reviewId));
+    const { body, comments } = renderReview(review, findings);
+    const blocking = review.outcome === 'CHANGES_REQUESTED' || review.outcome === 'REJECTED' || findings.some((f) => f.blocking);
+    const post = (inline: typeof comments) => this.reviews.post(review.pullRequestId, { headSha: review.headSha, blocking, body, comments: inline });
+    let githubId: number;
+    try {
+      try {
+        githubId = await post(comments);
+      } catch (e) {
+        // GitHub refuses the whole review when one line is outside the diff (422); the body has every finding.
+        if (!comments.length || !(e instanceof ProblemException) || e.getStatus() === 409) throw e;
+        this.logger.warn(`review ${reviewId}: GitHub refused the inline comments (${e.detail ?? e.message}); posting without them`);
+        githubId = await post([]);
+      }
+    } catch (e) {
+      if (e instanceof ProblemException && e.code === 'STALE_HEAD') return; // the PR moved on; its own review follows
+      throw e;
+    }
+    await this.db.update(reviews).set({ githubReviewId: githubId }).where(eq(reviews.id, reviewId));
   }
 
   private async reviewable(db: Db | Tx, taskId: string, lock = false): Promise<{ task: TaskRow; pr: PullRequestRow } | null> {

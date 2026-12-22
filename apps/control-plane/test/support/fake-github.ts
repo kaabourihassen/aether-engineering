@@ -92,6 +92,8 @@ export class FakeGithub {
   /** Reviews submitted (doc 10 §7), per `owner/repo#number`; never cleared. An APPROVE is refused and counted. */
   readonly reviews: { repo: string; number: number; commit_id?: string; event: string; body?: string; comments?: unknown[] }[] = [];
   approveAttempts = 0;
+  /** A review comment on a line above this is refused with 422, as GitHub refuses lines outside the diff. */
+  commentLineLimit = Number.POSITIVE_INFINITY;
   private readonly tokens = new Map<string, MintedToken>();
   private failures: { status: number; headers: Record<string, string>; body: unknown }[] = [];
   private targeted: { method: string; path: RegExp; status: number; left: number }[] = [];
@@ -132,6 +134,8 @@ export class FakeGithub {
     this.targeted = [];
     this.requests.length = 0;
     this.minted.length = 0;
+    this.reviews.length = 0;
+    this.approveAttempts = 0;
   }
 
   /** The scope a request's `authorization` token was minted with (undefined for an unknown token). */
@@ -266,6 +270,9 @@ export class FakeGithub {
         if (b.event === 'APPROVE') {
           this.approveAttempts++;
           return send(422, { message: 'Aether must never approve' });
+        }
+        if ((b.comments ?? []).some((c) => Number((c as { line?: number }).line) > this.commentLineLimit)) {
+          return send(422, { message: 'Unprocessable Entity', errors: ['Line could not be resolved'] });
         }
         this.reviews.push({ repo: reviews[1]!, number: Number(reviews[2]), ...b });
         return send(200, { id: 5000 + this.reviews.length, state: b.event === 'COMMENT' ? 'COMMENTED' : 'CHANGES_REQUESTED', commit_id: b.commit_id });

@@ -246,3 +246,43 @@ describe('change cycles (IN-90)', () => {
     expect(await q("SELECT 1 FROM agent_runs WHERE task_id = $1 AND purpose = 'implementation'", [task.id])).toHaveLength(3);
   });
 });
+
+describe('posting reviews (IN-91)', () => {
+  it('a CHANGES_REQUESTED review is posted as REQUEST_CHANGES with its inline comments; github_review_id is stored', async () => {
+    const { pr, run } = await underReview();
+    await finishReview(run.id, reportFor(pr.id, { outcome: 'CHANGES_REQUESTED', findings: [HIGH] }));
+    expect(h.fake.reviews).toHaveLength(1);
+    expect(h.fake.reviews[0]).toMatchObject({ event: 'REQUEST_CHANGES', commit_id: H, comments: [{ path: 'src/export.ts', line: 1 }] });
+    expect(h.fake.reviews[0]!.body).toContain('**Aether code review: CHANGES_REQUESTED**');
+    expect((await q<{ github_review_id: string }>('SELECT github_review_id FROM reviews WHERE run_id = $1', [run.id]))[0]!.github_review_id).toBe('5001');
+  });
+
+  it('an APPROVED_WITH_COMMENTS review is posted as COMMENT, never APPROVE', async () => {
+    const { pr, run } = await underReview();
+    await finishReview(run.id, reportFor(pr.id, { outcome: 'APPROVED_WITH_COMMENTS', findings: [{ ...HIGH, severity: 'LOW', blocking: false }] }));
+    expect(h.fake.reviews.map((r) => r.event)).toEqual(['COMMENT']);
+    expect(h.fake.approveAttempts).toBe(0);
+  });
+
+  it('a 422 on an inline line is retried once without inline comments, the findings still in the body', async () => {
+    const { pr, run } = await underReview();
+    h.fake.commentLineLimit = 0;
+    try {
+      await finishReview(run.id, reportFor(pr.id, { outcome: 'CHANGES_REQUESTED', findings: [HIGH] }));
+    } finally {
+      h.fake.commentLineLimit = Number.POSITIVE_INFINITY;
+    }
+    expect(h.fake.reviews).toHaveLength(1);
+    expect(h.fake.reviews[0]).toMatchObject({ event: 'REQUEST_CHANGES', comments: [] });
+    expect(h.fake.reviews[0]!.body).toContain('no header row');
+  });
+
+  it('a stale review is not posted', async () => {
+    const { pr, run } = await underReview();
+    const token = await claim(h.t, run.id);
+    await q('UPDATE pull_requests SET head_sha = $2 WHERE id = $1', [pr.id, H2]);
+    await complete(h.t, run.id, token, reportFor(pr.id, { outcome: 'CHANGES_REQUESTED', findings: [HIGH] }), REPORT);
+    await drainGithubSync(h.t);
+    expect(h.fake.reviews).toHaveLength(0);
+  });
+});
