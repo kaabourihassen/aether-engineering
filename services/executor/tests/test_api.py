@@ -741,3 +741,27 @@ def test_admin_git_state_reports_head_ahead_dirty(sandboxed: tuple[TestClient, S
     assert c.get(f"/v1/admin/workspaces/{wid}/git", headers=ADMIN).json()["dirty"] is True
     assert c.get(f"/v1/admin/workspaces/{wid}/git", headers=commit_auth(wid)).status_code == 401
     assert c.get(f"/v1/admin/workspaces/{new_id()}/git", headers=ADMIN).status_code == 404
+
+
+def test_push_route_needs_the_service_token_and_answers_policy_refusals_as_409(
+    client: tuple[TestClient, Storage],
+) -> None:
+    """IN-78: git:push is an admin route; a refusal names its rule in `code`."""
+    c, storage = client
+    url = seed_source(storage, "pushme")
+    wid = new_id()
+    assert c.post("/v1/admin/workspaces", json=provision_body(url, wid), headers=ADMIN).status_code == 200
+    body = {
+        "branch": f"aether/api-{wid[:8]}",
+        "expectedLocalSha": "0" * 40,
+        "token": "ghs_" + "x" * 36,
+        "defaultBranch": "main",
+        "protectedBranches": [],
+    }
+    assert c.post(f"/v1/admin/workspaces/{wid}/git:push", json=body).status_code == 401
+    moved = c.post(f"/v1/admin/workspaces/{wid}/git:push", json=body, headers=ADMIN)
+    assert moved.status_code == 409
+    assert moved.json()["code"] == "HEAD_MOVED"
+    assert body["token"] not in moved.text
+    other = c.post(f"/v1/admin/workspaces/{new_id()}/git:push", json=body, headers=ADMIN)
+    assert other.status_code == 404

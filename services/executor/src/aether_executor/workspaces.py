@@ -50,8 +50,11 @@ def remove_tree(path: Path) -> None:
 
 
 class Workspaces:
-    def __init__(self, storage: Storage, git: Git, disk: DiskGuard | None = None) -> None:
+    def __init__(
+        self, storage: Storage, git: Git, disk: DiskGuard | None = None, *, allow_http_loopback: bool = False
+    ) -> None:
         self.storage = storage
+        self.allow_http_loopback = allow_http_loopback  # tests only: a local smart-HTTP remote
         self.git = git
         self.disk = disk
         self.on_watermark: Callable[[], None] | None = None  # e.g. schedule a GC pass
@@ -70,6 +73,8 @@ class Workspaces:
         if parsed.scheme == "https":
             if not parsed.hostname or "@" in parsed.netloc:
                 raise InvalidInput("cloneUrl must be https:// without credentials")
+            return clone_url, False
+        if self.allow_http_loopback and parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost"):
             return clone_url, False
         if parsed.scheme == "file" and parsed.netloc in ("", "localhost") and ".." not in parsed.path.split("/"):
             path = Path(url2pathname(parsed.path)).resolve()
@@ -95,7 +100,7 @@ class Workspaces:
                 raise
         path = self.storage.workspace(wid)
         async with self._workspace_lock(wid), self.git.lock(rid):
-            mirror = await self.git.mirror_fetch(rid, source, allow_file=local)
+            mirror = await self.git.mirror_fetch(rid, source, allow_file=local, token=req.token)
             gd = f"--git-dir={mirror}"
             base = await self._resolve_base(gd, req.base_ref)
             await self.git.run([gd, "worktree", "prune"])
@@ -215,6 +220,10 @@ class Workspaces:
     async def _fork_point(self, gd: str, branch: str, base: str) -> str:
         out = await self.git.run([gd, "merge-base", f"refs/heads/{branch}", base], check=False)
         return out.stdout.strip() if out.returncode == 0 else base
+
+    @staticmethod
+    def branch_of(admin: Path) -> str | None:
+        return Workspaces._branch_of(admin)
 
     @staticmethod
     def _branch_of(admin: Path) -> str | None:

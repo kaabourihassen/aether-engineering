@@ -518,6 +518,39 @@ class ExecResult(BaseModel):
     ] = None
 
 
+class ProtectedBranch(RootModel[str]):
+    root: Annotated[str, Field(max_length=200, min_length=1)]
+
+
+class GitPushRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    branch: Annotated[str, Field(max_length=100, min_length=1)]
+    expected_local_sha: Annotated[
+        str, Field(alias="expectedLocalSha", pattern="^[0-9a-f]{40}$")
+    ]
+    token: Annotated[str, Field(max_length=512, min_length=20)]
+    default_branch: Annotated[
+        str, Field(alias="defaultBranch", max_length=255, min_length=1)
+    ]
+    protected_branches: Annotated[
+        list[ProtectedBranch], Field(alias="protectedBranches", max_length=100)
+    ]
+
+
+class GitPushResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    remote_sha: Annotated[str, Field(alias="remoteSha", pattern="^[0-9a-f]{40}$")]
+    created: Annotated[
+        bool, Field(description="false when the remote branch was already at remoteSha")
+    ]
+
+
 class File(BaseModel):
     model_config = ConfigDict(
         extra="forbid",

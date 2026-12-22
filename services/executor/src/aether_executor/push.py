@@ -1,0 +1,88 @@
+"""Policy-checked push of a workspace's task branch (IN-78; doc 10 §3 and §5).
+
+The control plane asks; the executor decides whether the push is allowed, from its own state: the branch is the
+workspace's own (read from the mirror's admin dir, not the request), never the default or a protected branch, its
+head is the commit the control plane saw, no commit since the fork point touches .github/workflows, and the remote
+branch, if it exists, is an ancestor of the head (never a force push). The installation token reaches only the
+environment of the git processes that talk to the remote.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import logging
+
+from aether_contracts import GitPushRequest, GitPushResult
+
+from .errors import NotFound, PushRefused, Upstream
+from .git import Git
+from .storage import Storage, checked_id
+from .workspaces import Workspaces
+
+log = logging.getLogger("aether_executor.push")
+WORKFLOWS = ".github/workflows/"
+
+
+class Pusher:
+    def __init__(self, storage: Storage, git: Git, workspaces: Workspaces) -> None:
+        self.storage = storage
+        self.git = git
+        self.workspaces = workspaces
+
+    async def push(self, workspace_id: str, req: GitPushRequest) -> GitPushResult:
+        wid = checked_id(workspace_id, "workspaceId")
+        base = self.workspaces.base_of(wid)  # NotFound unless provisioned and ready
+        admin = self.git.admin_dir(wid)
+        if admin is None:
+            raise NotFound(f"workspace {wid} is not ready")
+        mirror = admin.parent.parent
+        rid = mirror.name.removesuffix(".git")
+        branch = Workspaces.branch_of(admin)
+        if branch is None or req.branch != branch:
+            raise PushRefused("BRANCH_POLICY", "the branch is not this workspace's task branch")
+        if branch == req.default_branch or any(fnmatch.fnmatchcase(branch, p.root) for p in req.protected_branches):
+            raise PushRefused("BRANCH_POLICY", f"{branch} is the default or a protected branch")
+        gd = f"--git-dir={mirror}"
+        ref = f"refs/heads/{branch}"
+        async with self.git.lock(rid):
+            head = (await self.git.run([gd, "rev-parse", "--verify", f"{ref}^{{commit}}"])).stdout.strip()
+            if head != req.expected_local_sha:
+                raise PushRefused("HEAD_MOVED", f"the branch head is {head}, not {req.expected_local_sha}")
+            changed = (await self.git.run([gd, "diff", "--name-only", "-z", base, head])).stdout.split("\0")
+            if any(path.startswith(WORKFLOWS) for path in changed):
+                raise PushRefused(
+                    "WORKFLOWS_CHANGED", "a commit changes .github/workflows; a human must make that change"
+                )
+            listed = await self.git.run([gd, "ls-remote", "--heads", "origin", ref], token=req.token, timeout_s=120)
+            remote = next((line.split()[0] for line in listed.stdout.splitlines() if line.endswith(f"\t{ref}")), None)
+            if remote == head:
+                await self._track(gd, branch, head)
+                return GitPushResult.model_validate({"remoteSha": head, "created": False})
+            if remote is not None and not await self._ancestor(gd, branch, remote, head, req.token):
+                raise PushRefused("CONFLICT", "the remote branch has commits this workspace does not have")
+            pushed = await self.git.run(
+                [gd, "push", "--no-verify", "--porcelain", "origin", f"{head}:{ref}"],
+                token=req.token,
+                timeout_s=600,
+                check=False,
+            )
+            if pushed.returncode != 0:
+                if "[rejected]" in pushed.stdout or "non-fast-forward" in pushed.stderr:
+                    raise PushRefused("CONFLICT", "the remote branch moved during the push")
+                raise Upstream(f"git push failed ({pushed.returncode}): {pushed.stderr.strip()[-500:]}")
+            await self._track(gd, branch, head)
+            log.info("pushed workspace %s branch %s at %s", wid, branch, head)
+            return GitPushResult.model_validate({"remoteSha": head, "created": True})
+
+    async def _ancestor(self, gd: str, branch: str, remote: str, head: str, token: str) -> bool:
+        """Whether the remote head is already in the local branch (fetched first when we lack the commit)."""
+        have = await self.git.run([gd, "cat-file", "-e", f"{remote}^{{commit}}"], check=False)
+        if have.returncode != 0:
+            refspec = f"+refs/heads/{branch}:refs/remotes/origin/{branch}"
+            await self.git.run([gd, "fetch", "--quiet", "--no-recurse-submodules", "origin", refspec], token=token)
+        out = await self.git.run([gd, "merge-base", "--is-ancestor", remote, head], check=False)
+        return out.returncode == 0
+
+    async def _track(self, gd: str, branch: str, sha: str) -> None:
+        """The mirror's view of the remote branch, so a later workspace of the task continues from it (IN-77)."""
+        await self.git.run([gd, "update-ref", f"refs/remotes/origin/{branch}", sha])

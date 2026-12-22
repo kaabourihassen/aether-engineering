@@ -18,6 +18,7 @@ from aether_contracts import (
     FilesWriteRequest,
     GitCommitRequest,
     GitDiffRequest,
+    GitPushRequest,
     RunSuiteRequest,
     WorkspaceProvisionRequest,
     to_wire,
@@ -32,6 +33,7 @@ from .command_policy import check
 from .errors import Conflict, Forbidden, InvalidInput, NotFound, ProblemError, Unauthenticated, Upstream
 from .evidence import EvidenceClient, run_suite_record
 from .files import WorkspaceFiles
+from .push import Pusher
 from .sandbox import SandboxManager
 from .storage import Storage, checked_id
 from .workspace_git import WorkspaceGit
@@ -200,6 +202,15 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
         """M3e (T5 evidence): the current head, commits ahead of base and dirtiness, for the control plane."""
         state = to_wire(await git_ws().status(checked_id(workspace_id, "workspaceId")))
         return {**state, "files": [], "truncated": False}
+
+    pusher = Pusher(ctx.storage, ctx.workspaces.git, ctx.workspaces)
+
+    @adm.post("/workspaces/{workspace_id}/git:push")
+    async def admin_git_push(workspace_id: str, body: GitPushRequest) -> dict[str, Any]:
+        """IN-78: the control plane's policy-checked push of the task branch (409 names the rule refused)."""
+        wid = checked_id(workspace_id, "workspaceId")
+        async with ctx.mutation(wid):
+            return to_wire(await pusher.push(wid, body))
 
     @ws.post("/git:status")
     async def git_status(workspace_id: str, cap: Cap) -> dict[str, Any]:
