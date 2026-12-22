@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, desc, eq, type SQL } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
+import { TERMINAL } from '../workflow/task-state-machine.js';
 import { AuditService } from '../audit/audit.service.js';
 import { AuthService } from '../auth/auth.service.js';
 import { newId } from '../common/ids.js';
@@ -73,19 +74,19 @@ export class ApprovalsService {
     }
     const mfaVerified = STEP_UP_KINDS.has(current.kind) ? await this.auth.verifyStepUp(userId, totpCode) : false;
     const status: ApprovalStatus = decision === 'approve' ? 'approved' : 'rejected';
-    const stale = await retryOnConflict(() => this.db.transaction(async (tx) => {
-      // M5d (IN-108): a merge approval is approved only for the head it is bound to, while the task awaits it.
-      if (current.kind === 'merge' && decision === 'approve') {
-        const why = await this.mergeStale(tx, current);
-        if (why) {
-          await this.supersede(tx, id, { type: 'human', userId }, why);
-          return why;
+    const outcome: { stale: string | null } = { stale: null };
+    const decided = await retryOnConflict(() => this.db.transaction(async (tx) => {
+      outcome.stale = null;
+      // M5d (IN-108): a merge decision holds the task's lock, so the check and the decision see the same task and PR.
+      if (current.kind === 'merge') {
+        const check = await this.mergeCheck(tx, current);
+        if (check.wait) throw problems.conflict('APPROVAL_NOT_DECIDABLE', `${check.wait}: decide it once the task awaits it again`);
+        if (check.stale && decision === 'approve') {
+          await this.supersede(tx, id, { type: 'system', component: 'approvals' }, check.stale);
+          outcome.stale = check.stale;
+          return null; // committed: the superseded approval stays superseded
         }
       }
-      return null;
-    }));
-    if (stale) throw problems.conflict('STALE_APPROVAL', `${stale}: this approval no longer applies; the task asks again for its head`);
-    return retryOnConflict(() => this.db.transaction(async (tx) => {
       // The status predicate makes concurrent decisions race-safe: exactly one update matches.
       const [row] = await tx
         .update(approvals)
@@ -100,20 +101,28 @@ export class ApprovalsService {
       await this.hooks.approvalDecided(tx, row);
       return row;
     }));
+    if (outcome.stale) throw problems.conflict('STALE_APPROVAL', `${outcome.stale}: this approval no longer applies; the task asks again for its head`);
+    return decided!;
   }
 
-  /** Why a merge approval no longer applies, or null: the task must await it and the PR head must be its bound SHA. */
-  private async mergeStale(tx: Tx, approval: ApprovalRow): Promise<string | null> {
+  /**
+   * Whether a merge approval can be decided now. `stale`: it can never apply (the task ended, or the PR head is not its
+   * bound SHA: T20 asks again for the new head). `wait`: the task does not await it now (blocked, or the PR is not open);
+   * the approval stays pending for a restore (T22). Final review I1, M1.
+   */
+  private async mergeCheck(tx: Tx, approval: ApprovalRow): Promise<{ stale?: string; wait?: string }> {
     const [task] = await tx.select({ status: tasks.status }).from(tasks).where(eq(tasks.id, approval.subjectId)).for('update');
-    if (task?.status !== 'AWAITING_HUMAN_APPROVAL') return `the task is ${task?.status ?? 'gone'}`;
+    if (!task || TERMINAL.has(task.status) || task.status === 'MERGED') return { stale: `the task is ${task?.status ?? 'gone'}` };
     const [pr] = await tx
       .select({ headSha: pullRequests.headSha, state: pullRequests.state })
       .from(pullRequests)
       .where(eq(pullRequests.taskId, approval.subjectId))
       .orderBy(desc(pullRequests.createdAt))
       .limit(1);
-    if (pr?.state !== 'open') return `the pull request is ${pr?.state ?? 'missing'}`;
-    return pr.headSha === approval.boundSha ? null : `the pull request head is ${pr.headSha.slice(0, 7)}, not ${approval.boundSha?.slice(0, 7)}`;
+    if (pr && pr.headSha !== approval.boundSha) return { stale: `the pull request head is ${pr.headSha.slice(0, 7)}, not ${approval.boundSha?.slice(0, 7)}` };
+    if (task.status !== 'AWAITING_HUMAN_APPROVAL') return { wait: `the task is ${task.status}` };
+    if (pr?.state !== 'open') return { wait: `the pull request is ${pr?.state ?? 'missing'}` };
+    return {};
   }
 
   /** A pending approval whose subject was replaced (IN-34); deciding it afterwards is a 409. Returns whether it was pending. */

@@ -395,4 +395,20 @@ describe('the PO triages security findings (IN-109; doc 05 §5.9)', () => {
     expect(await reached(f.task.id, 'REVIEW_APPROVED')).toBe(0);
     expect(await reached(f.task.id, 'CHANGES_REQUESTED')).toBe(2);
   });
+
+  it('final review (I2): a new instance of the triaged rule in the same file keeps every instance open', async () => {
+    const f = await securityBlocked();
+    const finding = await findingOf(f.security!.id);
+    expect((await triage(finding.id, { status: 'false_positive', note: 'Constant list.', totpCode: totp(secret) })).status).toBe(200);
+    expect((await finishDev(f.task.id, f.workspace.id, H2)).status).toBe(200);
+    await deliver();
+    await deliver();
+    const [, review2] = await runsOf(f.task.id, 'review');
+    const [, sec2] = await runsOf(f.task.id, 'security');
+    await finish(review2!.id, codeReport(f.pr.id, { headSha: H2 }), REVIEW);
+    await finish(sec2!.id, secReport(f.pr.id, await scanHead(f, sec2!.id, H2, [HIGH, { ...HIGH, line: 40 }]), { headSha: H2 }), SEC);
+    const rows = await q<{ status: string }>('SELECT f.status FROM security_findings f JOIN reviews r ON r.id = f.review_id WHERE r.run_id = $1', [sec2!.id]);
+    expect(rows.map((r) => r.status)).toEqual(['open', 'open']);
+    expect(await reached(f.task.id, 'REVIEW_APPROVED')).toBe(0);
+  });
 });

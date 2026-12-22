@@ -231,9 +231,17 @@ async function carryTriage(tx: Tx, repositoryId: string, rows: FindingRow[]): Pr
       sql`NOT (${securityFindings.details}->'humanTriage' ? 'from')`,
     ))
     .orderBy(desc(sql`${securityFindings.details}->'humanTriage'->>'triagedAt'`));
+  // Final review I2: scanner findings carry no fingerprint, so a triage carries only while it cannot hide a new
+  // instance: the file is known and this scan has no more findings of the rule in it than the PO triaged in that review.
+  const key = (f: { scanner: string | null; file: string | null; details: Record<string, unknown> }) => `${f.scanner}\u0000${String(f.details.ruleId)}\u0000${f.file}`;
+  const now = new Map<string, number>();
+  for (const r of scanned) now.set(key(r), (now.get(key(r)) ?? 0) + 1);
   for (const r of scanned) {
-    const by = triaged.find((t) => t.scanner === r.scanner && t.details.ruleId === r.details.ruleId && t.file === r.file);
+    if (r.file === null) continue;
+    const by = triaged.find((t) => key(t) === key(r));
     if (!by) continue;
+    const covered = triaged.filter((t) => key(t) === key(r) && t.reviewId === by.reviewId).length;
+    if ((now.get(key(r)) ?? 0) > covered) continue;
     const human = by.details.humanTriage as { status: FindingRow['status']; note: string; triagedBy: string; triagedAt: string };
     r.status = human.status;
     r.details = { ...r.details, humanTriage: { ...human, from: by.id } };

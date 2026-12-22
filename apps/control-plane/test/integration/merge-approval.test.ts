@@ -265,3 +265,50 @@ describe('no path to MERGED without a PO-approved, SHA-bound merge approval (IN-
     }
   });
 });
+
+describe('final review: a decision while the task is blocked waits for the restore (I1)', () => {
+  beforeAll(async () => {
+    po ??= secret ? await login(h.t, totp(secret)) : await login(h.t);
+  });
+  const block = async (taskId: string) => {
+    const t = await taskRow(taskId);
+    await h.t.app.get(WorkflowService).transition({ taskId, to: 'BLOCKED', actor: h.po, expectedVersion: t.version, reason: 'hold' });
+  };
+  const restore = async (taskId: string) => {
+    const t = await taskRow(taskId);
+    await h.t.app.get(WorkflowService).transition({ taskId, to: 'AWAITING_HUMAN_APPROVAL', actor: h.po, expectedVersion: t.version });
+    await h.relay();
+  };
+
+  it('approving while BLOCKED is 409 and leaves the approval pending; after T22 it approves and the merge ends the task', async () => {
+    const f = await awaitingApproval();
+    await block(f.task.id);
+    const res = await approve(f.approval.id);
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('APPROVAL_NOT_DECIDABLE');
+    expect((await mergeApprovals(f.task.id))[0]).toMatchObject({ status: 'pending' });
+    await restore(f.task.id);
+    expect((await approve(f.approval.id)).status).toBe(200);
+    await mergeOnGithub(f.pr.id);
+    expect((await taskRow(f.task.id)).status).toBe('DONE');
+  });
+
+  it('rejecting while BLOCKED is 409 too; after T22 the rejection reaches the developer', async () => {
+    const f = await awaitingApproval();
+    await enrolled();
+    await block(f.task.id);
+    expect((await decide(f.approval.id, 'reject', { totpCode: totp(secret), note: 'Later.' })).status).toBe(409);
+    await restore(f.task.id);
+    expect((await decide(f.approval.id, 'reject', { totpCode: totp(secret), note: 'Later.' })).status).toBe(200);
+    await h.relay();
+    expect((await taskRow(f.task.id)).status).toBe('IN_PROGRESS');
+  });
+
+  it('a GitHub merge that blocked the task leaves the approval undecidable, so it cannot count after the fact', async () => {
+    const f = await awaitingApproval();
+    await mergeOnGithub(f.pr.id);
+    expect((await taskRow(f.task.id)).status).toBe('BLOCKED');
+    expect((await approve(f.approval.id)).status).toBe(409);
+    expect((await mergeApprovals(f.task.id))[0]).toMatchObject({ status: 'pending' });
+  });
+});
