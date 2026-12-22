@@ -214,6 +214,13 @@ class WorkspaceProvisionRequest(BaseModel):
     base_ref: Annotated[str, Field(alias="baseRef", max_length=255, min_length=1)]
     branch: Annotated[str, Field(pattern="^aether/[a-z0-9][a-z0-9._-]{0,99}$")]
     mode: Literal["write", "read_only"]
+    execution_profile: Annotated[
+        ExecutionProfile,
+        Field(
+            alias="executionProfile",
+            description="Snapshot of the repository's profile at provisioning; the executor applies it to every exec of this workspace.",
+        ),
+    ]
 
 
 class WorkspaceProvisionResult(BaseModel):
@@ -361,6 +368,64 @@ class FilesSearchResult(BaseModel):
     )
     matches: list[SearchMatch]
     truncated: bool
+
+
+class ExecRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    argv: Annotated[list[ArgvItem], Field(max_length=100, min_length=1)]
+    phase: Literal["build", "test", "install", "tool"]
+    cwd: Annotated[
+        str | None,
+        Field(
+            description="A path relative to the worktree root, POSIX separators. The executor resolves it and refuses anything outside the worktree.",
+            max_length=4096,
+            min_length=1,
+        ),
+    ] = None
+    timeout_sec: Annotated[int | None, Field(alias="timeoutSec", ge=1, le=3600)] = None
+
+
+class Artifacts(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    stdout: Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
+    stderr: Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
+    egress: Annotated[str | None, Field(pattern="^[0-9a-f]{64}$")] = None
+
+
+class Egress(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    allowed: list[str]
+    denied: list[str]
+
+
+class ExecResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    exit_code: Annotated[int, Field(alias="exitCode")]
+    stdout: str
+    stderr: str
+    truncated: bool
+    timed_out: Annotated[bool, Field(alias="timedOut")]
+    duration_ms: Annotated[int, Field(alias="durationMs", ge=0)]
+    command_run_id: Annotated[UUID, Field(alias="commandRunId")]
+    artifacts: Artifacts
+    egress: Annotated[
+        Egress | None,
+        Field(
+            description="Install phase only: hosts the egress proxy let through and refused."
+        ),
+    ] = None
 
 
 class Kind(RootModel[str]):

@@ -14,7 +14,7 @@ from aether_executor.files import WorkspaceFiles
 from aether_executor.git import Git
 from aether_executor.storage import Storage
 from aether_executor.workspaces import Workspaces
-from executor_fixtures import new_id
+from executor_fixtures import PROFILE, new_id
 
 REPO = "0193f2c1-7b2a-7cc0-8f00-0000000000a2"
 
@@ -38,6 +38,7 @@ async def provision(storage: Storage, url: str) -> tuple[str, Path]:
                 "baseRef": "main",
                 "branch": f"aether/f-{wid[:8]}",
                 "mode": "write",
+                "executionProfile": PROFILE,
             }
         )
     )

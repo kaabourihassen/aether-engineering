@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -12,7 +13,7 @@ from typing import Any
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
-from aether_contracts import WorkspaceProvisionRequest, WorkspaceProvisionResult
+from aether_contracts import ExecutionProfile, WorkspaceProvisionRequest, WorkspaceProvisionResult
 
 from .errors import InvalidInput, NotFound
 from .git import Git
@@ -22,6 +23,9 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 # Written in the worktree's admin dir (never in the worktree, which sandbox code can write) once the checkout is done:
 # a worktree without it is the leftover of an interrupted provision.
 READY_MARKER = "aether-ready"
+# Beside it, also out of the sandbox's reach: the execution profile and project the workspace was provisioned with.
+PROFILE_FILE = "aether-profile.json"
+PROJECT_FILE = "aether-project"
 REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$")
 
 
@@ -96,6 +100,9 @@ class Workspaces:
                 base_sha = base
             await self.git.run([*self.git.worktree(rid, wid), "reset", "--quiet", "--hard"])
             (path / ".git").chmod(stat.S_IREAD)
+            profile = req.execution_profile.model_dump(mode="json", by_alias=True, exclude_none=True)
+            (admin / PROFILE_FILE).write_text(json.dumps(profile), encoding="utf-8")
+            (admin / PROJECT_FILE).write_text(str(req.project_id) + "\n", encoding="utf-8")
             (admin / READY_MARKER).write_text(base_sha + "\n", encoding="utf-8")
         return self._result(wid, req.branch, base_sha, path)
 
@@ -120,6 +127,22 @@ class Workspaces:
                 await asyncio.to_thread(remove_tree, admin)
                 await self.git.run([f"--git-dir={mirror}", "worktree", "prune"])
         await asyncio.to_thread(remove_tree, path)
+
+    def _ready_admin(self, workspace_id: str) -> Path:
+        wid = checked_id(workspace_id, "workspaceId")
+        admin = self.git.admin_dir(wid)
+        if admin is None or not (admin / READY_MARKER).is_file():
+            raise NotFound(f"workspace {wid} is not ready")
+        return admin
+
+    def profile(self, workspace_id: str) -> ExecutionProfile:
+        """The execution profile snapshotted at provisioning (IN-49)."""
+        admin = self._ready_admin(workspace_id)
+        return ExecutionProfile.model_validate_json((admin / PROFILE_FILE).read_text(encoding="utf-8"))
+
+    def project_of(self, workspace_id: str) -> str:
+        admin = self._ready_admin(workspace_id)
+        return checked_id((admin / PROJECT_FILE).read_text(encoding="utf-8").strip(), "projectId")
 
     async def inventory(self) -> list[dict[str, str | None]]:
         """The worktrees on disk (doc 09 reconciliation listing): id, branch, head commit."""

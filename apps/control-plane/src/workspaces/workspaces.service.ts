@@ -52,7 +52,10 @@ export class WorkspacesService implements OnModuleInit {
     const ws = await this.writeWorkspaceOf(taskId);
     if (ws?.status !== 'PROVISIONING') return; // none, already READY, or torn down before the effect ran
     const [row] = await this.db
-      .select({ projectId: tasks.projectId, cloneUrl: repositories.cloneUrl, defaultBranch: repositories.defaultBranch })
+      .select({
+        projectId: tasks.projectId, cloneUrl: repositories.cloneUrl, defaultBranch: repositories.defaultBranch,
+        executionProfile: repositories.executionProfile,
+      })
       .from(tasks)
       .innerJoin(repositories, eq(repositories.id, ws.repositoryId))
       .where(eq(tasks.id, taskId));
@@ -61,6 +64,8 @@ export class WorkspacesService implements OnModuleInit {
       const result = await this.executor.provision({
         workspaceId: ws.id, repositoryId: ws.repositoryId, projectId: row.projectId, cloneUrl: row.cloneUrl,
         baseRef: row.defaultBranch, branch: ws.branch, mode: ws.mode,
+        // Validated at registration (ExecutionProfile@1); the executor keeps this snapshot for the workspace's life.
+        executionProfile: row.executionProfile as unknown as ExecutionProfile,
       });
       await this.setStatus(ws.id, 'PROVISIONING', 'READY', { baseSha: result.baseSha, headSha: result.baseSha, error: null });
     } catch (err) {

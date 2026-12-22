@@ -34,6 +34,8 @@ export interface ContractTypes {
   ExecutionProfile: T.ExecutionProfile;
   WorkspaceProvisionRequest: T.WorkspaceProvisionRequest;
   WorkspaceProvisionResult: T.WorkspaceProvisionResult;
+  ExecRequest: T.ExecRequest;
+  ExecResult: T.ExecResult;
 }
 
 export class ContractViolationError extends Error {

@@ -9,7 +9,7 @@ import httpx
 import pytest
 from aether_executor.main import Settings, create_app
 from aether_executor.storage import Storage
-from executor_fixtures import JWKS, SERVICE_TOKEN, capability, new_id, seed_source
+from executor_fixtures import JWKS, PROFILE, SERVICE_TOKEN, capability, new_id, seed_source
 from fastapi.testclient import TestClient
 
 REPO = "0193f2c1-7b2a-7cc0-8f00-0000000000a3"
@@ -44,6 +44,7 @@ def provision_body(url: str, wid: str) -> dict[str, str]:
         "baseRef": "main",
         "branch": f"aether/api-{wid[:8]}",
         "mode": "write",
+        "executionProfile": PROFILE,
     }
 
 
