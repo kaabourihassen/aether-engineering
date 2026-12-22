@@ -28,8 +28,8 @@ from .command_policy import check
 from .errors import InvalidInput, ProblemError, Unauthenticated, Upstream
 from .files import WorkspaceFiles
 from .sandbox import SandboxManager
-from .workspace_git import WorkspaceGit
 from .storage import Storage, checked_id
+from .workspace_git import WorkspaceGit
 from .workspaces import Workspaces
 
 PROBLEM = "application/problem+json"
