@@ -154,6 +154,12 @@ Agents use git only through the executor, which runs it on the host side of the 
 - **Disk:** at `DISK_WATERMARK_PCT` (85) of the data volume, provisioning answers 507 and waits; `/v1/health` turns `degraded` and the audit log gets `executor.disk_watermark`. GC (`GC_INTERVAL_SECONDS`) cleans `tmp/`, prunes mirrors and evicts the least recently used package caches down to `DISK_GC_TARGET_PCT` (75).
 - **Restarts:** a restarted executor removes every sandbox container left by its previous run, then reconciles with the control plane every `RECONCILE_INTERVAL_SECONDS` (300). A worktree the control plane no longer knows is deleted only if it has nothing unpushed and no changes; otherwise it is kept and listed in the `workspace.reconciled` audit event. After a Docker restart, stopped sandboxes are removed and recreated on the next command. Run one executor per Docker daemon.
 
+#### Developer runs and evals (M3e)
+
+- **Developer runs:** once an assigned task's workspace is READY, the backend, frontend, AI or DevOps developer gets one `implementation` run. It works through the workspace tools its capabilities allow (`ws_read_file` … `ws_git_commit`, `qa_run_suite`). Then the platform checks the branch itself: a commit ahead of base, a clean worktree, and every profile suite passing, freshly installed, on the current head. If that holds, the task moves to IMPLEMENTATION_COMPLETE. If not, the run tells the model what is missing (twice at most), then the task goes BLOCKED for you to unblock. The report's head and test runs are always the verified ones.
+- **Docker down:** while the executor reports Docker down, runs that need a sandbox wait in QUEUED (`run.deferred` in the audit log) and start once it is back.
+- **Evals:** `agents/evals/<agent>/<item>/` pairs a fixture repository with a task and a hidden grader. Run one against a live stack with `E2E_EMAIL=… E2E_PASSWORD=… node scripts/eval-developer.mjs --item agents/evals/backend-developer/nest-farewell --project <compose project>`; `--check` only validates the files. To exercise the plumbing without an API key, start `agent-runtime` with `LLM_FAKE_SCRIPT` pointing at the item's `solution.json` (a scripted model, test use only).
+
 ## Test
 
 ```sh

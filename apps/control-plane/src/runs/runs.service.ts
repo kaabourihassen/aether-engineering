@@ -334,7 +334,7 @@ export class RunsService {
       }) };
     });
     if (outcome.deferred) {
-      throw problems.conflict('RUN_NOT_CLAIMABLE', 'No executor reports Docker up; the run stays queued and is dispatched again later', { status: 'QUEUED', reason: 'SANDBOX_UNAVAILABLE' });
+      throw problems.conflict('RUN_NOT_CLAIMABLE', 'SANDBOX_UNAVAILABLE: no executor reports Docker up; the run stays queued and is dispatched again later', { status: 'QUEUED', reason: 'SANDBOX_UNAVAILABLE' });
     }
     if (outcome.refused) throw problems.conflict('RUN_NOT_CLAIMABLE', `${outcome.message}; the run was cancelled`, { status: 'CANCELLED', reason: outcome.code });
     return outcome.response;
