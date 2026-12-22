@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import request from 'supertest';
+import { hashPassword } from '../../src/auth/password.js';
+import { totp } from '../../src/auth/totp.js';
 import { ReviewPolicy } from '../../src/quality/review.policy.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
 import { drainGithubSync } from '../support/drain-queue.js';
-import { bearer, usage } from './harness.js';
+import { bearer, login, usage } from './harness.js';
 import { claim, complete } from './runtime-sim.js';
 import { H, usePrHarness } from './pr-harness.js';
 
@@ -318,5 +321,94 @@ describe('final review: no task is left waiting, and a security review stays req
     const runs = await runsOf(f.task.id, 'security');
     expect(runs).toHaveLength(2);
     expect(runs[1]!.input).toMatchObject({ pullRequest: { headSha: H2 }, sensitiveReasons: ['previously-reviewed'] });
+  });
+});
+
+/** A signed scan of `sha` by `runId`: semgrep reports `findings`, the others nothing. */
+const scanHead = (f: Parameters<typeof scan>[0], runId: string, sha: string, findings: object[]) =>
+  Promise.all(SCANNERS.map((s) => scan(f, s, { runId, headSha: sha, findings: s === 'semgrep' ? findings : [] })));
+
+describe('the PO triages security findings (IN-109; doc 05 §5.9)', () => {
+  let po: Awaited<ReturnType<typeof login>>;
+  let secret = '';
+  beforeAll(async () => {
+    po = await login(h.t);
+    secret = (await po.agent.post('/api/v1/auth/totp/enroll').set('x-csrf-token', po.csrf)).body.secret as string;
+    expect((await po.agent.post('/api/v1/auth/totp/verify').set('x-csrf-token', po.csrf).send({ code: totp(secret) })).status).toBe(204);
+  });
+  const triage = (id: string, body: Record<string, unknown>) =>
+    po.agent.patch(`/api/v1/security-findings/${id}`).set('x-csrf-token', po.csrf).send(body);
+  const findingOf = async (runId: string) =>
+    (await q<{ id: string; status: string; details: Record<string, unknown> }>(
+      'SELECT f.id, f.status, f.details FROM security_findings f JOIN reviews r ON r.id = f.review_id WHERE r.run_id = $1', [runId]))[0]!;
+
+  it('only the owner, with a note, and TOTP for a HIGH: an agent token 401, a maintainer 403, no note 400, no code 401', async () => {
+    const f = await securityBlocked();
+    const finding = await findingOf(f.security!.id);
+    expect((await h.t.http.patch(`/api/v1/security-findings/${finding.id}`).set(bearer(h.t.config.serviceTokens.agentRuntime)).send({ status: 'false_positive', note: 'x' })).status).toBe(401);
+    const email = `triage-maintainer-${randomUUID()}@aether.test`;
+    await q('INSERT INTO users (id, email, display_name, role, password_hash) VALUES ($1, $2, $3, $4, $5)', [randomUUID(), email, 'm', 'maintainer', await hashPassword('another long passphrase')]);
+    const m = request.agent(h.t.app.getHttpServer());
+    const csrf = (await m.post('/api/v1/auth/login').send({ email, password: 'another long passphrase' })).body.csrfToken as string;
+    expect((await m.patch(`/api/v1/security-findings/${finding.id}`).set('x-csrf-token', csrf).send({ status: 'false_positive', note: 'x', totpCode: '123456' })).status).toBe(403);
+    expect((await triage(finding.id, { status: 'false_positive', totpCode: totp(secret) })).status).toBe(400);
+    expect((await triage(finding.id, { status: 'false_positive', note: 'Test fixture, never deployed.' })).body).toMatchObject({ code: 'MFA_REQUIRED' });
+    expect((await findingOf(f.security!.id)).status).toBe('open');
+  });
+
+  it('the PO marks the HIGH a false positive: recorded and audited; the next head\'s scan of the same rule and file is stored false_positive and T8 follows', async () => {
+    const f = await securityBlocked();
+    const finding = await findingOf(f.security!.id);
+    const res = await triage(finding.id, { status: 'false_positive', note: 'The command is a constant list.', totpCode: totp(secret) });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ id: finding.id, status: 'false_positive' });
+    const after = await findingOf(f.security!.id);
+    expect(after.details).toMatchObject({ ruleId: HIGH.ruleId, humanTriage: { triagedBy: po.user.id, note: 'The command is a constant list.', status: 'false_positive' } });
+    expect(await q("SELECT 1 FROM audit.events WHERE action = 'security_finding.triaged' AND subject_id = $1", [finding.id])).toHaveLength(1);
+
+    expect((await finishDev(f.task.id, f.workspace.id, H2)).status).toBe(200);
+    await deliver();
+    await deliver();
+    const [, review2] = await runsOf(f.task.id, 'review');
+    const [, sec2] = await runsOf(f.task.id, 'security');
+    await finish(review2!.id, codeReport(f.pr.id, { headSha: H2 }), REVIEW);
+    await finish(sec2!.id, secReport(f.pr.id, await scanHead(f, sec2!.id, H2, [{ ...HIGH, line: 12 }]), { headSha: H2 }), SEC);
+    const carried = await findingOf(sec2!.id);
+    expect(carried).toMatchObject({ status: 'false_positive', details: { humanTriage: { from: finding.id } } });
+    expect(await reached(f.task.id, 'REVIEW_APPROVED')).toBe(1);
+  });
+
+  it('another rule in the same file, or the same rule in another repository, still blocks', async () => {
+    const f = await securityBlocked();
+    const finding = await findingOf(f.security!.id);
+    expect((await triage(finding.id, { status: 'accepted_risk', note: 'Accepted until Q1.', totpCode: totp(secret) })).status).toBe(200);
+    const other = await securityBlocked(); // another task, another repository, the same rule and file
+    expect((await findingOf(other.security!.id)).status).toBe('open');
+    expect((await finishDev(f.task.id, f.workspace.id, H2)).status).toBe(200);
+    await deliver();
+    await deliver();
+    const [, review2] = await runsOf(f.task.id, 'review');
+    const [, sec2] = await runsOf(f.task.id, 'security');
+    await finish(review2!.id, codeReport(f.pr.id, { headSha: H2 }), REVIEW);
+    await finish(sec2!.id, secReport(f.pr.id, await scanHead(f, sec2!.id, H2, [{ ...HIGH, ruleId: 'aether.js-eval' }]), { headSha: H2 }), SEC);
+    expect((await findingOf(sec2!.id)).status).toBe('open');
+    expect(await reached(f.task.id, 'REVIEW_APPROVED')).toBe(0);
+    expect(await reached(f.task.id, 'CHANGES_REQUESTED')).toBe(2);
+  });
+
+  it('final review (I2): a new instance of the triaged rule in the same file keeps every instance open', async () => {
+    const f = await securityBlocked();
+    const finding = await findingOf(f.security!.id);
+    expect((await triage(finding.id, { status: 'false_positive', note: 'Constant list.', totpCode: totp(secret) })).status).toBe(200);
+    expect((await finishDev(f.task.id, f.workspace.id, H2)).status).toBe(200);
+    await deliver();
+    await deliver();
+    const [, review2] = await runsOf(f.task.id, 'review');
+    const [, sec2] = await runsOf(f.task.id, 'security');
+    await finish(review2!.id, codeReport(f.pr.id, { headSha: H2 }), REVIEW);
+    await finish(sec2!.id, secReport(f.pr.id, await scanHead(f, sec2!.id, H2, [HIGH, { ...HIGH, line: 40 }]), { headSha: H2 }), SEC);
+    const rows = await q<{ status: string }>('SELECT f.status FROM security_findings f JOIN reviews r ON r.id = f.review_id WHERE r.run_id = $1', [sec2!.id]);
+    expect(rows.map((r) => r.status)).toEqual(['open', 'open']);
+    expect(await reached(f.task.id, 'REVIEW_APPROVED')).toBe(0);
   });
 });

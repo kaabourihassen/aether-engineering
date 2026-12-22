@@ -43,8 +43,9 @@ const setStatus = (taskId: string, status: string) => q('UPDATE tasks SET status
 async function mergeApproval(taskId: string, boundSha: string, status = 'approved') {
   const [owner] = await q<{ id: string }>('SELECT id FROM users WHERE email = $1', [OWNER.email]);
   const [row] = await q<{ id: string }>(
-    `INSERT INTO approvals (id, project_id, kind, subject_type, subject_id, bound_sha, summary, details, requested_by, status, decided_by, decided_at)
-     SELECT gen_random_uuid(), project_id, 'merge', 'task', id, $2, 'merge', '{}', '{"type":"system"}', $3, $4, now() FROM tasks WHERE id = $1 RETURNING id`,
+    // A PO decision, so with the TOTP step-up (M5d: the human gate needs mfa_verified).
+    `INSERT INTO approvals (id, project_id, kind, subject_type, subject_id, bound_sha, summary, details, requested_by, status, decided_by, decided_at, mfa_verified)
+     SELECT gen_random_uuid(), project_id, 'merge', 'task', id, $2, 'merge', '{}', '{"type":"system"}', $3, $4, now(), $4::uuid IS NOT NULL FROM tasks WHERE id = $1 RETURNING id`,
     [taskId, boundSha, status, status === 'pending' ? null : owner!.id],
   );
   return row!.id;

@@ -40,6 +40,8 @@ export type ErrorCode =
   | 'REVIEW_REFUSED'
   | 'QA_REFUSED'
   | 'SECURITY_REFUSED'
+  | 'STALE_APPROVAL'
+  | 'APPROVAL_NOT_DECIDABLE'
   | 'INTERNAL';
 
 export class ProblemException extends HttpException {
