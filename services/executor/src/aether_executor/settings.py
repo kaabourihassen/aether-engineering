@@ -21,7 +21,11 @@ class Settings(BaseSettings):
 
     control_plane_url: str = Field(default="http://localhost:3000", alias="CONTROL_PLANE_URL")
     worker_id: str = Field(default_factory=lambda: f"executor-{socket.gethostname()}", alias="WORKER_ID")
+    # doc 11 §9: the global sandbox container limit (and concurrent commands), per project, and the budgets.
     sandbox_capacity: int = Field(default=4, alias="SANDBOX_CAPACITY")
+    sandbox_max_per_project: int = Field(default=2, alias="SANDBOX_MAX_PER_PROJECT")
+    sandbox_memory_budget_mb: int = Field(default=16384, alias="SANDBOX_MEMORY_BUDGET_MB")
+    sandbox_cpu_budget: float = Field(default=8.0, alias="SANDBOX_CPU_BUDGET")
     heartbeat_seconds: float = Field(default=15.0, alias="WORKER_HEARTBEAT_SECONDS")
     otel_endpoint: str | None = Field(default=None, alias="OTEL_EXPORTER_OTLP_ENDPOINT")
     # M3a (doc 11 §2): the aether-data volume, mounted here.

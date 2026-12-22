@@ -47,6 +47,11 @@ class SandboxDocker:
         result: dict[str, Any] = self.client.api.inspect_container(container_id)
         return result
 
+    def limits(self, container_id: str) -> tuple[int, int]:
+        """Memory bytes and NanoCpus the container was created with (admission budgets, doc 11 §9)."""
+        host = self.inspect(container_id).get("HostConfig") or {}
+        return int(host.get("Memory") or 0), int(host.get("NanoCpus") or 0)
+
     def start(self, container_id: str) -> None:
         self.client.api.start(container_id)
 

@@ -4,6 +4,11 @@
   run in it through `docker exec`. Another run's container on the workspace is replaced; a dead one is recreated.
 - Install container: one per install, on the workspace's internal network. The egress proxy is attached to that
   network for the install only, with a session that allows the profile's registries. Everything is removed after.
+- Admission (doc 11 §9): before any container is created, the live managed containers are counted against the global
+  limit (`capacity`), the per-project limit and the memory/CPU budgets; idle run containers are evicted LRU to make
+  room, otherwise SANDBOX_BUSY (429). One admission lock makes the count and the create atomic; lock order is always
+  workspace lock → admission lock, and eviction never takes a workspace lock (a container being reused is marked busy
+  under the admission lock, so it is never evicted).
 - Limits: a command past its timeout gets its container removed (the only reliable way to end a `docker exec`).
   Output is capped in the result and stored in full (redacted) as artifacts.
 
@@ -30,7 +35,7 @@ from .artifacts import ArtifactStore, Capture
 from .command_policy import Decision
 from .docker_client import SandboxDocker
 from .egress import EgressClient
-from .errors import NotFound, RunNotActive, Upstream
+from .errors import NotFound, RunNotActive, SandboxBusy, Upstream
 from .redact import redact
 from .sandbox_spec import CACHE_TARGETS, WORKSPACE_TARGET, build_network_spec, build_spec
 from .storage import Storage, checked_id
@@ -44,6 +49,8 @@ KILL_GRACE_S = 15.0
 IDLE_SECONDS = 900.0
 EXIT_POLL_S = 2.0  # how long an exit code may lag the end of the output stream
 NETWORK_PREFIX = "aether-sandbox-"
+LIVE_STATES = frozenset({"created", "running", "paused", "restarting"})
+GIB = 1024**3
 
 
 def _text(capture: Capture) -> str:
@@ -69,6 +76,9 @@ class SandboxManager:
         clock: Callable[[], float] = time.monotonic,
         capacity: int = 4,
         exit_poll_s: float = EXIT_POLL_S,
+        max_per_project: int = 2,
+        memory_budget_bytes: int = 16 * GIB,
+        cpu_budget_nanos: int = 8 * 10**9,
     ) -> None:
         self.docker = docker
         self.storage = storage
@@ -84,6 +94,13 @@ class SandboxManager:
         self._last_used: dict[str, float] = {}
         self.exit_poll_s = exit_poll_s
         self._slots = asyncio.Semaphore(capacity)
+        self.capacity = capacity
+        self.max_per_project = max_per_project
+        self.memory_budget_bytes = memory_budget_bytes
+        self.cpu_budget_nanos = cpu_budget_nanos
+        self._admission = asyncio.Lock()
+        self._busy: dict[str, int] = {}  # container → execs in flight (never evicted while > 0)
+        self._limits: dict[str, tuple[int, int]] = {}  # container → (memory bytes, NanoCpus), from inspect
         self._pumps = ThreadPoolExecutor(max_workers=2 * capacity, thread_name_prefix="exec-pump")
         self._run_workspaces: dict[str, set[str]] = {}  # run → workspaces it has started execs on (I2)
         self._torn_down: set[str] = set()  # workspaces removed: no container is created there again
@@ -156,11 +173,16 @@ class SandboxManager:
         )
         async with self._lock(wid):
             self._may_start(wid, active)
-            cid = await self._run_container(wid, rid, spec)
-            started = await self._start_exec(cid, decision.argv, workdir)
+            cid = await self._run_container(wid, rid, pid, spec)
+            try:
+                started = await self._start_exec(cid, decision.argv, workdir)
+            except BaseException:
+                self._release(cid)
+                raise
         try:
             return await self._finish_exec(cid, started, decision.timeout_s)
         finally:
+            self._release(cid)
             if cid in self._last_used:  # not when the container was removed (timeout, dead command)
                 self._last_used[cid] = self.clock()
 
@@ -220,8 +242,9 @@ class SandboxManager:
         for c in await self._managed({"aether.kind": "run"}):
             last = self._last_used.setdefault(c["Id"], now)
             if now - last > self.idle_seconds:
-                async with self._lock(c["Labels"]["aether.workspace"]):
-                    if now - self._last_used.get(c["Id"], now) > self.idle_seconds:  # no exec started meanwhile
+                async with self._lock(c["Labels"]["aether.workspace"]), self._admission:
+                    idle = now - self._last_used.get(c["Id"], now) > self.idle_seconds  # no exec started meanwhile
+                    if idle and not self._busy.get(c["Id"]):  # and none still running (a long command)
                         await self._remove(c["Id"])
         await self.sweep_installs()
 
@@ -253,19 +276,81 @@ class SandboxManager:
     async def _remove(self, cid: str) -> None:
         await self._call(self.docker.remove, cid)
         self._last_used.pop(cid, None)
+        self._limits.pop(cid, None)
 
-    async def _run_container(self, wid: str, rid: str, spec: dict[str, Any]) -> str:
+    def _release(self, cid: str) -> None:
+        left = self._busy.get(cid, 0) - 1
+        if left > 0:
+            self._busy[cid] = left
+        else:
+            self._busy.pop(cid, None)
+
+    async def _run_container(self, wid: str, rid: str, pid: str, spec: dict[str, Any]) -> str:
+        """The run's container on the workspace, marked busy (the caller releases it). Caller holds the lock."""
         keep: str | None = None
-        for c in await self._managed({"aether.workspace": wid, "aether.kind": "run"}):
-            if keep is None and c["Labels"].get("aether.run") == rid and c["State"] == "running":
-                keep = c["Id"]
-            else:
-                await self._remove(c["Id"])
+        stale: list[str] = []
+        async with self._admission:
+            for c in await self._managed({"aether.workspace": wid, "aether.kind": "run"}):
+                if keep is None and c["Labels"].get("aether.run") == rid and c["State"] == "running":
+                    keep = c["Id"]
+                else:
+                    stale.append(c["Id"])
+            if keep is not None:
+                self._busy[keep] = self._busy.get(keep, 0) + 1
+        for cid in stale:
+            await self._remove(cid)
         if keep is None:
-            keep = str(await self._call(self.docker.create, spec))
-            await self._call(self.docker.start, keep)
+            keep = await self._create_admitted(pid, spec)
         self._last_used[keep] = self.clock()
         return keep
+
+    async def _create_admitted(self, pid: str, spec: dict[str, Any]) -> str:
+        """Admission, then create and start, atomically against other admissions; the container is returned busy."""
+        async with self._admission:
+            await self._admit(pid, spec)
+            cid = str(await self._call(self.docker.create, spec))
+            self._busy[cid] = 1
+            self._limits[cid] = (int(spec["mem_limit"]), int(spec["nano_cpus"]))
+        try:
+            await self._call(self.docker.start, cid)
+        except BaseException:
+            self._release(cid)
+            raise
+        return cid
+
+    async def _admit(self, pid: str, spec: dict[str, Any]) -> None:
+        """doc 11 §9 under the admission lock: room for `spec`, evicting idle run containers LRU, or SandboxBusy."""
+        need_mem, need_cpu = int(spec["mem_limit"]), int(spec["nano_cpus"])
+        while True:
+            live = [c for c in await self._managed() if c["State"] in LIVE_STATES]
+            limit = await self._exceeded(live, pid, need_mem, need_cpu)
+            if limit is None:
+                return
+            idle = [c for c in live if c["Labels"].get("aether.kind") == "run" and not self._busy.get(c["Id"])]
+            if limit == "per-project":
+                idle = [c for c in idle if c["Labels"].get("aether.project") == pid]
+            if not idle:
+                raise SandboxBusy(f"sandbox capacity reached ({limit} limit); retry later")
+            victim = min(idle, key=lambda c: self._last_used.get(c["Id"], 0.0))
+            log.info("evicting idle sandbox %s to admit a container of project %s", victim["Id"], pid)
+            await self._remove(victim["Id"])
+
+    async def _exceeded(self, live: list[dict[str, Any]], pid: str, need_mem: int, need_cpu: int) -> str | None:
+        if len(live) + 1 > self.capacity:
+            return "global"
+        if sum(1 for c in live if c["Labels"].get("aether.project") == pid) + 1 > self.max_per_project:
+            return "per-project"
+        mem, cpu = need_mem, need_cpu
+        for c in live:
+            if c["Id"] not in self._limits:
+                self._limits[c["Id"]] = await self._call(self.docker.limits, c["Id"])
+            m, n = self._limits[c["Id"]]
+            mem, cpu = mem + m, cpu + n
+        if mem > self.memory_budget_bytes:
+            return "memory"
+        if cpu > self.cpu_budget_nanos:
+            return "CPU"
+        return None
 
     async def _start_exec(self, cid: str, argv: list[str], workdir: str) -> tuple[str, Any, float]:
         exec_id, stream = await self._call(self.docker.exec_stream, cid, argv, workdir=workdir)
@@ -383,8 +468,7 @@ class SandboxManager:
                         install=True,
                         command=["sleep", "infinity"],
                     )
-                    cid = str(await self._call(self.docker.create, spec))
-                    await self._call(self.docker.start, cid)
+                    cid = await self._create_admitted(pid, spec)
                     started = await self._start_exec(cid, decision.argv, workdir)
                 # The proxy session is named after the command, so its log is traceable to it.
                 result = await self._finish_exec(cid, started, decision.timeout_s, command_run_id=sid)
@@ -395,6 +479,7 @@ class SandboxManager:
                             egress_log = await egress.close(sid)
                     async with self._lock(wid):
                         if cid is not None:
+                            self._release(cid)
                             await self._remove(cid)
                         await self._remove_networks(wid)
                 finally:

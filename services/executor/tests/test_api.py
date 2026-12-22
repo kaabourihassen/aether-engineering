@@ -281,6 +281,20 @@ def test_exec_returns_result(sandboxed: tuple[TestClient, Storage, FakeSandbox, 
     assert lint.status_code == 200, lint.text
 
 
+def test_exec_returns_429_with_retry_after_when_busy(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    from aether_executor.errors import SandboxBusy
+
+    c, _, fake, wid = sandboxed
+
+    def busy(_: str) -> None:
+        raise SandboxBusy("sandbox capacity reached (per-project limit); retry later")
+
+    fake.on_run = busy
+    resp = c.post(f"/v1/workspaces/{wid}/exec", json={"argv": ["npm", "test"], "phase": "test"}, headers=exec_auth(wid))
+    assert (resp.status_code, resp.json()["code"]) == (429, "SANDBOX_BUSY")
+    assert resp.headers["retry-after"] == "10"
+
+
 def test_exec_requires_ws_exec_tool(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
     c, _, fake, wid = sandboxed
     resp = c.post(

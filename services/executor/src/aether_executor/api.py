@@ -121,7 +121,7 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
 
     @app.exception_handler(ProblemError)
     async def problem(_: Request, exc: ProblemError) -> JSONResponse:
-        return JSONResponse(exc.body(), status_code=exc.status, media_type=PROBLEM)
+        return JSONResponse(exc.body(), status_code=exc.status, media_type=PROBLEM, headers=exc.headers)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(_: Request, exc: RequestValidationError) -> JSONResponse:

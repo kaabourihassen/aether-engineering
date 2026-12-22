@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 
 class ProblemError(Exception):
     status = 500
     code = "INTERNAL"
     title = "Internal error"
+
+    headers: ClassVar[dict[str, str] | None] = None  # sent with the problem response (e.g. Retry-After)
 
     def __init__(self, detail: str) -> None:
         super().__init__(detail)
@@ -62,3 +66,10 @@ class RunNotActive(ProblemError):
 
 class Upstream(ProblemError):
     status, code, title = 502, "UPSTREAM_ERROR", "Upstream error"
+
+
+class SandboxBusy(ProblemError):
+    """doc 11 §9: no sandbox slot (global, per-project, memory or CPU) even after evicting idle containers."""
+
+    status, code, title = 429, "SANDBOX_BUSY", "Sandbox capacity reached"
+    headers: ClassVar[dict[str, str] | None] = {"Retry-After": "10"}

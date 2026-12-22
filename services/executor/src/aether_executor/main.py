@@ -104,6 +104,9 @@ def build_sandbox(settings: Settings, storage: Storage) -> tuple[SandboxManager 
         proxy_container=settings.egress_proxy_container if egress else None,
         idle_seconds=settings.idle_container_seconds,
         capacity=settings.sandbox_capacity,
+        max_per_project=settings.sandbox_max_per_project,
+        memory_budget_bytes=settings.sandbox_memory_budget_mb * 1024 * 1024,
+        cpu_budget_nanos=int(settings.sandbox_cpu_budget * 1_000_000_000),
     )
     return manager, egress_http
 
