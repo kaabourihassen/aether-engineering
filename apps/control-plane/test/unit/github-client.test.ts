@@ -21,6 +21,7 @@ beforeAll(async () => {
   await fake.start();
   config = { appId: fake.appId, slug: 'aether-test', apiUrl: fake.url, privateKeyPem: fake.privateKeyPem, webhookSecret: 'w'.repeat(40) };
   fake.installations = [{ id: 77, account: { login: 'acme', type: 'Organization' }, permissions: { metadata: 'read', contents: 'write' }, events: [], repository_selection: 'selected' }];
+  fake.repos = [{ id: 5, full_name: 'acme/five', default_branch: 'main', private: false, installationId: 77 }];
 });
 afterAll(() => fake.stop());
 beforeEach(() => {
