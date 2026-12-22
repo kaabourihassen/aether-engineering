@@ -115,8 +115,13 @@ class Workspaces:
                 await self.git.run([gd, "worktree", "add", "--no-checkout", str(path), req.branch])
                 base_sha = await self._fork_point(gd, req.branch, base)
             else:
-                await self.git.run([gd, "worktree", "add", "--no-checkout", "-b", req.branch, str(path), base])
-                base_sha = base
+                remote_ref = f"refs/remotes/origin/{req.branch}"
+                verify = [gd, "rev-parse", "--verify", "--quiet", f"{remote_ref}^{{commit}}"]
+                pushed = await self.git.run(verify, check=False)
+                # IN-77: a task branch pushed by an earlier workspace of the task is continued from the remote.
+                start = remote_ref if pushed.returncode == 0 else base
+                await self.git.run([gd, "worktree", "add", "--no-checkout", "-b", req.branch, str(path), start])
+                base_sha = await self._fork_point(gd, req.branch, base) if pushed.returncode == 0 else base
             await self.git.run([*self.git.worktree(rid, wid), "reset", "--quiet", "--hard"])
             (path / ".git").chmod(stat.S_IREAD)
             profile = req.execution_profile.model_dump(mode="json", by_alias=True, exclude_none=True)

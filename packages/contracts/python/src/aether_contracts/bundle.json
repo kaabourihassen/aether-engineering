@@ -439,7 +439,15 @@
         },
         "branch": {
           "type": "string",
-          "pattern": "^aether/[a-z0-9][a-z0-9._-]{0,99}$"
+          "maxLength": 100,
+          "pattern": "^(aether/[a-z0-9][a-z0-9._-]{0,99}|(feature|bugfix|infrastructure)/[A-Z][A-Z0-9]{1,9}-[0-9]+-[a-z0-9]+(-[a-z0-9]+)*)$",
+          "description": "IN-77: the platform branch (doc 10 §5); workspaces provisioned before M4b keep the aether/ form."
+        },
+        "token": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 512,
+          "description": "IN-78: a short-lived contents:read installation token for fetching a private GitHub repository. Never stored or logged."
         },
         "mode": {
           "$ref": "#/$defs/WorkspaceMode"

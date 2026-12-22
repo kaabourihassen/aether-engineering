@@ -7,7 +7,7 @@ import { newId } from '../common/ids.js';
 import { DB, type Db, type DbOrTx, type Tx } from '../database/database.module.js';
 import { repositories, type TaskRow, tasks, type TaskStatus, workspaces, type WorkspaceRow, type WorkspaceStatus } from '../database/schema.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
-import { workspaceBranch, workspaceHostPath } from './branch.js';
+import { platformBranch, workspaceHostPath } from './branch.js';
 import { ExecutorClient, ExecutorRejected } from './executor.client.js';
 
 /** What the task detail shows of the task's write workspace. */
@@ -228,7 +228,7 @@ export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
     await tx
       .insert(workspaces)
       .values({
-        id, taskId: task.id, repositoryId: repo.id, mode: 'write', branch: workspaceBranch(task.key, id), baseSha: '',
+        id, taskId: task.id, repositoryId: repo.id, mode: 'write', branch: platformBranch({ type: task.type, key: task.key, title: task.title }), baseSha: '',
         hostPath: workspaceHostPath(id), sandboxImage, status: 'PROVISIONING',
       })
       .onConflictDoNothing({ target: workspaces.taskId, where: sql`mode = 'write' AND status <> 'DELETED'` });

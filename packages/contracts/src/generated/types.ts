@@ -1237,7 +1237,14 @@ export interface WorkspaceProvisionRequest {
   projectId: Uuid;
   cloneUrl: string;
   baseRef: string;
+  /**
+   * IN-77: the platform branch (doc 10 §5); workspaces provisioned before M4b keep the aether/ form.
+   */
   branch: string;
+  /**
+   * IN-78: a short-lived contents:read installation token for fetching a private GitHub repository. Never stored or logged.
+   */
+  token?: string;
   mode: WorkspaceMode;
   executionProfile: ExecutionProfile1;
   /**
