@@ -1,4 +1,4 @@
-"""Claude Code implementation of ModelClient (D-20, IN-68, IN-69).
+"""Claude Code implementation of ModelClient (D-15, IN-68, IN-69).
 
 The Product Owner's Claude Code subscription serves the model calls: the ``claude`` CLI runs headless (``claude -p``)
 as a subprocess. Every call is isolated from the machine's own Claude Code setup: no built-in tools, no user,

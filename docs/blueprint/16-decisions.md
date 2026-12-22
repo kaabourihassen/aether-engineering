@@ -98,6 +98,14 @@ Each decision below gives: **Why** it is needed Â· **Alternatives** considered Â
 - **Security:** Redaction before export; Langfuse self-hosted keeps data local (see U-04).
 - **Complexity:** M.
 
+### D-15 Claude Code as a second model provider (approved by the PO, 2026-12-22)
+- **Why:** The PO wants the agents to use their Claude Code subscription instead of an Anthropic API key.
+- **Alternatives:** (a) API key only (the default; exact accounting). (b) `ant auth login`: no key to copy, but still billed to a Console organization, not the subscription.
+- **How:** `LLM_PROVIDER=claude-code` makes the agent runtime run the `claude` CLI headless (`claude -p`). Single-shot calls (PM, TL, architect) send the prompt on stdin with `--json-schema`. Developer runs are one Claude Code session per run: the workspace tools are offered as the MCP server `aether`, and every tool call is answered by the runtime itself (IN-68..IN-71). The platform's verification, evidence, limits and approvals are unchanged.
+- **Trade-offs:** Agent work shares the subscription's usage limits with the PO's own Claude Code use. Accounting uses the CLI's token usage at our prices (the CLI's cost is a list-price estimate). Claude Code runs the inner tool loop, so the runtime sees each tool call but not each model turn.
+- **Security:** The long-lived token from `claude setup-token` is an agent-runtime Docker secret, passed only in the `claude` subprocess's environment. Each call runs with no built-in tools, no settings sources (no CLAUDE.md, hooks, plugins or other MCP servers), no slash commands, in a fresh directory with its own `CLAUDE_CONFIG_DIR`. A session that lists any tool other than the allowed `mcp__aether__*` tools (and `StructuredOutput` on report turns) is killed.
+- **Complexity:** M.
+
 ---
 
 ## Unresolved decisions

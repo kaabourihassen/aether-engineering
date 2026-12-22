@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     )
     memory_index_concurrency: int = Field(default=2, ge=1, le=16, alias="MEMORY_INDEX_CONCURRENCY")
     context_budget_tokens: int = Field(default=100_000, ge=1_000, alias="CONTEXT_BUDGET_TOKENS")  # IN-37
-    # D-20 (IN-68): which model provider serves LLM agents: the Anthropic API (key) or Claude Code (subscription).
+    # D-15 (IN-68): which model provider serves LLM agents: the Anthropic API (key) or Claude Code (subscription).
     llm_provider: str = Field(default="anthropic", pattern="^(anthropic|claude-code)$", alias="LLM_PROVIDER")
     claude_code_bin: str = Field(default="claude", alias="CLAUDE_CODE_BIN")
 
@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     anthropic_api_key: str | None = None
     # IN-65: a ScriptedModelClient script (JSON). Test and eval use only: it replaces the Anthropic model entirely.
     llm_fake_script: str | None = None
-    # D-20: the long-lived token from `claude setup-token` (CLAUDE_CODE_OAUTH_TOKEN_FILE); only the claude subprocess
+    # D-15: the long-lived token from `claude setup-token` (CLAUDE_CODE_OAUTH_TOKEN_FILE); only the claude subprocess
     # gets it.
     claude_code_oauth_token: str | None = None
 

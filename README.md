@@ -47,6 +47,16 @@ docker compose -f infra/compose/docker-compose.yml up -d --force-recreate agent-
 
 Without a key, LLM agents end `needs_human` with `LLM_NOT_CONFIGURED`. The `echo` agent works either way. Model prices (used to enforce each run's cost limit) are at `GET/PUT /api/v1/settings/model-prices`. Models are chosen by alias in `MODEL_ALIASES`. `ANTHROPIC_API_KEY=... uv run pytest services/agent-runtime/tests/test_anthropic_live.py` makes one real call. Without a key it is skipped.
 
+### LLM agents (Claude Code subscription)
+
+Instead of an API key, the agents can use your Claude Code subscription (D-15):
+
+1. In your own terminal, run `claude setup-token` and sign in. It prints a long-lived token.
+2. Put the token in `infra/compose/secrets/claude_code_oauth_token` (one line, no quotes). `make up` creates the file empty and never overwrites it.
+3. Start the stack with `LLM_PROVIDER=claude-code`, for example `LLM_PROVIDER=claude-code make up`, or recreate the runtime with `LLM_PROVIDER=claude-code docker compose -f infra/compose/docker-compose.yml up -d --force-recreate agent-runtime`.
+
+The token reaches only the `claude` process the runtime starts for each call. Claude Code runs there with none of its own tools and none of your settings, CLAUDE.md, hooks or plugins. Developer agents get only the platform's workspace tools, and the platform still verifies their work. Agent runs count against your subscription's usage limits.
+
 ### Memory (embeddings)
 
 Project memory is searched with local embeddings: the `embeddings` service runs Hugging Face Text Embeddings Inference with `BAAI/bge-large-en-v1.5` (1024 dimensions). It is internal only, with no host port.

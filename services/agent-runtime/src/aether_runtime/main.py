@@ -51,7 +51,7 @@ async def _worker_heartbeats(client: ControlPlaneClient, settings: Settings, exe
 
 
 def build_model(settings: Settings) -> ModelClient | None:
-    """The model client LLM agents use: scripted (tests), Claude Code (D-20) or the Anthropic API."""
+    """The model client LLM agents use: scripted (tests), Claude Code (D-15) or the Anthropic API."""
     if settings.llm_fake_script:
         log.warning("scripted LLM: test use only (LLM_FAKE_SCRIPT=%s)", settings.llm_fake_script)
         return ScriptedModelClient.load(settings.llm_fake_script)
