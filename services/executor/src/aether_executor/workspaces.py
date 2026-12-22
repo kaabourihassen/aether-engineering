@@ -8,8 +8,9 @@ import os
 import re
 import shutil
 import stat
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -18,6 +19,9 @@ from aether_contracts import ExecutionProfile, WorkspaceProvisionRequest, Worksp
 from .errors import InvalidInput, NotFound
 from .git import Git
 from .storage import Storage, checked_id
+
+if TYPE_CHECKING:
+    from .disk import DiskGuard
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 # Written in the worktree's admin dir (never in the worktree, which sandbox code can write) once the checkout is done:
@@ -42,9 +46,11 @@ def remove_tree(path: Path) -> None:
 
 
 class Workspaces:
-    def __init__(self, storage: Storage, git: Git) -> None:
+    def __init__(self, storage: Storage, git: Git, disk: DiskGuard | None = None) -> None:
         self.storage = storage
         self.git = git
+        self.disk = disk
+        self.on_watermark: Callable[[], None] | None = None  # e.g. schedule a GC pass
         self._locks: dict[str, asyncio.Lock] = {}
 
     def _workspace_lock(self, wid: str) -> asyncio.Lock:
@@ -76,6 +82,13 @@ class Workspaces:
         if not REF.match(req.base_ref) or ".." in req.base_ref:
             raise InvalidInput(f"base ref {req.base_ref!r} is not a valid ref")
         source, local = self.source(req.clone_url)
+        if self.disk is not None:
+            try:
+                self.disk.check()  # doc 11 §9: above the watermark, new provisioning stops
+            except Exception:
+                if self.on_watermark is not None:
+                    self.on_watermark()
+                raise
         path = self.storage.workspace(wid)
         async with self._workspace_lock(wid), self.git.lock(rid):
             mirror = await self.git.mirror_fetch(rid, source, allow_file=local)

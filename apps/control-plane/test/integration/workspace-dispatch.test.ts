@@ -203,4 +203,21 @@ describe('capability claims and revocations (IN-48)', () => {
     expect(ids).toEqual(expect.arrayContaining([paused!.id, pausing!.id, requeued!.id]));
     expect(ids).not.toContain(fresh!.id); // never claimed: no token exists
   });
+
+  it('audits the executor disk watermark once when it is crossed, and its recovery (doc 11 §9)', async () => {
+    const workerId = `executor-disk-${++seq}`;
+    const beat = (diskUsedPct: number) =>
+      t.http.post('/internal/v1/workers/heartbeat').set(bearer(t.config.serviceTokens.executor)).send({
+        workerId, kind: 'executor', version: '0.1.0', capacity: 4, inFlight: 0, meta: { docker: 'up', diskUsedPct },
+      });
+    const events = () => q<{ action: string; data: { diskUsedPct: number } }>(
+      `SELECT action, data FROM audit.events WHERE subject_type = 'executor' AND subject_id = $1 ORDER BY seq`, [workerId]);
+    expect((await beat(50)).status).toBe(204);
+    await beat(90);
+    await beat(91);
+    expect((await events()).map((e) => e.action)).toEqual(['executor.disk_watermark']);
+    expect((await events())[0]!.data.diskUsedPct).toBe(90);
+    await beat(60);
+    expect((await events()).map((e) => e.action)).toEqual(['executor.disk_watermark', 'executor.disk_recovered']);
+  });
 });

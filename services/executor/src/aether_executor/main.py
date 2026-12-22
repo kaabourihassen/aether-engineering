@@ -3,6 +3,7 @@ component allowed to reach the Docker API (through docker-socket-proxy).
 
 M3a: worker registration, per-task worktrees (admin API) and the workspace file tools (capability tokens).
 M3b: ws.exec in per-run sandboxes, the install phase through the egress proxy, artifacts.
+M3d: sandbox admission, the disk watermark and GC, reconciliation and restart recovery.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from fastapi import FastAPI
 from .api import ExecutorContext, install
 from .artifacts import ArtifactStore
 from .auth import CapabilityVerifier, RevocationList, cancel_task
+from .disk import Collector, DiskGuard
 from .docker_client import SandboxDocker
 from .egress import EgressClient
 from .evidence import EvidenceClient
@@ -38,27 +40,42 @@ __version__ = "0.1.0"
 log = logging.getLogger("aether_executor")
 
 
-async def _running(sandbox: SandboxManager | None) -> int:
-    if sandbox is None:
-        return 0
+async def heartbeat_meta(sandbox: SandboxManager | None, disk: DiskGuard) -> dict[str, Any]:
+    """What the control plane learns at each heartbeat (doc 11 §10: Docker down stops sandbox dispatch; §9: the
+    disk watermark alerts the PO). `running` is the number of running sandboxes, 0 when Docker is unreachable."""
+    meta: dict[str, Any] = {
+        "milestone": "M3",
+        "sandboxes": "enabled" if sandbox else "not_configured",
+        "docker": "not_configured",
+        "running": 0,
+    }
+    if sandbox is not None:
+        try:
+            meta["running"] = await sandbox.running_count()
+            meta["docker"] = "up"
+        except Exception:
+            meta["docker"] = "down"
     try:
-        return await sandbox.running_count()
-    except Exception:  # Docker unreachable: reported as 0 here, and as an error by /v1/health
-        return 0
+        meta["diskUsedPct"] = round(disk.used_pct(), 1)
+        meta["diskWatermarkPct"] = disk.watermark_pct
+    except OSError:
+        pass
+    return meta
 
 
 async def heartbeat_loop(
-    settings: Settings, token: str, client: httpx.AsyncClient, sandbox: SandboxManager | None = None
+    settings: Settings, token: str, client: httpx.AsyncClient, sandbox: SandboxManager | None, disk: DiskGuard
 ) -> None:
     while True:
+        meta = await heartbeat_meta(sandbox, disk)
         hb = WorkerHeartbeat.model_validate(
             {
                 "workerId": settings.worker_id,
                 "kind": "executor",
                 "version": __version__,
                 "capacity": settings.sandbox_capacity,
-                "inFlight": await _running(sandbox),
-                "meta": {"milestone": "M3", "sandboxes": "enabled" if sandbox else "not_configured"},
+                "inFlight": meta["running"],
+                "meta": meta,
             }
         )
         try:
@@ -78,6 +95,15 @@ async def reaper_loop(sandbox: SandboxManager, interval_seconds: float = 60.0) -
             await sandbox.reap_idle()
         except Exception as exc:
             log.warning("idle sandbox reaping failed: %s", exc)
+        await asyncio.sleep(interval_seconds)
+
+
+async def gc_loop(collector: Collector, interval_seconds: float) -> None:
+    while True:
+        try:
+            await collector.run()
+        except Exception as exc:
+            log.warning("gc pass failed: %s", exc)
         await asyncio.sleep(interval_seconds)
 
 
@@ -119,6 +145,7 @@ def create_app(
     service_token: str | None = None,
     sandbox: SandboxManager | None = None,
     evidence_key: bytes | None = None,
+    disk: DiskGuard | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     client = http or httpx.AsyncClient(base_url=settings.control_plane_url, timeout=10.0)
@@ -131,7 +158,18 @@ def create_app(
         sandbox, egress_http = build_sandbox(settings, storage)
     manager = sandbox
     revocations = RevocationList(client, token, on_revoked=manager.remove_run if manager else None)
-    workspaces = Workspaces(storage, git)
+    guard = disk or DiskGuard(settings.data_root, settings.disk_watermark_pct)
+    workspaces = Workspaces(storage, git, guard)
+    collector = Collector(storage, git, guard, manager, settings.disk_gc_target_pct)
+    gc_now: set[asyncio.Task[Any]] = set()
+
+    def gc_soon() -> None:
+        """A provision refused by the watermark starts a GC pass (the loop's next one may be minutes away)."""
+        task = asyncio.get_running_loop().create_task(collector.run())
+        gc_now.add(task)
+        task.add_done_callback(gc_now.discard)
+
+    workspaces.on_watermark = gc_soon
     if not settings.gitleaks_path:
         log.warning("gitleaks is not installed: commits are scanned with the built-in secret patterns only")
     ctx = ExecutorContext(
@@ -160,7 +198,8 @@ def create_app(
         if start_heartbeats:
             if not token:
                 raise RuntimeError("EXECUTOR_SERVICE_TOKEN_FILE is required")
-            tasks.append(asyncio.create_task(heartbeat_loop(settings, token, client, manager)))
+            tasks.append(asyncio.create_task(heartbeat_loop(settings, token, client, manager, guard)))
+            tasks.append(asyncio.create_task(gc_loop(collector, settings.gc_interval_seconds)))
             tasks.append(asyncio.create_task(revocations.run_forever(settings.revocation_poll_seconds)))
             if manager is not None:
                 tasks.append(asyncio.create_task(reaper_loop(manager)))
@@ -179,6 +218,13 @@ def create_app(
     @app.get("/v1/health")
     async def health() -> dict[str, Any]:
         body: dict[str, Any] = {"status": "ok", "version": __version__, "workerId": settings.worker_id}
+        try:
+            body["disk"] = {"usedPct": round(guard.used_pct(), 1), "watermarkPct": guard.watermark_pct}
+            if guard.above():  # doc 11 §9: provisioning is paused; the PO is alerted
+                body["status"] = "degraded"
+        except OSError as exc:
+            body["status"] = "degraded"
+            body["disk"] = {"error": type(exc).__name__}
         if manager is None:
             body["sandboxes"] = "not_configured"
             return body

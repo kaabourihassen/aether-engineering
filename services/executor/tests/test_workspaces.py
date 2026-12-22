@@ -255,3 +255,14 @@ async def test_provision_snapshots_task_and_base(storage: Storage, source_url: s
     assert ws.base_of(str(other.workspace_id)) == other_result.base_sha
     with pytest.raises(NotFound):
         ws.base_of(new_id())
+
+
+async def test_provision_refused_above_watermark(storage: Storage, source_url: str) -> None:
+    from aether_executor.disk import DiskGuard
+    from aether_executor.errors import DiskWatermark
+
+    guard = DiskGuard(storage.root, 85, usage=lambda _root: (100, 90, 10))
+    ws = Workspaces(storage, Git(storage), disk=guard)
+    with pytest.raises(DiskWatermark):
+        await ws.provision(request(source_url))
+    assert list(storage.mirrors.iterdir()) == []  # refused before any fetch

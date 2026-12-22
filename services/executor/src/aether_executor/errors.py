@@ -68,6 +68,12 @@ class Upstream(ProblemError):
     status, code, title = 502, "UPSTREAM_ERROR", "Upstream error"
 
 
+class DiskWatermark(ProblemError):
+    """doc 11 §9: the data volume is above the watermark; provisioning waits (the control plane retries 5xx)."""
+
+    status, code, title = 507, "DISK_WATERMARK", "Insufficient storage"
+
+
 class SandboxBusy(ProblemError):
     """doc 11 §9: no sandbox slot (global, per-project, memory or CPU) even after evicting idle containers."""
 

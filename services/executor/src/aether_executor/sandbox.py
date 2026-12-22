@@ -33,6 +33,7 @@ from aether_contracts import ExecResult, ExecutionProfile
 
 from .artifacts import ArtifactStore, Capture
 from .command_policy import Decision
+from .disk import cache_marker
 from .docker_client import SandboxDocker
 from .egress import EgressClient
 from .errors import NotFound, RunNotActive, SandboxBusy, Upstream
@@ -105,6 +106,7 @@ class SandboxManager:
         self._run_workspaces: dict[str, set[str]] = {}  # run → workspaces it has started execs on (I2)
         self._torn_down: set[str] = set()  # workspaces removed: no container is created there again
         self._installing: set[str] = set()  # workspaces with an install under way in this process
+        self._installing_projects: dict[str, int] = {}  # project → installs under way (GC leaves their caches)
 
     def _lock(self, wid: str) -> asyncio.Lock:
         """Serialises container create/remove/pause and exec starts of one workspace (not the commands' run time)."""
@@ -263,6 +265,9 @@ class SandboxManager:
                 for c in await self._managed({"aether.workspace": wid, "aether.kind": "install"}):
                     await self._remove(c["Id"])
                 await self._remove_networks(wid)
+
+    def installing_projects(self) -> set[str]:
+        return {p for p, n in self._installing_projects.items() if n > 0}
 
     async def running_count(self) -> int:
         return sum(1 for c in await self._managed() if c["State"] == "running")
@@ -435,8 +440,33 @@ class SandboxManager:
         egress, proxy = self.egress, self.proxy_container
         if egress is None or not proxy:
             raise Upstream("the egress proxy is not configured: the install phase is unavailable")
+        self._installing_projects[pid] = self._installing_projects.get(pid, 0) + 1
+        try:
+            return await self._install_in(wid, rid, pid, image, profile, decision, workdir, active, egress, proxy)
+        finally:
+            left = self._installing_projects.get(pid, 1) - 1
+            if left > 0:
+                self._installing_projects[pid] = left
+            else:
+                self._installing_projects.pop(pid, None)
+
+    async def _install_in(
+        self,
+        wid: str,
+        rid: str,
+        pid: str,
+        image: str,
+        profile: ExecutionProfile,
+        decision: Decision,
+        workdir: str,
+        active: Callable[[], bool],
+        egress: EgressClient,
+        proxy: str,
+    ) -> ExecResult:
         for kind in CACHE_TARGETS:
-            (self.storage.caches / pid / kind).mkdir(parents=True, exist_ok=True)
+            cache = self.storage.caches / pid / kind
+            cache.mkdir(parents=True, exist_ok=True)
+            cache_marker(cache).touch()  # the cache's last use, for LRU eviction (doc 11 §9)
         net = build_network_spec(wid)
         sid = str(uuid.uuid4())
         allow = sorted({*DEFAULT_ALLOW, *(str(getattr(h, "root", h)) for h in profile.egress_allowlist or [])})
