@@ -23,6 +23,8 @@ export interface GithubRequestOptions {
   body?: unknown;
   headers?: Record<string, string>;
   etag?: string;
+  /** The body as text, not JSON (e.g. a diff, Accept: application/vnd.github.diff). */
+  raw?: boolean;
   /** Retries after the first attempt for 5xx, network errors and short rate limits (default 3). */
   retries?: number;
 }
@@ -112,7 +114,7 @@ export class GithubClient {
         circuit.failures = 0;
         circuit.openUntil = 0;
         const text = res.status === 204 || res.status === 304 ? '' : await res.text();
-        return { status: res.status, data: (text ? JSON.parse(text) : undefined) as T, etag: res.headers.get('etag') ?? undefined, headers: res.headers };
+        return { status: res.status, data: (opts.raw ? text : text ? JSON.parse(text) : undefined) as T, etag: res.headers.get('etag') ?? undefined, headers: res.headers };
       }
       const message = await errorMessage(res);
       const wait = this.rateLimitWait(res);

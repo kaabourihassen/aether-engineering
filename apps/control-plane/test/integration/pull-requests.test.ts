@@ -11,7 +11,7 @@ import { SchedulerService } from '../../src/scheduler/scheduler.service.js';
 import { TasksService } from '../../src/tasks/tasks.service.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
 import { FakeGithub } from '../support/fake-github.js';
-import { bearer, createOwner, type Infra, OWNER, startApp, startInfra, type TestApp, usage } from './harness.js';
+import { bearer, createOwner, type Infra, login, OWNER, startApp, startInfra, type TestApp, usage } from './harness.js';
 import { claim } from './runtime-sim.js';
 
 /**
@@ -280,6 +280,45 @@ describe('pull request ensure (IN-79)', () => {
     expect(pushes()).toHaveLength(0);
     expect(fake.requests).toHaveLength(0);
     expect((await taskRow(task.id)).status).toBe('IMPLEMENTATION_COMPLETE');
+  });
+
+  it('GET /tasks/{id}/pull-request returns the row; 404 before one exists', async () => {
+    const { task, repo, workspace } = await completedTask();
+    const { agent } = await login(t);
+    expect((await agent.get(`/api/v1/tasks/${task.id}/pull-request`)).status).toBe(404);
+    await relay();
+    const res = await agent.get(`/api/v1/tasks/${task.id}/pull-request`);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ taskId: task.id, state: 'open', headSha: H, headBranch: workspace.branch, baseBranch: 'main', draft: false });
+    expect(res.body.url).toContain(`github.com/${repo.full}/pull/`);
+  });
+
+  it("GET /pull-requests/{id}/diff returns GitHub's diff with a contents:read token and no token in the body", async () => {
+    const { task, repo } = await completedTask();
+    await relay();
+    const [pr] = await q<{ id: string; number: number }>('SELECT id, number FROM pull_requests WHERE task_id = $1', [task.id]);
+    fake.diffs[`${repo.full}#${pr!.number}`] = 'diff --git a/src/export.ts b/src/export.ts\n+export {};\n';
+    fake.reset();
+    const { agent } = await login(t);
+    const res = await agent.get(`/api/v1/pull-requests/${pr!.id}/diff`);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ diff: 'diff --git a/src/export.ts b/src/export.ts\n+export {};\n', truncated: false });
+    const call = fake.requests.find((r) => r.path === `/repos/${repo.full}/pulls/${pr!.number}`);
+    const minted = fake.minted.find((m) => call?.authorization === `token ${m.token}`);
+    expect((minted?.body as { permissions: unknown }).permissions).toEqual({ contents: 'read', pull_requests: 'read' });
+    expect(JSON.stringify(res.body)).not.toContain('ghs_');
+  });
+
+  it('a diff over 2 MiB is truncated', async () => {
+    const { task, repo } = await completedTask();
+    await relay();
+    const [pr] = await q<{ id: string; number: number }>('SELECT id, number FROM pull_requests WHERE task_id = $1', [task.id]);
+    fake.diffs[`${repo.full}#${pr!.number}`] = 'x'.repeat(3 * 1024 * 1024);
+    const { agent } = await login(t);
+    const res = await agent.get(`/api/v1/pull-requests/${pr!.id}/diff`);
+    expect(res.status).toBe(200);
+    expect(res.body.truncated).toBe(true);
+    expect(res.body.diff.length).toBe(2 * 1024 * 1024);
   });
 
   it('no token appears in outbox_events, audit.events, run_events, pull_requests, tasks or the logs after the file', async () => {

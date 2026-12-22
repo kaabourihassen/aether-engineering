@@ -5,6 +5,7 @@ import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { AuditService } from '../audit/audit.service.js';
 import { newId } from '../common/ids.js';
+import { problems } from '../common/problem.js';
 import { DB, type Db } from '../database/database.module.js';
 import {
   acceptanceCriteria, agentRuns, agents, githubInstallations, prCommits, pullRequests, type PullRequestRow, repositories, tasks, testRuns, workspaces,
@@ -12,9 +13,11 @@ import {
 import { ExecutorClient, ExecutorRejected } from '../workspaces/executor.client.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
-import { GithubApp } from './github-app.js';
+import { GithubApp, githubProblem } from './github-app.js';
 import { GithubError } from './github.client.js';
 import { prTitle, renderPrBody } from './pr-body.js';
+
+const DIFF_LIMIT = 2 * 1024 * 1024;
 
 export const GITHUB_SYNC: Actor = { type: 'system', component: 'github-sync' };
 
@@ -178,6 +181,30 @@ export class PullRequestsService implements OnModuleInit {
   async ofTask(taskId: string): Promise<PullRequestRow | null> {
     const [pr] = await this.db.select().from(pullRequests).where(eq(pullRequests.taskId, taskId)).orderBy(desc(pullRequests.createdAt)).limit(1);
     return pr ?? null;
+  }
+
+  /** IN-81: GitHub's unified diff of the pull request, at most 2 MiB (the rest is cut and `truncated` set). */
+  async diff(id: string): Promise<{ diff: string; truncated: boolean }> {
+    const [row] = await this.db
+      .select({ pr: pullRequests, repo: repositories, installationId: githubInstallations.installationId })
+      .from(pullRequests)
+      .innerJoin(repositories, eq(repositories.id, pullRequests.repositoryId))
+      .leftJoin(githubInstallations, eq(githubInstallations.id, repositories.installationId))
+      .where(eq(pullRequests.id, id));
+    if (!row) throw problems.notFound('Pull request');
+    if (row.installationId === null || row.repo.githubRepoId === null) throw problems.notFound('Pull request');
+    const { client, broker } = this.github.require();
+    try {
+      const token = await broker.token({
+        installationId: row.installationId, repositoryIds: [row.repo.githubRepoId], permissions: { contents: 'read', pull_requests: 'read' },
+      });
+      const { data } = await client.request<string>('GET', `/repos/${row.repo.fullName}/pulls/${row.pr.number}`, {
+        auth: { token }, installationId: row.installationId, headers: { accept: 'application/vnd.github.diff' }, raw: true,
+      });
+      return data.length > DIFF_LIMIT ? { diff: data.slice(0, DIFF_LIMIT), truncated: true } : { diff: data, truncated: false };
+    } catch (err) {
+      throw githubProblem(err, `pull request ${row.repo.fullName}#${row.pr.number}`);
+    }
   }
 
   private async block(taskId: string, refusal: PolicyRefusal): Promise<void> {

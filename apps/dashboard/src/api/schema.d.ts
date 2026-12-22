@@ -467,6 +467,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/pull-requests/{id}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The pull request's diff from GitHub, at most 2 MiB (IN-81) */
+        get: operations["PullRequests.diff"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repositories/{id}": {
         parameters: {
             query?: never;
@@ -720,6 +737,23 @@ export interface paths {
         post?: never;
         /** Remove a dependency */
         delete: operations["Tasks.removeDependency"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/pull-request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The task's latest pull request (IN-81) */
+        get: operations["PullRequests.ofTask"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2184,6 +2218,32 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    "PullRequests.diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        diff: string;
+                        truncated: boolean;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     "Repositories.get": {
         parameters: {
             query?: never;
@@ -3375,6 +3435,57 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "PullRequests.ofTask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: uuid */
+                        taskId: string;
+                        /** Format: uuid */
+                        repositoryId: string;
+                        number: number;
+                        url: string;
+                        title: string;
+                        headBranch: string;
+                        baseBranch: string;
+                        headSha: string;
+                        baseSha: string;
+                        /** @enum {string} */
+                        state: "open" | "closed" | "merged";
+                        draft: boolean;
+                        /** Format: uuid */
+                        authorAgentId: string;
+                        mergedSha: string | null;
+                        mergedByLogin: string | null;
+                        mergedAt: string | null;
+                        /** Format: date-time */
+                        lastSyncedAt: string;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                    };
+                };
             };
             default: components["responses"]["Problem"];
         };

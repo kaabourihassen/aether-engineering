@@ -198,6 +198,19 @@ describe('repository enablement (IN-75)', () => {
     expect((await post('/api/v1/auth/totp/verify', { code: totp(secret) })).status).toBe(204);
   });
 
+  it('enable refuses a repository whose only ruleset lists the App as a bypass actor (IN-80)', async () => {
+    fake.repos.push({ id: 9205, full_name: 'acme/bypass', default_branch: 'main', private: false, installationId: 101 });
+    fake.rules['acme/bypass:main'] = [{ type: 'pull_request', ruleset_id: 55, parameters: { required_approving_review_count: 1 } }];
+    fake.rulesets[55] = { id: 55, name: 'App bypass', current_user_can_bypass: 'always' };
+    const id = (await connect(9205)).id;
+    const res = await enable(id);
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('GUARD_FAILED');
+    expect(res.body.reasons).toContain('the App can bypass the ruleset App bypass');
+    expect((await row(id)).enabled).toBe(false);
+    expect(fake.requests.some((r) => r.path === '/repos/acme/bypass/rulesets/55')).toBe(true);
+  });
+
   it('a protected default branch enables; audit repository.enabled with the findings', async () => {
     guarded = (await connect(9201)).id;
     fake.reset();

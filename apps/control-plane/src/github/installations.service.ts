@@ -5,7 +5,7 @@ import { problems } from '../common/problem.js';
 import { DB, type Db, type DbOrTx } from '../database/database.module.js';
 import { githubInstallations, type GithubInstallationRow } from '../database/schema.js';
 import { GithubApp, githubProblem } from './github-app.js';
-import { assessProtection, type ClassicProtection, type ProtectionAssessment } from './branch-protection.js';
+import { assessProtection, type ClassicProtection, type ProtectionAssessment, type RulesetInfo } from './branch-protection.js';
 import { GithubError } from './github.client.js';
 
 /** The `installation` object GitHub sends in API answers and webhooks. */
@@ -138,7 +138,12 @@ export class InstallationsService {
             throw err;
           });
       }
-      return assessProtection({ rules: Array.isArray(rules) ? rules : null, classic });
+      // IN-80: each pull_request rule's ruleset says whether the App itself may bypass it.
+      const rulesets: Record<number, RulesetInfo> = {};
+      for (const id of new Set((Array.isArray(rules) ? rules : []).flatMap((r) => (isPrRule(r) && typeof r.ruleset_id === 'number' ? [r.ruleset_id] : [])))) {
+        rulesets[id] = (await client.request<RulesetInfo>('GET', `/repos/${repo.fullName}/rulesets/${id}`, { auth: { token }, installationId })).data;
+      }
+      return assessProtection({ rules: Array.isArray(rules) ? rules : null, classic, rulesets });
     } catch (err) {
       throw githubProblem(err, `GitHub repository ${repo.fullName}`);
     }
@@ -153,4 +158,8 @@ export class InstallationsService {
 
 function discovered(r: ApiRepository): DiscoveredRepository {
   return { githubRepoId: r.id, fullName: r.full_name, defaultBranch: r.default_branch, private: r.private };
+}
+
+function isPrRule(r: unknown): r is { type: 'pull_request'; ruleset_id?: unknown } {
+  return typeof r === 'object' && r !== null && (r as { type?: unknown }).type === 'pull_request';
 }

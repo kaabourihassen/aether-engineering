@@ -55,6 +55,12 @@ export const GithubInstallationResponse = z.strictObject({
 export const GithubRepositoryResponse = z.strictObject({
   githubRepoId: z.number().int(), fullName: z.string(), defaultBranch: z.string(), private: z.boolean(),
 });
+export const PullRequestResponse = z.strictObject({
+  id, taskId: id, repositoryId: id, number: z.number().int(), url: z.string(), title: z.string(), headBranch: z.string(), baseBranch: z.string(),
+  headSha: z.string(), baseSha: z.string(), state: z.enum(['open', 'closed', 'merged']), draft: z.boolean(), authorAgentId: id,
+  mergedSha: z.string().nullable(), mergedByLogin: z.string().nullable(), mergedAt: ts.nullable(), lastSyncedAt: ts, createdAt: ts, updatedAt: ts,
+});
+export const PullRequestDiffResponse = z.strictObject({ diff: z.string(), truncated: z.boolean() });
 export const RequirementDocumentResponse = z.strictObject({
   id, projectId: id, revision: z.number().int(), title: z.string(), bodyMd: z.string(),
   status: z.enum(['draft', 'submitted', 'approved', 'superseded']), approvalId: id.nullable(), requirementRefs: z.array(z.string()),

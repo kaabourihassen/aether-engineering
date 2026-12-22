@@ -58,8 +58,8 @@ Complexity scale: **S** ≈ < 1 week, **M** ≈ 1–2 weeks, **L** ≈ 2–4 wee
 
 **Acceptance criteria:**
 - [ ] A repo cannot be enabled without default-branch protection unless an override approval exists. *(M4a, 2026-12-22: proven against the in-process fake GitHub, `github.test.ts` 'repository enablement (IN-75)'; the live check waits for a registered App.)*
-- [ ] A developer agent pushes `feature/AE-n-…` and opens a PR whose body contains all 9 required sections. The tests table matches DB evidence.
-- [ ] Pushes to the default branch, a protected branch or another task's branch are rejected. A change under `.github/workflows` is rejected by GitHub and surfaced as a policy finding.
+- [ ] A developer agent pushes `feature/AE-n-…` and opens a PR whose body contains all 9 required sections. The tests table matches DB evidence. *(M4b, 2026-12-22: the platform pushes the verified head and opens the PR on `IMPLEMENTATION_COMPLETE` (IN-79); proven in `pull-requests.test.ts` against the fake GitHub and in the executor's `test_push.py` against a local smart-HTTP remote. The live check waits for a registered App.)*
+- [ ] Pushes to the default branch, a protected branch or another task's branch are rejected. A change under `.github/workflows` is rejected by GitHub and surfaced as a policy finding. *(M4b, 2026-12-22: the executor refuses these before contacting GitHub (`BRANCH_POLICY`, `WORKFLOWS_CHANGED`, IN-78) and the task is blocked with `PR_POLICY: …` and `policy.denied`; GitHub's own refusal is not exercised until the live check.)*
 - [ ] No installation token is present in logs, the DB, run events or the runtime environment (automated scan of all stores after the e2e test).
 - [ ] With webhooks disabled, a PR merge on GitHub is reflected in Aether within 2 minutes (reconciler).
 - [ ] Duplicate webhook deliveries are processed once, and invalid signatures are rejected with 401. *(M4a, 2026-12-22: proven in `github.test.ts` 'webhooks (IN-76)', including concurrent duplicates; the live check waits for a registered App.)*
