@@ -8,7 +8,7 @@ requires-python = ">=3.12"
 package = false
 
 [tool.uv.workspace]
-members = ["packages/contracts/python", "services/agent-runtime", "services/executor"]
+members = ["packages/contracts/python", "services/agent-runtime", "services/executor", "services/egress-proxy"]
 
 [tool.uv.sources]
 aether-contracts = { workspace = true }

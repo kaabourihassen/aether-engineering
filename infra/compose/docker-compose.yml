@@ -130,12 +130,18 @@ services:
       DATA_ROOT: /var/lib/aether
       AETHER_DATA_VOLUME: ${AETHER_DATA_VOLUME:-aether-data}
       SANDBOX_IMAGES: '{"node":"aether/sandbox-node:0.1.0","python":"aether/sandbox-python:0.1.0","polyglot":"aether/sandbox-polyglot:0.1.0"}'
-    secrets: [executor_service_token]
+      # M3b (doc 11 §6): installs reach registries only through the egress proxy, which the executor attaches to the
+      # workspace's internal network for the install (by container name) and drives through its admin API.
+      EGRESS_PROXY_CONTAINER: ${COMPOSE_PROJECT_NAME:-aether}-egress-proxy-1
+      EGRESS_ADMIN_URL: http://egress-proxy:3129
+      EGRESS_ADMIN_TOKEN_FILE: /run/secrets/egress_admin_token
+    secrets: [executor_service_token, egress_admin_token]
     volumes: ["aether-data:/var/lib/aether"]
     networks: [core, docker]
     depends_on:
       control-plane: { condition: service_healthy }
       docker-socket-proxy: { condition: service_started }
+      egress-proxy: { condition: service_started }
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/v1/health').status == 200 else 1)"]
       interval: 15s
@@ -164,6 +170,23 @@ services:
       INFO: 0
     volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
     networks: [docker]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  # doc 11 §1, §6, doc 13 TH2: the install phase's only way out. CONNECT to :443 of allowlisted hosts with public
+  # addresses, per sandbox network; every request logged. No Docker access; the admin API needs a token.
+  egress-proxy:
+    image: aether/egress-proxy:dev
+    build:
+      context: ../..
+      dockerfile: services/Dockerfile
+      args: { PACKAGE: aether-egress, ENTRYPOINT: aether-egress }
+    environment:
+      EGRESS_ADMIN_TOKEN_FILE: /run/secrets/egress_admin_token
+    secrets: [egress_admin_token]
+    networks: [core, egress]
+    read_only: true
+    cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
 
@@ -227,6 +250,7 @@ networks:
     internal: false # M1: runtime needs outbound HTTPS to LLM providers from M2; sandboxes get isolated networks in M3
   docker:
     internal: true # executor ↔ docker-socket-proxy only
+  egress: {} # egress-proxy → registries (sandboxes reach the proxy over their own internal aether-sandbox-* network)
 
 volumes:
   pgdata: {}
@@ -243,4 +267,5 @@ secrets:
   token_signing_key: { file: ./secrets/token_signing_key }
   runtime_service_token: { file: ./secrets/runtime_service_token }
   executor_service_token: { file: ./secrets/executor_service_token }
+  egress_admin_token: { file: ./secrets/egress_admin_token }
   anthropic_api_key: { file: ./secrets/anthropic_api_key }

@@ -39,7 +39,7 @@ jobs:
       - run: uv sync --all-packages --frozen
       - run: uv run ruff check services packages/contracts/python
       - run: uv run ruff format --check services packages/contracts/python/tests
-      - run: uv run mypy services/agent-runtime/src services/executor/src
+      - run: uv run mypy services/agent-runtime/src services/executor/src services/egress-proxy/src
       - run: uv run pytest -q packages/contracts/python services
 
   integration:

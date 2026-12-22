@@ -2,6 +2,7 @@
 # Shared image recipe for the Python services. Build context: repository root.
 #   docker build -f services/Dockerfile --build-arg PACKAGE=aether-agent-runtime --build-arg ENTRYPOINT=aether-runtime .
 #   docker build -f services/Dockerfile --build-arg PACKAGE=aether-executor      --build-arg ENTRYPOINT=aether-executor .
+#   docker build -f services/Dockerfile --build-arg PACKAGE=aether-egress        --build-arg ENTRYPOINT=aether-egress .
 FROM python:3.12-slim-bookworm AS build
 COPY --from=ghcr.io/astral-sh/uv:0.11.16 /uv /bin/uv
 ARG PACKAGE
@@ -12,6 +13,7 @@ COPY pyproject.toml uv.lock ./
 COPY packages/contracts/python packages/contracts/python
 COPY services/agent-runtime services/agent-runtime
 COPY services/executor services/executor
+COPY services/egress-proxy services/egress-proxy
 RUN uv sync --frozen --no-dev --no-editable --package "${PACKAGE}"
 
 FROM python:3.12-slim-bookworm
