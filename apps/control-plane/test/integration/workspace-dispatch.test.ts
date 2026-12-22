@@ -9,7 +9,9 @@ import { ProjectsService } from '../../src/projects/projects.service.js';
 import { RunsService } from '../../src/runs/runs.service.js';
 import { SchedulerService } from '../../src/scheduler/scheduler.service.js';
 import { TasksService } from '../../src/tasks/tasks.service.js';
+import { WorkflowHooks } from '../../src/workflow/policy-hooks.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
+import { WorkspacesService } from '../../src/workspaces/workspaces.service.js';
 import { bearer, createOwner, type Infra, OWNER, startApp, startInfra, type TestApp } from './harness.js';
 import { claim, claimClaims } from './runtime-sim.js';
 
@@ -136,6 +138,31 @@ describe('workspace provisioning dispatch (IN-47)', () => {
       expect(seen.some((s) => s.method === 'DELETE' && s.path === `/v1/admin/workspaces/${ws.id}`)).toBe(true);
       expect((await workspaceOf(task.id)).status).toBe('DELETED');
     }
+  });
+
+  it('leaves the workspace PROVISIONING on 202, and a later reconcile tick marks it READY (I-4a)', async () => {
+    const task = await assignedTask();
+    replies.push((s) => ({ status: 202, body: { workspaceId: (s.body as { workspaceId: string }).workspaceId, status: 'PROVISIONING' } }));
+    await relay();
+    expect((await workspaceOf(task.id)).status).toBe('PROVISIONING');
+    expect(await q(`SELECT 1 FROM outbox_events WHERE type = 'workspace.provision' AND dispatched_at IS NULL AND payload->>'taskId' = $1`, [task.id])).toHaveLength(0);
+    replies.push((s) => ({ status: 202, body: { workspaceId: (s.body as { workspaceId: string }).workspaceId, status: 'PROVISIONING' } }));
+    await t.app.get(WorkspacesService).reconcileProvisioning();
+    expect((await workspaceOf(task.id)).status).toBe('PROVISIONING');
+    await t.app.get(WorkspacesService).reconcileProvisioning();
+    expect(await workspaceOf(task.id)).toMatchObject({ status: 'READY', base_sha: SHA });
+    expect(provisionCalls().length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('tears down the workspace of a REJECTED task (doc 11 §3)', async () => {
+    const task = await assignedTask();
+    await relay();
+    await t.app.get<Db>(DB).transaction(async (tx) => {
+      await t.app.get(WorkflowHooks).taskTransitioned(tx, { ...task, status: 'REJECTED' }, 'IN_REVIEW');
+    });
+    expect((await workspaceOf(task.id)).status).toBe('TEARING_DOWN');
+    await t.app.get(WorkspacesService).teardown(task.id);
+    expect((await workspaceOf(task.id)).status).toBe('DELETED');
   });
 
   it('never provisions a workspace whose task was cancelled before the effect ran', async () => {

@@ -151,6 +151,12 @@ describe('decide — transition table (doc 12 §2)', () => {
     expect(decide(f({ status: 'IN_REVIEW', evidence: rej }), 'REJECTED', 'SYS').ok).toBe(false);
   });
 
+  it('T10 tears the workspace down (doc 11 §3: REJECTED → TEARING_DOWN)', () => {
+    const rej = ev({ review: { outcome: 'REJECTED', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0 } });
+    const d = decide(f({ status: 'IN_REVIEW', evidence: rej, approval: approved('scope_change') }), 'REJECTED', 'SYS');
+    expect(d.ok && d.effects).toContainEqual({ type: 'workspace.teardown' });
+  });
+
   it('T11 CHANGES_REQUESTED → IN_PROGRESS, redirected to BLOCKED(ESCALATED) at 3 cycles', () => {
     expect(decide(f({ status: 'CHANGES_REQUESTED', reviewCycles: 2 }), 'IN_PROGRESS', 'SYS')).toMatchObject({ ...ok('IN_PROGRESS'), transition: 'T11' });
     expect(decide(f({ status: 'CHANGES_REQUESTED', reviewCycles: 3 }), 'IN_PROGRESS', 'SYS')).toMatchObject({ ...ok('BLOCKED'), transition: 'T11', blockedReason: 'ESCALATED' });

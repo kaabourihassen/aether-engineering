@@ -35,7 +35,7 @@ from .files import WorkspaceFiles
 from .sandbox import SandboxManager
 from .storage import Storage, checked_id
 from .workspace_git import WorkspaceGit
-from .workspaces import Workspaces
+from .workspaces import ProvisionJobs, Workspaces
 
 PROBLEM = "application/problem+json"
 
@@ -52,6 +52,7 @@ class ExecutorContext:
     git_ws: WorkspaceGit | None = None
     evidence: EvidenceClient | None = None
     evidence_key: bytes | None = None
+    jobs: ProvisionJobs | None = None  # I-4a; built from `workspaces` when absent
     # Review C2: a suite runs alone. Mutating calls get 409 while one runs, and a suite gets 409 while any is in
     # flight, so the tree a record describes cannot be changed and restored under it. Single-threaded asyncio: the
     # check and the update below have no await between them.
@@ -137,9 +138,15 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
 
     adm = APIRouter(prefix="/v1/admin", dependencies=[Depends(_admin)])
 
-    @adm.post("/workspaces")
-    async def provision(body: WorkspaceProvisionRequest) -> dict[str, Any]:
-        return to_wire(await ctx.workspaces.provision(body))
+    jobs = ctx.jobs or ProvisionJobs(ctx.workspaces)
+
+    @adm.post("/workspaces", response_model=None)
+    async def provision(body: WorkspaceProvisionRequest) -> dict[str, Any] | JSONResponse:
+        """I-4a: 200 with the result once the worktree is ready, 202 while the job runs (POST again to poll)."""
+        result = await jobs.submit(body)
+        if result is None:
+            return JSONResponse({"workspaceId": str(body.workspace_id), "status": "PROVISIONING"}, status_code=202)
+        return to_wire(result)
 
     @adm.delete("/workspaces/{workspace_id}", status_code=204)
     async def teardown(workspace_id: str) -> Response:

@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     # M3c (doc 11 §5, doc 10 §6): commit limits, identity and the secret scanner.
     max_commit_file_bytes: int = Field(default=10 * 1024 * 1024, alias="MAX_COMMIT_FILE_BYTES")
     commit_email: str = Field(default="aether-bot@users.noreply.aether.local", alias="COMMIT_EMAIL")
+    # I-4a: how long POST /v1/admin/workspaces waits for a provisioning job before answering 202.
+    provision_wait_seconds: float = Field(default=2.0, alias="PROVISION_WAIT_SECONDS")
     # M3d (doc 11 §9): the disk watermark that stops provisioning, the GC target, and how often GC runs.
     disk_watermark_pct: float = Field(default=85.0, alias="DISK_WATERMARK_PCT")
     disk_gc_target_pct: float = Field(default=75.0, alias="DISK_GC_TARGET_PCT")

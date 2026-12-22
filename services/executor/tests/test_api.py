@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import inspect
 import json
+import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -279,6 +280,23 @@ def test_exec_returns_result(sandboxed: tuple[TestClient, Storage, FakeSandbox, 
         f"/v1/workspaces/{wid}/exec", json={"argv": ["npm", "run", "lint"], "phase": "test"}, headers=exec_auth(wid)
     )
     assert lint.status_code == 200, lint.text
+
+
+def test_provision_answers_202_while_running_then_200(tmp_path: Path) -> None:
+    settings = Settings(DATA_ROOT=tmp_path / "aether", WORKER_ID="executor-test", PROVISION_WAIT_SECONDS=0)
+    http = httpx.AsyncClient(base_url="http://cp", transport=httpx.MockTransport(control_plane))
+    with TestClient(create_app(settings, start_heartbeats=False, http=http, service_token=SERVICE_TOKEN)) as c:
+        url = seed_source(Storage(settings.data_root))
+        wid = new_id()
+        first = c.post("/v1/admin/workspaces", json=provision_body(url, wid), headers=ADMIN)
+        assert first.status_code == 202, first.text
+        assert first.json() == {"workspaceId": wid, "status": "PROVISIONING"}
+        deadline = time.monotonic() + 30
+        while (resp := c.post("/v1/admin/workspaces", json=provision_body(url, wid), headers=ADMIN)).status_code == 202:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["workspaceId"] == wid and len(resp.json()["baseSha"]) == 40
 
 
 def test_exec_returns_429_with_retry_after_when_busy(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:

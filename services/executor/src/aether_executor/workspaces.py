@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import shutil
@@ -16,7 +17,7 @@ from urllib.request import url2pathname
 
 from aether_contracts import ExecutionProfile, WorkspaceProvisionRequest, WorkspaceProvisionResult
 
-from .errors import InvalidInput, NotFound
+from .errors import InvalidInput, NotFound, ProblemError, Upstream
 from .git import Git
 from .storage import Storage, checked_id
 
@@ -33,6 +34,9 @@ PROJECT_FILE = "aether-project"
 TASK_FILE = "aether-task"  # the task key, for the Aether-Task commit trailer (M3c)
 SHA = re.compile(r"^[0-9a-f]{40}$")
 REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$")
+
+
+log = logging.getLogger("aether_executor.workspaces")
 
 
 def _make_writable_and_retry(func: Any, path: str, _exc: object) -> None:
@@ -216,3 +220,36 @@ class Workspaces:
         return WorkspaceProvisionResult.model_validate(
             {"workspaceId": wid, "branch": branch, "baseSha": base_sha, "hostPath": str(path)}
         )
+
+
+class ProvisionJobs:
+    """I-4a: provisioning runs as one background job per workspace, so a slow first fetch never holds the caller
+    (the control plane's outbox relay). `submit` waits up to `wait_s`: the result when the job is done (it is then
+    forgotten: provision is idempotent, so a later submit just re-checks), None while it runs (HTTP 202; the control
+    plane re-submits on its reconcile tick). A ProblemError is raised to one submit and forgotten, so the next submit
+    runs again; any other failure is an Upstream error."""
+
+    def __init__(self, workspaces: Workspaces, wait_s: float = 2.0) -> None:
+        self.workspaces = workspaces
+        self.wait_s = wait_s
+        self._jobs: dict[str, asyncio.Task[WorkspaceProvisionResult]] = {}
+
+    async def submit(self, req: WorkspaceProvisionRequest) -> WorkspaceProvisionResult | None:
+        wid = checked_id(str(req.workspace_id), "workspaceId")
+        job = self._jobs.get(wid)
+        if job is None:
+            job = asyncio.create_task(self.workspaces.provision(req), name=f"provision-{wid}")
+            job.add_done_callback(lambda t: t.cancelled() or t.exception())  # retrieved even if nobody polls again
+            self._jobs[wid] = job
+        await asyncio.wait({job}, timeout=self.wait_s)
+        if not job.done():
+            return None
+        if self._jobs.get(wid) is job:
+            del self._jobs[wid]
+        exc = job.exception()
+        if exc is None:
+            return job.result()
+        if isinstance(exc, ProblemError):
+            raise exc
+        log.error("provisioning workspace %s failed: %r", wid, exc)
+        raise Upstream(f"provisioning failed: {type(exc).__name__}") from exc

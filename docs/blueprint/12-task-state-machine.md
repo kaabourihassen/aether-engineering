@@ -65,7 +65,7 @@ Actor classes:
 | T7 | PR_OPEN → IN_REVIEW | SYS | review run claimed by agent ≠ author | run id | — |
 | T8 | IN_REVIEW → REVIEW_APPROVED | SYS (from REV result) | review outcome ∈ {APPROVED, APPROVED_WITH_COMMENTS}; `review.head_sha = PR.head_sha`; reviewer ≠ author; no open CRITICAL/HIGH blocking findings; if security review required: SEC verdict ∈ {PASS, PASS_WITH_FINDINGS} at same SHA; CI checks not failing | review id(s) | QA run |
 | T9 | IN_REVIEW → CHANGES_REQUESTED | SYS (from REV/SEC result) | outcome CHANGES_REQUESTED or SEC BLOCK | review id, finding ids | `review_cycles++`; dev run with findings |
-| T10 | IN_REVIEW → REJECTED | SYS (from REV) + **PO confirmation** | outcome REJECTED; PO confirms (approval) — otherwise treated as CHANGES_REQUESTED + TL escalation | review id, approval id | PR closed; TL notified to re-plan |
+| T10 | IN_REVIEW → REJECTED | SYS (from REV) + **PO confirmation** | outcome REJECTED; PO confirms (approval) — otherwise treated as CHANGES_REQUESTED + TL escalation | review id, approval id | PR closed; TL notified to re-plan; workspace torn down (doc 11 §3, M3d) |
 | T11 | CHANGES_REQUESTED → IN_PROGRESS | SYS | `review_cycles < 3`, else → BLOCKED(ESCALATED) | — | dev run (same author) |
 | T12 | REVIEW_APPROVED → QA_IN_PROGRESS | SYS | QA run claimed | run id | — |
 | T13 | QA_IN_PROGRESS → QA_PASSED | SYS (from QA result) | verdict PASSED; `qa.head_sha = PR.head_sha`; every acceptance criterion has a scenario with a **verified** test run (exit 0, same SHA, valid executor signature, not dirty) | qa report id, test run ids | Merge approval request (bound to head SHA) |

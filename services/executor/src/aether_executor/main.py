@@ -32,7 +32,7 @@ from .sandbox import SandboxManager
 from .settings import Settings, read_secret
 from .storage import Storage
 from .workspace_git import WorkspaceGit
-from .workspaces import Workspaces
+from .workspaces import ProvisionJobs, Workspaces
 
 __all__ = ["Settings", "create_app", "read_secret", "run"]
 
@@ -189,6 +189,7 @@ def create_app(
         service_token=token,
         sandbox=manager,
         evidence=EvidenceClient(client, token),
+        jobs=ProvisionJobs(workspaces, settings.provision_wait_seconds),
         evidence_key=evidence_key or (read_secret("EVIDENCE_SIGNING_KEY") or "").encode("utf-8") or None,
     )
 
