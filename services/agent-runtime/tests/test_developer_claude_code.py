@@ -44,8 +44,13 @@ class FakeSession:
     async def __aexit__(self, *exc: object) -> None:
         self.client.closed = True
 
-    async def turn(self, prompt: str, *, output_schema: dict[str, Any] | None = None) -> SessionResult:
+    async def turn(
+        self, prompt: str, *, output_schema: dict[str, Any] | None = None, timeout_s: float | None = None
+    ) -> SessionResult:
         self.client.prompts.append((prompt, output_schema))
+        self.client.timeouts.append(timeout_s)
+        if self.client.on_message:
+            await self.client.on_message(usage())
         step = self.client.turns.pop(0)
         sid = "s-1"
         for call in step.get("calls", []):
@@ -68,11 +73,16 @@ class FakeSessionClient:
         self.prompts: list[tuple[str, dict[str, Any] | None]] = []
         self.opened: dict[str, Any] = {}
         self.closed = False
+        self.timeouts: list[float | None] = []
+        self.on_message: Any = None
 
     async def complete(self, **kw: Any) -> ModelResponse:
         raise AssertionError("the session path must not call complete()")
 
-    def open_session(self, *, handler: ToolHandler, max_tool_calls: int, **kw: Any) -> FakeSession:
+    def open_session(
+        self, *, handler: ToolHandler, max_tool_calls: int, on_message: Any = None, **kw: Any
+    ) -> FakeSession:
+        self.on_message = on_message
         self.opened = {"max_tool_calls": max_tool_calls, "tools": [s.name for s in handler.specs()], **kw}
         return FakeSession(self, handler, max_tool_calls)
 
@@ -162,3 +172,21 @@ async def test_an_unknown_tool_is_refused_without_an_executor_call() -> None:
     with pytest.raises(AgentError):
         await agent.run(ctx)
     assert len(fake.tokens) == 3  # only verify's three git:status calls reached the executor; Bash never did
+
+
+async def test_each_turn_gets_the_remaining_wall_clock() -> None:
+    """Final review I3."""
+    model = FakeSessionClient([WORK, FINAL])
+    agent, ctx, _, _ = setup([], model=model)  # type: ignore[arg-type]
+    await agent.run(ctx)
+    assert len(model.timeouts) == 2
+    assert all(t is not None and 0 < t <= ctx.spec.limits.wall_clock_sec for t in model.timeouts)
+
+
+async def test_usage_is_metered_through_the_session_messages() -> None:
+    """Final review I4: llm_call events come from each model message, not one per turn."""
+    model = FakeSessionClient([WORK, FINAL])
+    agent, ctx, _, emitted = setup([], model=model)  # type: ignore[arg-type]
+    await agent.run(ctx)
+    assert model.on_message is not None
+    assert len(events_of(emitted, "llm_call")) == 2  # one per message the fake reported (one per turn here)

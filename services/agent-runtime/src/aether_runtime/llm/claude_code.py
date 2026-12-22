@@ -21,7 +21,7 @@ import shutil
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -189,10 +189,12 @@ class ClaudeCodeModelClient:
     @classmethod
     def from_settings(cls, bin_path: str, oauth_token: str | None) -> ClaudeCodeModelClient:
         resolved = shutil.which(bin_path) or bin_path
-        # On Windows the npm shim is a .cmd file, which only a shell can start: run it through cmd.exe.
-        command = (
-            ["cmd.exe", "/c", resolved] if sys.platform == "win32" and resolved.lower().endswith(".cmd") else [resolved]
-        )
+        command = [resolved]
+        if sys.platform == "win32" and resolved.lower().endswith(".cmd"):
+            # The npm shim is a .cmd file: run the package's native executable instead, so a kill reaches claude
+            # itself rather than only cmd.exe (final review I5); fall back to cmd.exe /c if it is not there.
+            native = Path(resolved).parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+            command = [str(native)] if native.exists() else ["cmd.exe", "/c", resolved]
         return cls(command, oauth_token)
 
     async def complete(
@@ -242,6 +244,7 @@ class ClaudeCodeModelClient:
         handler: ToolHandler,
         max_tool_calls: int,
         timeout_s: float | None = None,
+        on_message: Callable[[ModelResponse], Awaitable[None]] | None = None,
     ) -> ClaudeCodeSession:
         """A tool session (IN-70): Claude Code runs the tool loop, the runtime answers every tool call."""
         from aether_runtime.llm.tool_session import ClaudeCodeSession
@@ -255,4 +258,5 @@ class ClaudeCodeModelClient:
             handler=handler,
             max_tool_calls=max_tool_calls,
             timeout_s=timeout_s or self._timeout_s,
+            on_message=on_message,
         )

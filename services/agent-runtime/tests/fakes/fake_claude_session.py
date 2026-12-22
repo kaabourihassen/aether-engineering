@@ -42,6 +42,20 @@ def main() -> None:
     sid = config.get("session_id", "s-1")
     tools = [f"mcp__aether__{n}" for n in names] + config.get("extra_tools", [])
     print(json.dumps({"type": "system", "subtype": "init", "session_id": sid, "tools": tools}), flush=True)
+    for m in config.get("messages", []):
+        msg = {
+            "id": m["id"],
+            "model": "claude-opus-5-5",
+            "usage": m["usage"],
+            "content": [{"type": "text", "text": "x"}],
+        }
+        print(json.dumps({"type": "assistant", "message": msg}), flush=True)
+    if config.get("flood"):
+        print("x" * int(config["flood"]), flush=True)
+    if config.get("sleep"):
+        import time
+
+        time.sleep(float(config["sleep"]))
     replies = []
     for call in config.get("calls", []):
         print(

@@ -173,6 +173,7 @@ class DeveloperAgent(LlmAgent):
             handler=handler,
             max_tool_calls=ctx.spec.limits.max_steps,
             timeout_s=max(ctx.wall_clock_remaining(), 1.0),
+            on_message=ctx.record_llm_call,  # final review I4: each model message is metered and limited as it comes
         )
         async with session:
             prompt = json.dumps(task_input, ensure_ascii=False)
@@ -213,12 +214,13 @@ class DeveloperAgent(LlmAgent):
         self, ctx: RunContext, session: Any, prompt: str, *, output_schema: dict[str, Any] | None = None
     ) -> SessionResult:
         try:
-            result: SessionResult = await session.turn(prompt, output_schema=output_schema)
+            result: SessionResult = await session.turn(
+                prompt, output_schema=output_schema, timeout_s=max(ctx.wall_clock_remaining(), 1.0)
+            )
         except ModelRefused as e:
             raise AgentError("needs_human", "AGENT_BLOCKED", "MODEL_REFUSAL", str(e)) from e
         except LlmFatal as e:
             raise AgentError("failed", "FATAL", "LLM_REQUEST_REJECTED", str(e)[:4000]) from e
-        await ctx.record_llm_call(result.response)
         return result
 
 

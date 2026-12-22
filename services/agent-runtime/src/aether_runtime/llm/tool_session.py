@@ -21,7 +21,7 @@ import shutil
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -41,6 +41,9 @@ PREFIX = f"mcp__{SERVER}__"
 BRIDGE_SCRIPT = Path(__file__).resolve().parent.parent / "mcp_bridge.py"
 DEFAULT_PROTOCOL = "2025-06-18"
 STRUCTURED_TOOL = "StructuredOutput"
+# One JSON-RPC or stream-json line can carry a whole file (writes up to 1 MiB, JSON-escaped): final review I1.
+STREAM_LIMIT = 16 * 1024 * 1024
+KILL_WAIT_S = 10.0
 
 
 @dataclass
@@ -67,7 +70,9 @@ class _Session(Protocol):
 
     async def __aexit__(self, *exc: object) -> None: ...
 
-    async def turn(self, prompt: str, *, output_schema: dict[str, Any] | None = None) -> SessionResult: ...
+    async def turn(
+        self, prompt: str, *, output_schema: dict[str, Any] | None = None, timeout_s: float | None = None
+    ) -> SessionResult: ...
 
 
 @runtime_checkable
@@ -83,6 +88,7 @@ class ToolSessionClient(Protocol):
         handler: ToolHandler,
         max_tool_calls: int,
         timeout_s: float | None = None,
+        on_message: Callable[[ModelResponse], Awaitable[None]] | None = None,
     ) -> _Session: ...
 
 
@@ -110,7 +116,7 @@ class BridgeServer:
         self.port = 0
 
     async def start(self) -> None:
-        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
+        self._server = await asyncio.start_server(self._serve, "127.0.0.1", 0, limit=STREAM_LIMIT)
         self.port = self._server.sockets[0].getsockname()[1]
 
     async def close(self) -> None:
@@ -136,8 +142,8 @@ class BridgeServer:
                 if reply is not None:
                     writer.write(json.dumps(reply).encode("utf-8") + b"\n")
                     await writer.drain()
-        except (ConnectionError, TimeoutError, asyncio.IncompleteReadError):
-            pass
+        except (ConnectionError, TimeoutError, asyncio.IncompleteReadError, ValueError):
+            pass  # ValueError: a line past STREAM_LIMIT; the session then fails its tool calls and verify reports it
         finally:
             writer.close()
             with contextlib.suppress(Exception):
@@ -205,6 +211,9 @@ class ClaudeCodeSession:
     handler: ToolHandler
     max_tool_calls: int
     timeout_s: float
+    # Final review I4: called with each model message's usage as it arrives (deduplicated by message id), so the
+    # run's cost and output-token limits apply inside a turn; whatever it raises stops the turn.
+    on_message: Callable[[ModelResponse], Awaitable[None]] | None = None
     session_id: str | None = None
     usage_calls: list[ModelResponse] = field(default_factory=list)
     _home: Path | None = None
@@ -277,8 +286,12 @@ class ClaudeCodeSession:
             args += ["--json-schema", json.dumps(output_schema)]
         return args
 
-    async def turn(self, prompt: str, *, output_schema: dict[str, Any] | None = None) -> SessionResult:
+    async def turn(
+        self, prompt: str, *, output_schema: dict[str, Any] | None = None, timeout_s: float | None = None
+    ) -> SessionResult:
+        """One turn. ``timeout_s`` is this turn's deadline (the caller's remaining wall clock, final review I3)."""
         assert self._home and self._bridge
+        limit_s = timeout_s if timeout_s is not None else self.timeout_s
         started = time.monotonic()
         try:
             self._proc = await asyncio.create_subprocess_exec(
@@ -289,26 +302,31 @@ class ClaudeCodeSession:
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(self._home),
                 env=child_env(self._home, self.oauth_token),
-                limit=16 * 1024 * 1024,
+                limit=STREAM_LIMIT,
             )
         except (FileNotFoundError, PermissionError, NotADirectoryError) as exc:
             raise LlmFatal(f"CLAUDE_CODE_NOT_INSTALLED: cannot run {self.command[0]}: {exc}") from exc
         proc = self._proc
         assert proc.stdin and proc.stdout and proc.stderr
-        proc.stdin.write(prompt.encode("utf-8"))
-        await proc.stdin.drain()
-        proc.stdin.close()
         stderr_task = asyncio.create_task(proc.stderr.read())
         try:
+            proc.stdin.write(prompt.encode("utf-8"))
+            await proc.stdin.drain()
+            proc.stdin.close()
             result = await asyncio.wait_for(
-                self._read_events(proc.stdout, structured=output_schema is not None), self.timeout_s
+                self._read_events(proc.stdout, structured=output_schema is not None), limit_s
             )
         except TimeoutError as exc:
-            self._kill()
-            raise LlmUnavailable(f"Claude Code session turn exceeded {self.timeout_s:.0f} s and was killed") from exc
+            raise LlmUnavailable(f"Claude Code session turn exceeded {limit_s:.0f} s and was killed") from exc
+        except ValueError as exc:  # a stream-json line past STREAM_LIMIT (LimitOverrunError surfaces as ValueError)
+            raise LlmUnavailable("Claude Code wrote an output line past the stream limit; the turn was killed") from exc
+        except ConnectionError as exc:
+            raise LlmUnavailable(f"Claude Code exited before reading its prompt: {exc}") from exc
         finally:
-            await proc.wait()
-            err = await stderr_task
+            # Final review I2: whatever ended the read (an error, a limit raised while metering, a cancellation),
+            # the process is killed and the waits are bounded.
+            await self._reap(proc, stderr_task)
+        err = stderr_task.result() if stderr_task.done() and not stderr_task.cancelled() else b""
         stopped = self._bridge.stopped
         if result is None:
             if stopped != "done":
@@ -323,14 +341,39 @@ class ClaudeCodeSession:
             if output_schema is not None and structured is not None
             else str(result.get("result") or "")
         )
-        response = usage_response(result, model=self.model, text=text, latency_ms=_ms(started))
+        # With on_message the usage was metered message by message; the turn's response then carries none.
+        source: dict[str, Any] = {} if self.on_message else result
+        response = usage_response(source, model=self.model, text=text, latency_ms=_ms(started))
         self.usage_calls.append(response)
         return SessionResult(self.session_id, text, structured, response, stopped, self.tool_calls)
+
+    async def _reap(self, proc: asyncio.subprocess.Process, stderr_task: asyncio.Task[bytes]) -> None:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+        with contextlib.suppress(TimeoutError, ProcessLookupError):
+            await asyncio.shield(asyncio.wait_for(proc.wait(), KILL_WAIT_S))
+        if not stderr_task.done():
+            with contextlib.suppress(TimeoutError, asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(stderr_task), 1.0)
+        if not stderr_task.done():
+            stderr_task.cancel()
 
     async def _read_events(self, stdout: asyncio.StreamReader, *, structured: bool) -> dict[str, Any] | None:
         # --json-schema adds Claude Code's own StructuredOutput tool (how the validated reply is returned).
         builtin = {STRUCTURED_TOOL} if structured else set()
         result: dict[str, Any] | None = None
+        pending: dict[str, Any] | None = None  # the latest event of the current model message
+
+        async def flush() -> None:
+            nonlocal pending
+            msg, pending = pending, None
+            if msg is not None and self.on_message is not None:
+                served = str(msg.get("model") or self.model)
+                await self.on_message(
+                    usage_response({"usage": msg.get("usage") or {}}, model=served, text="", latency_ms=0)
+                )
+
         while line := await stdout.readline():
             try:
                 event = json.loads(line)
@@ -338,16 +381,24 @@ class ClaudeCodeSession:
                 continue
             if not isinstance(event, dict):
                 continue
-            if event.get("type") == "system" and event.get("subtype") == "init":
+            kind = event.get("type")
+            if kind == "system" and event.get("subtype") == "init":
                 self.session_id = event.get("session_id") or self.session_id
                 foreign = [t for t in event.get("tools") or [] if not str(t).startswith(PREFIX) and t not in builtin]
                 if foreign:
-                    self._kill()
                     raise LlmFatal(
                         f"Claude Code session exposed tools outside the platform's: {scrub(str(foreign))[:300]}"
                     )
-            elif event.get("type") == "result":
+            elif kind == "assistant":
+                msg = event.get("message") or {}
+                if pending is not None and msg.get("id") != pending.get("id"):
+                    await flush()
+                if msg.get("usage"):
+                    pending = msg
+            elif kind == "result":
+                await flush()
                 result = event
+        await flush()
         return result
 
 

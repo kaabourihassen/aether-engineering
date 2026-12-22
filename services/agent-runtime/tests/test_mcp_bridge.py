@@ -38,13 +38,15 @@ class Handler:
         return "cancel" if self.stop_after is not None and len(self.calls) >= self.stop_after else None
 
 
-def session(tmp_path: Path, config: dict[str, Any], handler: Handler, max_tool_calls: int = 20) -> tuple[Any, Path]:
+def session(
+    tmp_path: Path, config: dict[str, Any], handler: Handler, max_tool_calls: int = 20, **kw: Any
+) -> tuple[Any, Path]:
     log = tmp_path / "log.json"
     cfg = tmp_path / "cfg.json"
     cfg.write_text(json.dumps({"log": str(log), **config}), encoding="utf-8")
     client = ClaudeCodeModelClient([sys.executable, str(FAKE), str(cfg)], "oauth-token-value-123")
     return client.open_session(
-        model="claude-opus-5-5", system=["sys"], effort="high", handler=handler, max_tool_calls=max_tool_calls
+        model="claude-opus-5-5", system=["sys"], effort="high", handler=handler, max_tool_calls=max_tool_calls, **kw
     ), log
 
 
@@ -151,3 +153,96 @@ async def test_the_session_directory_is_removed(tmp_path: Path) -> None:
         home = s._home
         assert home is not None and home.exists()
     assert not home.exists()
+
+
+async def test_a_tool_call_line_over_64_kib_is_handled(tmp_path: Path) -> None:
+    """Final review I1: file writes up to 1 MiB arrive as one JSON-RPC line."""
+    h = Handler(names=("ws_write_file",))
+    big = {"name": "ws_write_file", "arguments": {"path": "a.ts", "content": "y" * 300_000}}
+    s, log = session(tmp_path, {"calls": [big, {"name": "ws_write_file", "arguments": {"path": "b"}}]}, h)
+    async with s:
+        r = await s.turn("go")
+    assert len(h.calls) == 2 and len(h.calls[0][1]["content"]) == 300_000
+    assert logged(log)["replies"][1]["result"]["isError"] is False
+    assert r.stopped == "done"
+
+
+async def test_an_oversized_output_line_is_transient_and_kills_the_process(tmp_path: Path, monkeypatch: Any) -> None:
+    """Final review I2: a line past the stream limit must not hang or surface as a crash."""
+    import aether_runtime.llm.tool_session as ts
+    from aether_runtime.llm import LlmUnavailable
+
+    monkeypatch.setattr(ts, "STREAM_LIMIT", 64 * 1024)
+    s, _ = session(tmp_path, {"flood": 200_000, "sleep": 30}, Handler())
+    async with s:
+        with pytest.raises(LlmUnavailable):
+            await asyncio.wait_for(s.turn("go"), 15)
+        assert s._proc is not None and s._proc.returncode is not None
+
+
+async def test_a_cancelled_turn_kills_the_process(tmp_path: Path) -> None:
+    s, _ = session(tmp_path, {"sleep": 30}, Handler())
+    async with s:
+        task = asyncio.create_task(s.turn("go"))
+        await asyncio.sleep(1.5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 10)
+        assert s._proc is not None and s._proc.returncode is not None
+
+
+async def test_each_turn_gets_its_own_deadline(tmp_path: Path) -> None:
+    """Final review I3: the timeout is per turn, from the caller's remaining wall clock."""
+    from aether_runtime.llm import LlmUnavailable
+
+    s, _ = session(tmp_path, {"sleep": 30}, Handler())
+    async with s:
+        with pytest.raises(LlmUnavailable):
+            await asyncio.wait_for(s.turn("go", timeout_s=1), 10)
+
+
+async def test_every_model_message_is_metered_as_it_arrives(tmp_path: Path) -> None:
+    """Final review I4: usage per assistant message (deduplicated by id), so limits apply inside a turn."""
+    seen: list[Any] = []
+
+    async def on_message(resp: Any) -> None:
+        seen.append(resp)
+
+    msgs = [
+        {"id": "m1", "usage": {"input_tokens": 10, "output_tokens": 2}},
+        {"id": "m1", "usage": {"input_tokens": 10, "output_tokens": 5}},
+        {"id": "m2", "usage": {"input_tokens": 3, "output_tokens": 7, "cache_read_input_tokens": 100}},
+    ]
+    s, _ = session(tmp_path, {"messages": msgs}, Handler(), on_message=on_message)
+    async with s:
+        await s.turn("go")
+    assert [(r.input_tokens, r.output_tokens, r.cache_read_tokens) for r in seen] == [(10, 5, 0), (3, 7, 100)]
+
+
+async def test_a_limit_raised_while_metering_stops_the_turn(tmp_path: Path) -> None:
+    class Over(Exception):
+        pass
+
+    async def on_message(resp: Any) -> None:
+        raise Over
+
+    msgs = [{"id": "m1", "usage": {"input_tokens": 1, "output_tokens": 1}}, {"id": "m2", "usage": {}}]
+    s, _ = session(tmp_path, {"messages": msgs, "sleep": 30}, Handler(), on_message=on_message)
+    async with s:
+        with pytest.raises(Over):
+            await asyncio.wait_for(s.turn("go"), 10)
+        assert s._proc is not None and s._proc.returncode is not None
+
+
+def test_the_windows_npm_shim_resolves_to_the_native_executable(tmp_path: Path, monkeypatch: Any) -> None:
+    """Final review I5: killing cmd.exe would leave claude running; run claude.exe directly."""
+    import aether_runtime.llm.claude_code as cc
+
+    shim = tmp_path / "claude.cmd"
+    shim.write_text("@echo off", encoding="utf-8")
+    native = tmp_path / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+    native.parent.mkdir(parents=True)
+    native.write_bytes(b"MZ")
+    monkeypatch.setattr(cc.shutil, "which", lambda _: str(shim))
+    monkeypatch.setattr(cc.sys, "platform", "win32")
+    assert cc.ClaudeCodeModelClient.from_settings("claude", None)._command == [str(native)]
