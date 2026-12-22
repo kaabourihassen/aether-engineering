@@ -6,16 +6,24 @@ import { AuditService } from '../audit/audit.service.js';
 import { scrub } from '../common/redaction.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
-import { githubInstallations, repositories, webhookDeliveries, type WebhookStatus } from '../database/schema.js';
+import { githubInstallations, pullRequests, repositories, webhookDeliveries, type WebhookStatus } from '../database/schema.js';
 import { createRedis, QUEUES } from '../queue/queue.module.js';
 import { GithubApp } from './github-app.js';
+import { GithubSyncQueue } from './github-sync.queue.js';
 import { type InstallationPayload, InstallationsService } from './installations.service.js';
+import { PullRequestSyncService, snapshotOf } from './pull-request-sync.service.js';
 
 const ACTOR: Actor = { type: 'system', component: 'github-events' };
 
+/** Work a delivery leaves for after its transaction commits (pull request sync takes its own locks). */
+type After = () => Promise<unknown>;
+/** IN-84: pull_request actions that can change what Aether knows of a PR. */
+const PR_ACTIONS = new Set(['synchronize', 'closed', 'reopened', 'edited', 'ready_for_review', 'converted_to_draft']);
+
 /**
- * IN-76: processes stored webhook deliveries from `github-events`. `installation` and `installation_repositories` have
- * consumers in M4a; every other event is kept and marked `ignored` until its consumer arrives (M4c).
+ * IN-76: processes stored webhook deliveries from `github-events`: `installation` and `installation_repositories`
+ * (M4a; M4c blocks the tasks of repositories the App lost), and `pull_request`, `push` and `check_suite` for pull
+ * requests Aether knows (M4c, IN-84). Every other event is kept and marked `ignored`.
  */
 @Injectable()
 export class GithubEventsWorker implements OnModuleInit, OnApplicationShutdown {
@@ -28,6 +36,8 @@ export class GithubEventsWorker implements OnModuleInit, OnApplicationShutdown {
     private readonly installations: InstallationsService,
     private readonly audit: AuditService,
     private readonly github: GithubApp,
+    private readonly sync: PullRequestSyncService,
+    private readonly queue: GithubSyncQueue,
   ) {}
 
   onModuleInit(): void {
@@ -48,7 +58,9 @@ export class GithubEventsWorker implements OnModuleInit, OnApplicationShutdown {
     const [row] = await this.db.select().from(webhookDeliveries).where(eq(webhookDeliveries.deliveryId, deliveryId));
     if (!row || row.status === 'processed' || row.status === 'ignored') return;
     try {
-      const status = await this.db.transaction((tx) => this.dispatch(tx, row.event, row.payload));
+      const after: After[] = [];
+      const status = await this.db.transaction((tx) => this.dispatch(tx, row.event, row.payload, after));
+      for (const run of after) await run();
       await this.finish(deliveryId, status, null);
     } catch (err) {
       await this.finish(deliveryId, 'failed', scrub((err as Error).message).slice(0, 2000));
@@ -56,7 +68,7 @@ export class GithubEventsWorker implements OnModuleInit, OnApplicationShutdown {
     }
   }
 
-  private async dispatch(tx: Tx, event: string, payload: Record<string, unknown>): Promise<WebhookStatus> {
+  private async dispatch(tx: Tx, event: string, payload: Record<string, unknown>, after: After[]): Promise<WebhookStatus> {
     const action = payload.action;
     const inst = payload.installation as InstallationPayload | undefined;
     if (event === 'installation' && inst) {
@@ -66,6 +78,11 @@ export class GithubEventsWorker implements OnModuleInit, OnApplicationShutdown {
         if (action === 'suspend' && !row.suspendedAt) await tx.update(githubInstallations).set({ suspendedAt: sql`now()` }).where(eq(githubInstallations.id, row.id));
         this.github.require().broker.forget(inst.id);
         await this.disableRepositories(tx, eq(repositories.installationId, row.id), 'repository.disabled', () => ({ reason: `installation_${String(action)}`, installationId: inst.id }));
+        const ids = (await tx.select({ id: repositories.id }).from(repositories).where(eq(repositories.installationId, row.id))).map((r) => r.id);
+        const reason = action === 'suspend'
+          ? 'INSTALLATION_SUSPENDED: the GitHub App installation was suspended'
+          : 'INSTALLATION_DELETED: the GitHub App was uninstalled';
+        after.push(() => this.sync.blockTasksOfRepositories(ids, reason));
       }
       return 'processed';
     }
@@ -74,14 +91,48 @@ export class GithubEventsWorker implements OnModuleInit, OnApplicationShutdown {
       const removed = ((payload.repositories_removed as { id: number }[] | undefined) ?? []).map((r) => r.id).filter((id) => typeof id === 'number');
       if (removed.length) {
         this.github.require().broker.forget(inst.id);
-        await this.disableRepositories(
-          tx, and(eq(repositories.installationId, row.id), inArray(repositories.githubRepoId, removed))!, 'repository.access_removed',
-          (r) => ({ installationId: inst.id, githubRepoId: r.githubRepoId }),
-        );
+        const where = and(eq(repositories.installationId, row.id), inArray(repositories.githubRepoId, removed))!;
+        await this.disableRepositories(tx, where, 'repository.access_removed', (r) => ({ installationId: inst.id, githubRepoId: r.githubRepoId }));
+        const ids = (await tx.select({ id: repositories.id }).from(repositories).where(where)).map((r) => r.id);
+        after.push(() => this.sync.blockTasksOfRepositories(ids, 'REPO_ACCESS_REMOVED: the GitHub App no longer has access to the repository'));
       }
       return 'processed';
     }
+    const repoId = (payload.repository as { id?: unknown } | undefined)?.id;
+    if (typeof repoId !== 'number') return 'ignored';
+    if (event === 'pull_request' && typeof action === 'string' && PR_ACTIONS.has(action)) {
+      const pull = payload.pull_request as Parameters<typeof snapshotOf>[0] & { number: number };
+      const [pr] = await this.prsOf(tx, repoId, eq(pullRequests.number, pull.number));
+      if (!pr) return 'ignored';
+      const closedBy = action === 'closed' ? ((payload.sender as { login?: string } | undefined)?.login ?? null) : null;
+      after.push(() => this.sync.apply(pr.id, snapshotOf(pull, closedBy)));
+      return 'processed';
+    }
+    if (event === 'push') {
+      const ref = typeof payload.ref === 'string' ? payload.ref : '';
+      if (!ref.startsWith('refs/heads/')) return 'ignored';
+      const prs = await this.prsOf(tx, repoId, and(eq(pullRequests.headBranch, ref.slice('refs/heads/'.length)), eq(pullRequests.state, 'open'))!);
+      if (!prs.length) return 'ignored';
+      for (const pr of prs) after.push(() => this.queue.add({ kind: 'sync', pullRequestId: pr.id }));
+      return 'processed';
+    }
+    if (event === 'check_suite' && action === 'completed') {
+      const suite = payload.check_suite as Parameters<PullRequestSyncService['recordChecks']>[1][number];
+      const prs = await this.prsOf(tx, repoId, and(eq(pullRequests.headSha, suite.head_sha), eq(pullRequests.state, 'open'))!);
+      if (!prs.length) return 'ignored';
+      for (const pr of prs) after.push(() => this.sync.recordChecks(pr.id, [suite]));
+      return 'processed';
+    }
     return 'ignored';
+  }
+
+  /** Pull requests Aether knows on the GitHub repository `githubRepoId`, narrowed by `where`. */
+  private prsOf(tx: Tx, githubRepoId: number, where: ReturnType<typeof eq>) {
+    return tx
+      .select({ id: pullRequests.id })
+      .from(pullRequests)
+      .innerJoin(repositories, eq(repositories.id, pullRequests.repositoryId))
+      .where(and(eq(repositories.githubRepoId, githubRepoId), where));
   }
 
   private async disableRepositories(

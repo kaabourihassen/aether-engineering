@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { WorkflowModule } from '../workflow/workflow.module.js';
 import { WorkspacesModule } from '../workspaces/workspaces.module.js';
+import { GithubEventsWorker } from './github-events.worker.js';
 import { GithubModule } from './github.module.js';
 import { PullRequestsController } from './pull-requests.controller.js';
 import { GithubSyncQueue } from './github-sync.queue.js';
@@ -9,11 +10,11 @@ import { PrPoller } from './pr-poller.js';
 import { PullRequestSyncService } from './pull-request-sync.service.js';
 import { PullRequestsService } from './pull-requests.service.js';
 
-/** M4b (IN-79): pushes and pull requests of developer tasks on GitHub repositories. */
+/** M4b (IN-79): pushes and pull requests of developer tasks on GitHub repositories; M4c (IN-82..IN-84) their sync. */
 @Module({
   imports: [GithubModule, WorkspacesModule, WorkflowModule],
   controllers: [PullRequestsController],
-  providers: [PullRequestsService, PullRequestSyncService, GithubSyncQueue, GithubSyncWorker, PrPoller],
+  providers: [PullRequestsService, PullRequestSyncService, GithubSyncQueue, GithubSyncWorker, PrPoller, GithubEventsWorker],
   exports: [PullRequestsService, PullRequestSyncService, GithubSyncQueue],
 })
 export class PullRequestsModule {}

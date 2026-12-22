@@ -1,3 +1,5 @@
+import { createHmac, randomUUID } from 'node:crypto';
+import { GithubEventsWorker } from '../../src/github/github-events.worker.js';
 import { PrPoller } from '../../src/github/pr-poller.js';
 import { type PrSnapshot, PullRequestSyncService } from '../../src/github/pull-request-sync.service.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
@@ -211,5 +213,85 @@ describe('the poller (IN-84)', () => {
     h.fake.reset();
     await h.t.app.get(PullRequestSyncService).poll(pr.id);
     expect(h.fake.minted.map((m) => m.body)).toEqual([{ repository_ids: [h.repoIdOf(repo.full)], permissions: { pull_requests: 'read', checks: 'read' } }]);
+  });
+});
+
+describe('webhook events (IN-84)', () => {
+  const SECRET = 'whsec-'.padEnd(40, 'x');
+  /** A signed delivery, processed as the github-events worker would; returns the delivery's status. */
+  async function webhook(event: string, payload: Record<string, unknown>): Promise<string> {
+    const id = randomUUID();
+    const body = JSON.stringify({ installation: h.fake.installations[0], ...payload });
+    const res = await h.t.http.post('/webhooks/github').set('content-type', 'application/json').set('x-github-event', event).set('x-github-delivery', id)
+      .set('x-hub-signature-256', `sha256=${createHmac('sha256', SECRET).update(body).digest('hex')}`).send(body);
+    expect(res.status).toBe(202);
+    await h.t.app.get(GithubEventsWorker).process(id);
+    return (await q<{ status: string }>('SELECT status FROM webhook_deliveries WHERE delivery_id = $1', [id]))[0]!.status;
+  }
+  async function pullPayload(prId: string, over: Record<string, unknown>) {
+    const [row] = await q<{ number: number; full_name: string; github_repo_id: string; head_branch: string }>(
+      'SELECT p.number, r.full_name, r.github_repo_id, p.head_branch FROM pull_requests p JOIN repositories r ON r.id = p.repository_id WHERE p.id = $1', [prId],
+    );
+    const pull = { state: 'open', merged: false, merge_commit_sha: null, merged_by: null, draft: false, head: { sha: H, ref: row!.head_branch }, updated_at: '2026-12-22T10:00:00Z', ...over };
+    return { number: row!.number, pull_request: { number: row!.number, ...pull }, repository: { id: Number(row!.github_repo_id), full_name: row!.full_name }, sender: { login: 'octo' } };
+  }
+
+  it('pull_request.synchronize for a known PR applies the new head (T20 on a reviewed task)', async () => {
+    const { task, pr } = await openTask();
+    await mergeApproval(task.id, H);
+    await setStatus(task.id, 'QA_PASSED');
+    expect(await webhook('pull_request', { action: 'synchronize', ...(await pullPayload(pr.id, { head: { sha: H2 } })) })).toBe('processed');
+    expect((await taskRow(task.id)).status).toBe('IN_REVIEW');
+  });
+
+  it('pull_request.closed merged=true is applied like a poll', async () => {
+    const { task, pr } = await openTask();
+    const payload = await pullPayload(pr.id, { state: 'closed', merged: true, merge_commit_sha: 'f'.repeat(40), merged_by: { login: 'octo' } });
+    expect(await webhook('pull_request', { action: 'closed', ...payload })).toBe('processed');
+    expect((await q('SELECT state FROM pull_requests WHERE id = $1', [pr.id]))[0]).toEqual({ state: 'merged' });
+    expect((await taskRow(task.id)).blocked_reason).toBe('MERGED_WITHOUT_AETHER_APPROVAL: merged on GitHub by octo at ccccccc');
+  });
+
+  it('a synchronize delivered after closed does not reopen the row', async () => {
+    const { task, pr } = await openTask();
+    await webhook('pull_request', { action: 'closed', ...(await pullPayload(pr.id, { state: 'closed', updated_at: '2026-12-22T11:00:00Z' })) });
+    await webhook('pull_request', { action: 'synchronize', ...(await pullPayload(pr.id, { head: { sha: H2 }, updated_at: '2026-12-22T10:30:00Z' })) });
+    expect((await q('SELECT state, head_sha FROM pull_requests WHERE id = $1', [pr.id]))[0]).toEqual({ state: 'closed', head_sha: H });
+    expect((await taskRow(task.id)).blocked_reason).toBe('PR_CLOSED: closed on GitHub by octo');
+  });
+
+  it("push to a known PR's head branch adds one sync job; a push of a SHA the platform pushed records no external push", async () => {
+    const { pr, workspace, repo } = await openTask();
+    await drainGithubSync(h.t);
+    const push = { ref: `refs/heads/${workspace.branch}`, after: H, repository: { id: h.repoIdOf(repo.full), full_name: repo.full } };
+    expect(await webhook('push', push)).toBe('processed');
+    expect(await webhook('push', push)).toBe('processed');
+    expect((await waitingGithubSyncJobIds(h.t)).filter((id) => id === `sync-${pr.id}`)).toHaveLength(1);
+    await drainGithubSync(h.t);
+    expect(await prAudits(pr.id, 'github.external_push')).toHaveLength(0);
+  });
+
+  it('check_suite.completed is stored for the PR whose head it names', async () => {
+    const { pr, repo } = await openTask();
+    const suite = { id: 77, head_sha: H, status: 'completed', conclusion: 'failure', app: { slug: 'github-actions' } };
+    expect(await webhook('check_suite', { action: 'completed', check_suite: suite, repository: { id: h.repoIdOf(repo.full), full_name: repo.full } })).toBe('processed');
+    expect(await q('SELECT head_sha, conclusion FROM pr_check_suites WHERE pull_request_id = $1', [pr.id])).toEqual([{ head_sha: H, conclusion: 'failure' }]);
+  });
+
+  it('events for unknown PRs, branches and heads are ignored', async () => {
+    const { pr, repo } = await openTask();
+    const repository = { id: h.repoIdOf(repo.full), full_name: repo.full };
+    const unknown = await pullPayload(pr.id, {});
+    expect(await webhook('pull_request', { action: 'synchronize', ...unknown, number: 99999, pull_request: { ...unknown.pull_request, number: 99999 } })).toBe('ignored');
+    expect(await webhook('push', { ref: 'refs/heads/someone-else', after: H2, repository })).toBe('ignored');
+    expect(await webhook('check_suite', { action: 'completed', check_suite: { id: 78, head_sha: H3, status: 'completed', conclusion: 'success' }, repository })).toBe('ignored');
+    expect(await webhook('pull_request', { action: 'labeled', ...(await pullPayload(pr.id, {})) })).toBe('ignored');
+  });
+
+  it("installation_repositories.removed blocks the repository's active tasks", async () => {
+    const { task, repo } = await openTask();
+    const removed = { action: 'removed', repositories_removed: [{ id: h.repoIdOf(repo.full), full_name: repo.full }], repositories_added: [] };
+    expect(await webhook('installation_repositories', removed)).toBe('processed');
+    expect(await taskRow(task.id)).toMatchObject({ status: 'BLOCKED', blocked_reason: 'REPO_ACCESS_REMOVED: the GitHub App no longer has access to the repository' });
   });
 });
