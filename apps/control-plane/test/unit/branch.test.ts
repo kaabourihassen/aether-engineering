@@ -44,12 +44,13 @@ describe('platform branch names (IN-77)', () => {
     expect(name.endsWith('-')).toBe(false);
   });
 
-  it('property: random titles all match BRANCH_PATTERN and are ≤ 80', () => {
-    const samples = fc.sample(fc.tuple(fc.string({ maxLength: 300 }), fc.constantFrom('feature', 'bugfix', 'infrastructure', null)), 200);
-    for (const [title, type] of samples) {
-      const name = platformBranch({ type, key: 'AE-42', title });
-      expect(name.length).toBeLessThanOrEqual(80);
-      expect(name).toMatch(BRANCH_PATTERN);
-    }
+  it('property: random titles all match BRANCH_PATTERN and are ≤ 80', async () => {
+    await fc.assert(
+      fc.property(fc.string({ maxLength: 300 }), fc.constantFrom('feature', 'bugfix', 'infrastructure', null), (title, type) => {
+        const name = platformBranch({ type, key: 'AE-42', title });
+        return name.length <= 80 && BRANCH_PATTERN.test(name);
+      }),
+      { numRuns: 200 },
+    );
   });
 });
