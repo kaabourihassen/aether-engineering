@@ -174,6 +174,51 @@ describe('workspace provisioning dispatch (IN-47)', () => {
   });
 });
 
+describe('reconciliation with the executor (doc 11 §9)', () => {
+  const executorAuth = () => bearer(t.config.serviceTokens.executor);
+  const report = (body: Record<string, unknown>) =>
+    t.http.post('/internal/v1/workspaces/reconciliation').set(executorAuth()).send({
+      workerId: 'executor-rec', startup: false, containersRemoved: 0, missing: [], orphans: [], ...body,
+    });
+
+  it('lists the workspace states to the executor only', async () => {
+    const task = await assignedTask();
+    await relay();
+    const ws = await workspaceOf(task.id);
+    const resp = await t.http.get('/internal/v1/workspaces').set(executorAuth());
+    expect(resp.status).toBe(200);
+    expect(assertContract('WorkspaceStateList', resp.body).items).toContainEqual({ workspaceId: ws.id, status: 'READY' });
+    expect([401, 403]).toContain((await t.http.get('/internal/v1/workspaces').set(bearer(t.config.serviceTokens.agentRuntime))).status);
+    await t.app.get(WorkflowService).transition({ taskId: task.id, to: 'CANCELLED', actor: po, expectedVersion: task.version });
+    await relay();
+    const after = await t.http.get('/internal/v1/workspaces').set(executorAuth());
+    expect(after.body.items.map((i: { workspaceId: string }) => i.workspaceId)).not.toContain(ws.id); // DELETED
+  });
+
+  it('re-provisions a READY workspace the executor reports missing', async () => {
+    const task = await assignedTask();
+    await relay();
+    const ws = await workspaceOf(task.id);
+    expect((await report({ missing: [ws.id] })).status).toBe(204);
+    expect((await workspaceOf(task.id)).status).toBe('PROVISIONING');
+    await t.app.get(WorkspacesService).reconcileProvisioning();
+    expect((await workspaceOf(task.id)).status).toBe('READY');
+  });
+
+  it('audits a non-empty or startup report, and refuses a malformed one', async () => {
+    const workerId = `executor-rec-${++seq}`;
+    const events = () => q<{ action: string; data: Record<string, unknown> }>(
+      `SELECT action, data FROM audit.events WHERE subject_type = 'executor' AND subject_id = $1 ORDER BY seq`, [workerId]);
+    expect((await report({ workerId })).status).toBe(204);
+    expect(await events()).toHaveLength(0); // a quiet periodic pass leaves no trace
+    const orphan = { workspaceId: '0193f2c1-7b2a-7cc0-8f00-0000000000e9', branch: 'aether/x', unpushedCommits: 2, dirty: false, action: 'kept' };
+    expect((await report({ workerId, startup: true, containersRemoved: 3, orphans: [orphan] })).status).toBe(204);
+    const [ev] = await events();
+    expect(ev).toMatchObject({ action: 'workspace.reconciled', data: { startup: true, containersRemoved: 3, orphans: [orphan] } });
+    expect((await report({ workerId, orphans: [{ ...orphan, action: 'deleted' }] })).status).toBe(422);
+  });
+});
+
 describe('capability claims and revocations (IN-48)', () => {
   it('puts wsp and repo in the capability token of a run on a task with a READY workspace', async () => {
     const task = await assignedTask();

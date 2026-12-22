@@ -257,6 +257,58 @@ class WorkspaceProvisionResult(BaseModel):
     host_path: Annotated[str, Field(alias="hostPath", min_length=1)]
 
 
+class Item(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    workspace_id: Annotated[UUID, Field(alias="workspaceId")]
+    status: Literal[
+        "PROVISIONING",
+        "READY",
+        "IN_USE",
+        "SUSPENDED",
+        "TEARING_DOWN",
+        "DELETED",
+        "ERROR",
+    ]
+
+
+class WorkspaceStateList(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    items: Annotated[list[Item], Field(max_length=10000)]
+
+
+class Orphan(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    workspace_id: Annotated[UUID, Field(alias="workspaceId")]
+    branch: Annotated[str | None, Field(max_length=255)] = None
+    head_sha: Annotated[
+        str | None, Field(alias="headSha", pattern="^[0-9a-f]{40}$")
+    ] = None
+    unpushed_commits: Annotated[int, Field(alias="unpushedCommits", ge=0)]
+    dirty: bool
+    action: Literal["removed", "kept"]
+
+
+class ReconciliationReport(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    worker_id: Annotated[str, Field(alias="workerId", max_length=200, min_length=1)]
+    startup: bool
+    containers_removed: Annotated[int, Field(alias="containersRemoved", ge=0)]
+    missing: Annotated[list[UUID], Field(max_length=10000)]
+    orphans: Annotated[list[Orphan], Field(max_length=10000)]
+
+
 class FilesReadRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",

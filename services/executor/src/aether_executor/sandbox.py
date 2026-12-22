@@ -237,11 +237,50 @@ class SandboxManager:
                 await self._remove(c["Id"])
             await self._remove_networks(wid)
 
+    async def sweep_all(self) -> int:
+        """Executor startup (doc 11 §9): no exec of this process exists yet, so every managed container and install
+        network is an orphan of the previous process. Returns the number of containers removed."""
+        removed = 0
+        for c in await self._managed():
+            async with self._lock(c["Labels"].get("aether.workspace", "")):
+                await self._remove(c["Id"])
+                removed += 1
+        for n in await self._call(self.docker.list_networks, {"aether.managed": "true"}):
+            wid = str(n["Labels"].get("aether.workspace", ""))
+            async with self._lock(wid):
+                if self.proxy_container:
+                    await self._call(self.docker.disconnect_network, n["Name"], self.proxy_container)
+                await self._call(self.docker.remove_network, n["Name"])
+        return removed
+
+    async def remove_orphans(self, live_workspaces: set[str]) -> int:
+        """Periodic reconciliation: removes the containers (and install networks) of workspaces the control plane does
+        not list as live (unknown, DELETED or TEARING_DOWN). Returns the number of containers removed."""
+        removed = 0
+        for c in await self._managed():
+            wid = c["Labels"].get("aether.workspace", "")
+            if wid in live_workspaces:
+                continue
+            async with self._lock(wid):
+                await self._remove(c["Id"])
+                removed += 1
+                await self._remove_networks(wid)
+        return removed
+
     async def reap_idle(self) -> None:
-        """Removes run containers unused for idle_seconds (also ones found after an executor restart), and install
-        containers and networks that no install of this process owns (left by a crash: open-ended egress otherwise)."""
+        """Removes run containers unused for idle_seconds (also ones found after an executor restart), containers that
+        stopped (a Docker daemon restart stops them all: doc 11 §10) and install containers and networks that no
+        install of this process owns (left by a crash: open-ended egress otherwise)."""
         now = self.clock()
+        for c in await self._managed():
+            if c["State"] in ("exited", "dead"):
+                async with self._lock(c["Labels"].get("aether.workspace", "")), self._admission:
+                    if not self._busy.get(c["Id"]):
+                        log.info("removing stopped sandbox %s (%s)", c["Id"], c["State"])
+                        await self._remove(c["Id"])
         for c in await self._managed({"aether.kind": "run"}):
+            if c["State"] in ("exited", "dead"):
+                continue
             last = self._last_used.setdefault(c["Id"], now)
             if now - last > self.idle_seconds:
                 async with self._lock(c["Labels"]["aether.workspace"]), self._admission:

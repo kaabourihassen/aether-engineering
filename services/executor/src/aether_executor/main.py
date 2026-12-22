@@ -28,6 +28,7 @@ from .egress import EgressClient
 from .evidence import EvidenceClient
 from .files import WorkspaceFiles
 from .git import Git
+from .reconcile import Reconciler
 from .sandbox import SandboxManager
 from .settings import Settings, read_secret
 from .storage import Storage
@@ -96,6 +97,16 @@ async def reaper_loop(sandbox: SandboxManager, interval_seconds: float = 60.0) -
         except Exception as exc:
             log.warning("idle sandbox reaping failed: %s", exc)
         await asyncio.sleep(interval_seconds)
+
+
+async def reconcile_loop(reconciler: Reconciler, interval_seconds: float) -> None:
+    """Periodic passes; the startup pass runs in the lifespan, before the reaper and before requests are served."""
+    while True:
+        await asyncio.sleep(interval_seconds)
+        try:
+            await reconciler.run(startup=False)
+        except Exception as exc:
+            log.warning("reconciliation pass failed: %s", exc)
 
 
 async def gc_loop(collector: Collector, interval_seconds: float) -> None:
@@ -172,17 +183,19 @@ def create_app(
     workspaces.on_watermark = gc_soon
     if not settings.gitleaks_path:
         log.warning("gitleaks is not installed: commits are scanned with the built-in secret patterns only")
+    workspace_git = WorkspaceGit(
+        storage,
+        git,
+        workspaces,
+        gitleaks=settings.gitleaks_path,
+        max_file_bytes=settings.max_commit_file_bytes,
+        commit_email=settings.commit_email,
+    )
+    reconciler = Reconciler(storage, git, workspaces, workspace_git, manager, client, token, settings.worker_id)
     ctx = ExecutorContext(
         storage=storage,
         workspaces=workspaces,
-        git_ws=WorkspaceGit(
-            storage,
-            git,
-            workspaces,
-            gitleaks=settings.gitleaks_path,
-            max_file_bytes=settings.max_commit_file_bytes,
-            commit_email=settings.commit_email,
-        ),
+        git_ws=workspace_git,
         files=WorkspaceFiles(storage, git),
         verifier=CapabilityVerifier(client),
         revocations=revocations,
@@ -199,6 +212,11 @@ def create_app(
         if start_heartbeats:
             if not token:
                 raise RuntimeError("EXECUTOR_SERVICE_TOKEN_FILE is required")
+            try:  # doc 11 §9: a restart's orphans go before anything else runs
+                await reconciler.run(startup=True)
+            except Exception as exc:
+                log.warning("startup reconciliation failed: %s", exc)
+            tasks.append(asyncio.create_task(reconcile_loop(reconciler, settings.reconcile_interval_seconds)))
             tasks.append(asyncio.create_task(heartbeat_loop(settings, token, client, manager, guard)))
             tasks.append(asyncio.create_task(gc_loop(collector, settings.gc_interval_seconds)))
             tasks.append(asyncio.create_task(revocations.run_forever(settings.revocation_poll_seconds)))

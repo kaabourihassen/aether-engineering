@@ -747,3 +747,30 @@ async def test_replacing_own_run_container_is_admitted_when_full(storage: Storag
     result = await run(m, wid, new_id(), ["npm", "test"])  # another run on the same workspace replaces it
     assert result.exit_code == 0
     assert len(d.containers) == 1
+
+
+async def test_reaper_removes_exited_containers_at_once(storage: Storage) -> None:
+    """A Docker daemon restart stops every sandbox (no restart policy): exited ones go at the next pass, not after
+    the idle timeout; a running one stays."""
+    d = FakeDocker()
+    m = manager(storage, d, idle_seconds=900)
+    await run(m, new_id(), new_id(), ["npm", "test"])
+    await run(m, new_id(), new_id(), ["npm", "test"])
+    dead, alive = list(d.containers)
+    d.containers[dead]["State"] = "exited"
+    await m.reap_idle()
+    assert list(d.containers) == [alive]
+
+
+async def test_sweep_all_removes_every_managed_container_and_network(storage: Storage) -> None:
+    d = FakeDocker()
+    m = manager(storage, d)
+    await run(m, new_id(), new_id(), ["npm", "test"])
+    await run(m, new_id(), new_id(), ["npm", "test"])
+    d.networks["aether-sandbox-x"] = {
+        "Name": "aether-sandbox-x",
+        "Labels": {"aether.managed": "true", "aether.workspace": new_id()},
+        "members": set(),
+    }
+    assert await m.sweep_all() == 2
+    assert d.containers == {} and d.networks == {}

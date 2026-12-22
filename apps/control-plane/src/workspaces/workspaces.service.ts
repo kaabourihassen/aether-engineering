@@ -1,6 +1,7 @@
-import type { ExecutionProfile } from '@aether/contracts';
+import type { ExecutionProfile, ReconciliationReport } from '@aether/contracts';
 import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import { and, asc, desc, eq, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { AuditService } from '../audit/audit.service.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { newId } from '../common/ids.js';
 import { DB, type Db, type DbOrTx, type Tx } from '../database/database.module.js';
@@ -39,7 +40,45 @@ export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly hooks: WorkflowHooks,
     private readonly executor: ExecutorClient,
+    private readonly audit: AuditService,
   ) {}
+
+  /** Every workspace that is not DELETED, for the executor's reconciliation (doc 11 §9). */
+  async states(): Promise<{ workspaceId: string; status: WorkspaceStatus }[]> {
+    const rows = await this.db
+      .select({ workspaceId: workspaces.id, status: workspaces.status })
+      .from(workspaces)
+      .where(ne(workspaces.status, 'DELETED'))
+      .orderBy(asc(workspaces.createdAt))
+      .limit(10_000);
+    return rows;
+  }
+
+  /**
+   * An executor's reconciliation report: READY or SUSPENDED workspaces whose worktree is missing go back to
+   * PROVISIONING (the reconcile tick provisions them again; an existing branch is reused), and a report that found
+   * something, or a startup pass, is audited so the PO sees orphan worktrees kept for confirmation.
+   */
+  async applyReport(report: ReconciliationReport): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      if (report.missing.length > 0) {
+        const repaired = await tx
+          .update(workspaces)
+          .set({ status: 'PROVISIONING', error: 'worktree missing on the executor', updatedAt: new Date(), version: sql`${workspaces.version} + 1` })
+          .where(and(inArray(workspaces.id, report.missing), inArray(workspaces.status, ['READY', 'SUSPENDED'])))
+          .returning({ id: workspaces.id });
+        if (repaired.length > 0) this.logger.warn(`re-provisioning ${repaired.length} workspace(s) missing on ${report.workerId}`);
+      }
+      const found = report.containersRemoved > 0 || report.missing.length > 0 || report.orphans.length > 0;
+      if (!found && !report.startup) return;
+      await this.audit.append(tx, {
+        actor: { type: 'service', service: 'executor' },
+        action: 'workspace.reconciled',
+        subject: { type: 'executor', id: report.workerId },
+        data: { ...report },
+      });
+    });
+  }
 
   onModuleDestroy(): void {
     if (this.timer) clearInterval(this.timer);

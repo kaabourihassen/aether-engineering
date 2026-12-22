@@ -483,6 +483,121 @@ export const contractsBundle = {
         }
       }
     },
+    "WorkspaceStatus": {
+      "type": "string",
+      "enum": [
+        "PROVISIONING",
+        "READY",
+        "IN_USE",
+        "SUSPENDED",
+        "TEARING_DOWN",
+        "DELETED",
+        "ERROR"
+      ]
+    },
+    "WorkspaceStateList": {
+      "type": "object",
+      "description": "GET /internal/v1/workspaces (executor only): every workspace that is not DELETED, for reconciliation (doc 11 §9).",
+      "additionalProperties": false,
+      "required": [
+        "items"
+      ],
+      "properties": {
+        "items": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "workspaceId",
+              "status"
+            ],
+            "properties": {
+              "workspaceId": {
+                "$ref": "#/$defs/Uuid"
+              },
+              "status": {
+                "$ref": "#/$defs/WorkspaceStatus"
+              }
+            }
+          }
+        }
+      }
+    },
+    "ReconciliationReport": {
+      "type": "object",
+      "description": "POST /internal/v1/workspaces/reconciliation: what an executor pass found (doc 11 §9). Orphan worktrees with unpushed commits or uncommitted changes are kept.",
+      "additionalProperties": false,
+      "required": [
+        "workerId",
+        "startup",
+        "containersRemoved",
+        "missing",
+        "orphans"
+      ],
+      "properties": {
+        "workerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "startup": {
+          "type": "boolean"
+        },
+        "containersRemoved": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "$ref": "#/$defs/Uuid"
+          }
+        },
+        "orphans": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "workspaceId",
+              "unpushedCommits",
+              "dirty",
+              "action"
+            ],
+            "properties": {
+              "workspaceId": {
+                "$ref": "#/$defs/Uuid"
+              },
+              "branch": {
+                "type": "string",
+                "maxLength": 255
+              },
+              "headSha": {
+                "$ref": "#/$defs/GitSha"
+              },
+              "unpushedCommits": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "dirty": {
+                "type": "boolean"
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "removed",
+                  "kept"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "FilesReadRequest": {
       "type": "object",
       "additionalProperties": false,

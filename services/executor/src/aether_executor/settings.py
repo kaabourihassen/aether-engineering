@@ -48,5 +48,6 @@ class Settings(BaseSettings):
     # M3d (doc 11 §9): the disk watermark that stops provisioning, the GC target, and how often GC runs.
     disk_watermark_pct: float = Field(default=85.0, alias="DISK_WATERMARK_PCT")
     disk_gc_target_pct: float = Field(default=75.0, alias="DISK_GC_TARGET_PCT")
+    reconcile_interval_seconds: float = Field(default=300.0, alias="RECONCILE_INTERVAL_SECONDS")
     gc_interval_seconds: float = Field(default=600.0, alias="GC_INTERVAL_SECONDS")
     gitleaks_path: str | None = Field(default_factory=lambda: shutil.which("gitleaks"), alias="GITLEAKS_PATH")

@@ -34,6 +34,8 @@ export interface ContractTypes {
   ExecutionProfile: T.ExecutionProfile;
   WorkspaceProvisionRequest: T.WorkspaceProvisionRequest;
   WorkspaceProvisionResult: T.WorkspaceProvisionResult;
+  WorkspaceStateList: T.WorkspaceStateList;
+  ReconciliationReport: T.ReconciliationReport;
   ExecRequest: T.ExecRequest;
   ExecResult: T.ExecResult;
   GitStatusResult: T.GitStatusResult;
