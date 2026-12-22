@@ -19,7 +19,7 @@ const WORKER_STALE_MS = 60_000;
 const DEFAULT_DISK_WATERMARK_PCT = 85;
 
 const diskPct = (meta: Record<string, unknown> | null | undefined, key: string): number | null =>
-  typeof meta?.[key] === 'number' ? (meta[key] as number) : null;
+  typeof meta?.[key] === 'number' ? meta[key] : null;
 
 @Injectable()
 export class WorkersService {
