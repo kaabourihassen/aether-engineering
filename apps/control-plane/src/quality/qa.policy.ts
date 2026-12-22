@@ -1,7 +1,6 @@
 import { type AgentRunResult, assertContract, ContractViolationError, type QAReport } from '@aether/contracts';
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
-import type { Actor } from '../audit/audit-hash.js';
 import { ProblemException } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import {
@@ -182,7 +181,7 @@ export class QaPolicy implements OnModuleInit {
       return;
     }
     try {
-      let current = task!;
+      let current = task;
       if (current.status === 'REVIEW_APPROVED') {
         current = (await this.workflow.transition({ taskId: current.id, to: 'QA_IN_PROGRESS', actor: QUALITY_ACTOR, expectedVersion: current.version, reason: `QA run ${run.id}` }, tx)).task;
       }
