@@ -17,6 +17,7 @@ dependencies = [
   "opentelemetry-instrumentation-httpx",
   "pyjwt[crypto]>=2.15.1",
   "docker>=7.2.0",
+  "requests>=2.32",  # docker-py raises its connection errors unwrapped (sandbox._call maps them)
 ]
 
 [project.scripts]

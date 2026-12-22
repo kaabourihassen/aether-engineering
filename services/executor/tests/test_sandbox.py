@@ -774,3 +774,18 @@ async def test_sweep_all_removes_every_managed_container_and_network(storage: St
     }
     assert await m.sweep_all() == 2
     assert d.containers == {} and d.networks == {}
+
+
+class UnreachableDocker(FakeDocker):
+    """docker-socket-proxy stopped (doc 11 §10): every Docker API call fails to connect."""
+
+    def list_managed(self, labels: dict[str, str] | None = None) -> list[dict[str, Any]]:
+        import requests
+
+        raise requests.exceptions.ConnectionError("Failed to resolve 'docker-socket-proxy'")
+
+
+async def test_docker_unreachable_is_an_upstream_problem(storage: Storage) -> None:
+    m = manager(storage, UnreachableDocker())
+    with pytest.raises(Upstream, match="Docker API"):
+        await run(m, new_id(), new_id(), ["true"])

@@ -29,7 +29,9 @@ from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+import requests
 from aether_contracts import ExecResult, ExecutionProfile
+from docker.errors import DockerException
 
 from .artifacts import ArtifactStore, Capture
 from .command_policy import Decision
@@ -113,7 +115,11 @@ class SandboxManager:
         return self._locks.setdefault(wid, asyncio.Lock())
 
     async def _call(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        return await asyncio.to_thread(fn, *args, **kwargs)
+        try:
+            return await asyncio.to_thread(fn, *args, **kwargs)
+        except (DockerException, requests.exceptions.RequestException) as exc:
+            # Docker down or the proxy stopped (doc 11 §10): a 502 problem, not an unhandled 500.
+            raise Upstream(f"the Docker API is unavailable: {type(exc).__name__}") from exc
 
     # --- public API -------------------------------------------------------------------------------------------------
 
