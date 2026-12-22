@@ -53,10 +53,10 @@ function schemaDefFor(id: string): string {
 }
 
 describe('agent definitions', () => {
-  it('has the 10 doc-05 agents plus echo, keys unique, file name = key', () => {
+  it('has the 10 doc-05 agents plus echo and bug-reproducer, keys unique, file name = key', () => {
     const keys = defs.map((d) => d.def.key);
     expect(new Set(keys).size).toBe(keys.length);
-    expect([...keys].sort()).toEqual([...DOC05_KEYS, 'echo'].sort());
+    expect([...keys].sort()).toEqual([...DOC05_KEYS, 'echo', 'bug-reproducer'].sort());
     for (const { file, def } of defs) expect(file).toBe(`${def.key}.yaml`);
   });
 
