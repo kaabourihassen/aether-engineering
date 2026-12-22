@@ -20,6 +20,7 @@ from aether_contracts import (
     SearchMatch,
 )
 
+from .command_policy import scripts_of
 from .errors import Conflict, InvalidInput, NotFound, PolicyDenied
 from .git import Git
 from .storage import Storage, checked_id
@@ -172,6 +173,43 @@ class WorkspaceFiles:
         if not root.is_dir():
             raise NotFound(f"workspace {workspace_id} does not exist")
         return root
+
+    def directory(self, workspace_id: str, rel: str) -> str:
+        """An exec working directory: an existing directory under the worktree, reached without symlinks.
+        Returns it normalised (POSIX, relative)."""
+        root = self._root(workspace_id)
+        if not confine(root, rel).is_dir():
+            raise InvalidInput(f"cwd {rel!r} is not a directory of the workspace")
+        return "/".join(_parts(rel))
+
+    async def package_scripts(self, workspace_id: str, cwd: str | None) -> dict[str, str]:
+        """The scripts of `<cwd>/package.json`, for the command policy; {} when it is absent or not a plain small
+        regular file. Read like files:read (no symlink followed, a FIFO never blocks), off the event loop: sandbox
+        code can swap the file at any moment."""
+        return await asyncio.to_thread(self._package_scripts, workspace_id, cwd)
+
+    def _package_scripts(self, workspace_id: str, cwd: str | None) -> dict[str, str]:
+        rel = f"{cwd}/package.json" if cwd else "package.json"
+        root = self._root(workspace_id)
+        try:
+            if FD_WALK:
+                fd = _open_leaf(root, rel, os.O_RDONLY)
+                try:
+                    data = _read_regular(fd, rel)
+                finally:
+                    os.close(fd)
+            else:  # Windows development hosts: no FIFOs; a symlink is refused by the lstat
+                target = confine(root, rel)
+                st = target.lstat()
+                if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_READ_BYTES:
+                    return {}
+                with target.open("rb") as fh:
+                    data = fh.read(MAX_READ_BYTES + 1)
+                if len(data) > MAX_READ_BYTES:
+                    return {}
+        except (OSError, InvalidInput, NotFound, PolicyDenied):
+            return {}
+        return scripts_of(data)
 
     async def read(
         self, workspace_id: str, path: str, start_line: int | None = None, end_line: int | None = None

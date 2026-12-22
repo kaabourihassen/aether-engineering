@@ -99,6 +99,7 @@ describe('workspace provisioning dispatch (IN-47)', () => {
     const req = assertContract('WorkspaceProvisionRequest', call!.body);
     const ws = await workspaceOf(task.id);
     expect(req).toMatchObject({ workspaceId: ws.id, baseRef: 'main', mode: 'write', cloneUrl: 'file:///var/lib/aether/sources/hello-node.git' });
+    expect(req.executionProfile).toEqual(PROFILE);
     expect(ws).toMatchObject({ status: 'READY', base_sha: SHA, error: null });
   });
 

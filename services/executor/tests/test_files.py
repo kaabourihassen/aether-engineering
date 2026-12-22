@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -10,11 +12,11 @@ from pathlib import Path
 import pytest
 from aether_contracts import WorkspaceProvisionRequest
 from aether_executor.errors import Conflict, InvalidInput, NotFound, PolicyDenied
-from aether_executor.files import WorkspaceFiles
+from aether_executor.files import FD_WALK, WorkspaceFiles
 from aether_executor.git import Git
 from aether_executor.storage import Storage
 from aether_executor.workspaces import Workspaces
-from executor_fixtures import new_id
+from executor_fixtures import PROFILE, new_id
 
 REPO = "0193f2c1-7b2a-7cc0-8f00-0000000000a2"
 
@@ -38,6 +40,7 @@ async def provision(storage: Storage, url: str) -> tuple[str, Path]:
                 "baseRef": "main",
                 "branch": f"aether/f-{wid[:8]}",
                 "mode": "write",
+                "executionProfile": PROFILE,
             }
         )
     )
@@ -288,3 +291,37 @@ async def test_write_through_a_file_parent_is_invalid_input(ws: tuple[WorkspaceF
     (path / "README.md").write_text("x", encoding="utf-8")
     with pytest.raises(InvalidInput):
         await files.write(wid, "README.md/x", "y")
+
+
+async def test_package_scripts(ws: tuple[WorkspaceFiles, str, Path]) -> None:
+    files, wid, path = ws
+    assert await files.package_scripts(wid, None) == {}
+    (path / "package.json").write_text(json.dumps({"scripts": {"test": "node --test", "n": 1}}), encoding="utf-8")
+    assert await files.package_scripts(wid, None) == {"test": "node --test"}
+    (path / "sub").mkdir()
+    (path / "sub" / "package.json").write_text(json.dumps({"scripts": {"t": "x"}}), encoding="utf-8")
+    assert await files.package_scripts(wid, "sub") == {"t": "x"}
+    for bad in ("{not json", json.dumps(["x"])):
+        (path / "package.json").write_text(bad, encoding="utf-8")
+        assert await files.package_scripts(wid, None) == {}
+    (path / "package.json").write_bytes(b" " * (1024 * 1024 + 1))
+    assert await files.package_scripts(wid, None) == {}
+
+
+@pytest.mark.skipif(not FD_WALK, reason="the no-follow walk needs Linux")
+async def test_package_scripts_never_follows_or_blocks(ws: tuple[WorkspaceFiles, str, Path], tmp_path: Path) -> None:
+    """I5: sandbox code can swap package.json for a symlink (/dev/zero, another tree) or a FIFO at any time."""
+    files, wid, path = ws
+    target = tmp_path / "elsewhere.json"
+    target.write_text(json.dumps({"scripts": {"test": "x"}}), encoding="utf-8")
+    (path / "package.json").symlink_to(target)
+    assert await files.package_scripts(wid, None) == {}
+    (path / "package.json").unlink()
+    (path / "package.json").symlink_to("/dev/zero")
+    assert await asyncio.wait_for(files.package_scripts(wid, None), 5) == {}
+    (path / "package.json").unlink()
+    os.mkfifo(path / "package.json")
+    assert await asyncio.wait_for(files.package_scripts(wid, None), 5) == {}
+    os.unlink(path / "package.json")
+    (path / "linked").symlink_to(tmp_path)
+    assert await files.package_scripts(wid, "linked") == {}

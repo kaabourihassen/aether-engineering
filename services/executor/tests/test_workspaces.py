@@ -13,7 +13,7 @@ from aether_executor.errors import InvalidInput, NotFound
 from aether_executor.git import Git
 from aether_executor.storage import Storage
 from aether_executor.workspaces import Workspaces
-from executor_fixtures import git, new_id
+from executor_fixtures import PROFILE, git, new_id
 
 REPO = "0193f2c1-7b2a-7cc0-8f00-0000000000a1"
 PROJECT = "0193f2c1-7b2a-7cc0-8f00-0000000000b1"
@@ -32,6 +32,7 @@ def request(
             "baseRef": base,
             "branch": branch or f"aether/t-{wid[:8]}",
             "mode": "write",
+            "executionProfile": PROFILE,
         }
     )
 
@@ -215,3 +216,25 @@ async def test_teardown_waits_for_an_in_flight_provision(
     await teardown
     assert not storage.workspace(str(req.workspace_id)).exists()
     assert not (storage.mirror(REPO) / "worktrees" / str(req.workspace_id)).exists()
+
+
+async def test_provision_persists_profile_and_project_outside_the_worktree(storage: Storage, source_url: str) -> None:
+    ws = Workspaces(storage, Git(storage))
+    req = request(source_url)
+    await ws.provision(req)
+    wid = str(req.workspace_id)
+    profile = ws.profile(wid)
+    assert profile.sandbox_image == "node"
+    assert [a.root for a in profile.suites["unit"].argv] == ["npm", "test"]
+    assert ws.project_of(wid) == PROJECT
+    path = storage.workspace(wid)
+    assert not (path / "aether-profile.json").exists()
+    assert not (path / "aether-project").exists()
+
+
+async def test_profile_of_unknown_workspace_is_not_found(storage: Storage) -> None:
+    ws = Workspaces(storage, Git(storage))
+    with pytest.raises(NotFound):
+        ws.profile(new_id())
+    with pytest.raises(NotFound):
+        ws.project_of(new_id())

@@ -88,3 +88,11 @@ def capability(
         **({"wsp": wsp} if wsp else {}),
     }
     return jwt.encode(claims, key, algorithm="EdDSA", headers={"kid": kid})
+
+
+# The execution profile every test workspace is provisioned with (snapshotted by the executor at provisioning).
+PROFILE: dict[str, object] = {
+    "sandboxImage": "node",
+    "install": {"argv": ["npm", "ci"]},
+    "suites": {"unit": {"argv": ["npm", "test"], "timeoutSec": 120}},
+}

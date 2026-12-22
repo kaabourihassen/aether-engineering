@@ -67,7 +67,7 @@
     "WorkspaceProvisionRequest": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["workspaceId", "repositoryId", "projectId", "cloneUrl", "baseRef", "branch", "mode"],
+      "required": ["workspaceId", "repositoryId", "projectId", "cloneUrl", "baseRef", "branch", "mode", "executionProfile"],
       "properties": {
         "workspaceId": { "$ref": "common.schema.json#/$defs/Uuid" },
         "repositoryId": { "$ref": "common.schema.json#/$defs/Uuid" },
@@ -75,7 +75,11 @@
         "cloneUrl": { "type": "string", "minLength": 1, "maxLength": 2000 },
         "baseRef": { "type": "string", "minLength": 1, "maxLength": 255 },
         "branch": { "type": "string", "pattern": "^aether/[a-z0-9][a-z0-9._-]{0,99}$" },
-        "mode": { "$ref": "#/$defs/WorkspaceMode" }
+        "mode": { "$ref": "#/$defs/WorkspaceMode" },
+        "executionProfile": {
+          "$ref": "#/$defs/ExecutionProfile",
+          "description": "Snapshot of the repository's profile at provisioning; the executor applies it to every exec of this workspace."
+        }
       }
     },
     "WorkspaceProvisionResult": {
@@ -191,6 +195,55 @@
       "properties": {
         "matches": { "type": "array", "items": { "$ref": "#/$defs/SearchMatch" } },
         "truncated": { "type": "boolean" }
+      }
+    },
+    "Sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "ExecPhase": { "type": "string", "enum": ["build", "test", "install", "tool"] },
+    "ExecRequest": {
+      "type": "object",
+      "description": "POST /v1/workspaces/{id}/exec (doc 07 §6): argv only, never a shell string; the phase picks the command policy and the network.",
+      "additionalProperties": false,
+      "required": ["argv", "phase"],
+      "properties": {
+        "argv": { "$ref": "#/$defs/Argv" },
+        "phase": { "$ref": "#/$defs/ExecPhase" },
+        "cwd": { "$ref": "#/$defs/WorkspacePath" },
+        "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 3600 }
+      }
+    },
+    "ExecResult": {
+      "type": "object",
+      "description": "Each stream is truncated at 2 MiB here; the full (redacted) output is in the artifact store under artifacts.*.",
+      "additionalProperties": false,
+      "required": ["exitCode", "stdout", "stderr", "truncated", "timedOut", "durationMs", "commandRunId", "artifacts"],
+      "properties": {
+        "exitCode": { "type": "integer" },
+        "stdout": { "type": "string" },
+        "stderr": { "type": "string" },
+        "truncated": { "type": "boolean" },
+        "timedOut": { "type": "boolean" },
+        "durationMs": { "type": "integer", "minimum": 0 },
+        "commandRunId": { "$ref": "common.schema.json#/$defs/Uuid" },
+        "artifacts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["stdout", "stderr"],
+          "properties": {
+            "stdout": { "$ref": "#/$defs/Sha256" },
+            "stderr": { "$ref": "#/$defs/Sha256" },
+            "egress": { "$ref": "#/$defs/Sha256" }
+          }
+        },
+        "egress": {
+          "type": "object",
+          "description": "Install phase only: hosts the egress proxy let through and refused.",
+          "additionalProperties": false,
+          "required": ["allowed", "denied"],
+          "properties": {
+            "allowed": { "type": "array", "items": { "type": "string" } },
+            "denied": { "type": "array", "items": { "type": "string" } }
+          }
+        }
       }
     }
   }

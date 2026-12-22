@@ -55,7 +55,15 @@
     },
     {
       "contract": "WorkspaceProvisionRequest",
-      "payload": { "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "repositoryId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "projectId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "cloneUrl": "file:///var/lib/aether/sources/hello-node.git", "baseRef": "main", "branch": "aether/shop-12-0193f2c1", "mode": "write" }
+      "payload": { "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "repositoryId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "projectId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "cloneUrl": "file:///var/lib/aether/sources/hello-node.git", "baseRef": "main", "branch": "aether/shop-12-0193f2c1", "mode": "write", "executionProfile": { "sandboxImage": "node", "install": { "argv": ["npm", "ci"] }, "suites": { "unit": { "argv": ["npm", "test"] } } } }
+    },
+    {
+      "contract": "ExecRequest",
+      "payload": { "argv": ["npm", "test"], "phase": "test", "cwd": "packages/api", "timeoutSec": 120 }
+    },
+    {
+      "contract": "ExecResult",
+      "payload": { "exitCode": 0, "stdout": "ok\n", "stderr": "", "truncated": false, "timedOut": false, "durationMs": 1530, "commandRunId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "artifacts": { "stdout": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "stderr": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "egress": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" }, "egress": { "allowed": ["registry.npmjs.org"], "denied": ["example.com"] } }
     },
     {
       "contract": "WorkspaceProvisionResult",
@@ -101,12 +109,12 @@
     {
       "contract": "WorkspaceProvisionRequest",
       "reason": "branch outside aether/",
-      "payload": { "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "repositoryId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "projectId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "cloneUrl": "file:///var/lib/aether/sources/hello-node.git", "baseRef": "main", "branch": "main", "mode": "write" }
+      "payload": { "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "repositoryId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "projectId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "cloneUrl": "file:///var/lib/aether/sources/hello-node.git", "baseRef": "main", "branch": "main", "mode": "write", "executionProfile": { "sandboxImage": "node", "install": { "argv": ["npm", "ci"] }, "suites": { "unit": { "argv": ["npm", "test"] } } } }
     },
     {
       "contract": "WorkspaceProvisionRequest",
       "reason": "extra field",
-      "payload": { "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "repositoryId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "projectId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "cloneUrl": "file:///var/lib/aether/sources/hello-node.git", "baseRef": "main", "branch": "aether/shop-12-0193f2c1", "mode": "write", "force": true}
+      "payload": { "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "repositoryId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "projectId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "cloneUrl": "file:///var/lib/aether/sources/hello-node.git", "baseRef": "main", "branch": "aether/shop-12-0193f2c1", "mode": "write", "executionProfile": { "sandboxImage": "node", "install": { "argv": ["npm", "ci"] }, "suites": { "unit": { "argv": ["npm", "test"] } } }, "force": true }
     },
     {
       "contract": "WorkspaceProvisionResult",
@@ -117,6 +125,31 @@
       "contract": "FilesSearchRequest",
       "reason": "maxResults over 500",
       "payload": { "pattern": "x", "maxResults": 501}
+    },
+    {
+      "contract": "WorkspaceProvisionRequest",
+      "reason": "missing executionProfile",
+      "payload": { "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "repositoryId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "projectId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "cloneUrl": "file:///var/lib/aether/sources/hello-node.git", "baseRef": "main", "branch": "aether/shop-12-0193f2c1", "mode": "write" }
+    },
+    {
+      "contract": "ExecRequest",
+      "reason": "shell string instead of argv",
+      "payload": { "argv": "npm test", "phase": "test" }
+    },
+    {
+      "contract": "ExecRequest",
+      "reason": "unknown phase",
+      "payload": { "argv": ["npm", "test"], "phase": "deploy" }
+    },
+    {
+      "contract": "ExecRequest",
+      "reason": "extra field",
+      "payload": { "argv": ["npm", "test"], "phase": "test", "env": { "A": "1" } }
+    },
+    {
+      "contract": "ExecResult",
+      "reason": "missing artifacts",
+      "payload": { "exitCode": 0, "stdout": "", "stderr": "", "truncated": false, "timedOut": false, "durationMs": 1, "commandRunId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1" }
     }
   ]
 }

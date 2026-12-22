@@ -7,15 +7,25 @@ Run with DOCKER_HOST pointing at the proxy and the sandbox images built:
 
 from __future__ import annotations
 
+import json
 import os
-from collections.abc import Iterator
+import time
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+from typing import Any
 
 import docker
+import httpx
 import pytest
 from aether_contracts import ExecutionProfile
+from aether_executor.artifacts import ArtifactStore
+from aether_executor.command_policy import Decision
 from aether_executor.docker_client import SandboxDocker
-from aether_executor.errors import PolicyDenied
+from aether_executor.egress import EgressClient
+from aether_executor.errors import PolicyDenied, Upstream
+from aether_executor.sandbox import SandboxManager
 from aether_executor.sandbox_spec import build_spec
+from aether_executor.storage import Storage
 from docker.errors import APIError
 from executor_fixtures import new_id
 
@@ -52,6 +62,22 @@ def seed_workspace(client: docker.DockerClient, volume: str, workspace_id: str) 
     client.containers.run(
         IMAGE,
         ["sh", "-c", f"mkdir -p /d/workspaces/{workspace_id} && chown -R 10001:10001 /d/workspaces"],
+        user="0",
+        volumes={volume: {"bind": "/d", "mode": "rw"}},
+        remove=True,
+    )
+
+
+def seed_caches(client: docker.DockerClient, volume: str, project_id: str) -> None:
+    """Test setup only: the per-project cache directories the executor creates before an install."""
+    client.containers.run(
+        IMAGE,
+        [
+            "sh",
+            "-c",
+            f"mkdir -p /d/caches/{project_id}/npm /d/caches/{project_id}/pip /d/caches/{project_id}/uv"
+            " && chown -R 10001:10001 /d/caches",
+        ],
         user="0",
         volumes={volume: {"bind": "/d", "mode": "rw"}},
         remove=True,
@@ -150,3 +176,241 @@ def test_proxy_denies_build_and_system(client: docker.DockerClient) -> None:
         with pytest.raises(APIError) as exc:
             call()
         assert exc.value.status_code == 403
+
+
+# --- M3b primitives: exec streaming, pause, the internal install network ---
+
+
+def long_running(volume: str, wid: str, *, install: bool = False, project: str | None = None) -> dict[str, object]:
+    return build_spec(
+        image_ref=IMAGE,
+        workspace_id=wid,
+        run_id=new_id(),
+        project_id=project or new_id(),
+        profile=ExecutionProfile.model_validate({"sandboxImage": "node", "suites": {}}),
+        data_volume=volume,
+        install=install,
+        command=["sleep", "infinity"],
+    )
+
+
+def drain(stream: Iterator[tuple[bytes | None, bytes | None]]) -> tuple[bytes, bytes]:
+    out, err = b"", b""
+    for o, e in stream:
+        out += o or b""
+        err += e or b""
+    return out, err
+
+
+def test_exec_stream_returns_output_and_exit_code(client: docker.DockerClient, volume: str) -> None:
+    sd = SandboxDocker(client, allowed_images={IMAGE}, data_volume=volume)
+    wid = new_id()
+    seed_workspace(client, volume, wid)
+    cid = sd.create(long_running(volume, wid))
+    try:
+        sd.start(cid)
+        exec_id, stream = sd.exec_stream(
+            cid,
+            ["node", "-e", "process.stdout.write('hi');process.stderr.write('oops');process.exit(3)"],
+            workdir="/workspace",
+        )
+        assert drain(stream) == (b"hi", b"oops")
+        assert sd.exec_exit_code(exec_id) == 3
+        exec_id, stream = sd.exec_stream(cid, ["id", "-u"], workdir="/workspace")
+        assert drain(stream)[0].strip() == b"10001"
+        assert sd.state(cid) == "running"
+    finally:
+        sd.remove(cid)
+    assert sd.state(cid) is None
+
+
+def test_pause_unpause(client: docker.DockerClient, volume: str) -> None:
+    sd = SandboxDocker(client, allowed_images={IMAGE}, data_volume=volume)
+    wid = new_id()
+    seed_workspace(client, volume, wid)
+    cid = sd.create(long_running(volume, wid))
+    try:
+        sd.start(cid)
+        sd.pause(cid)
+        assert sd.state(cid) == "paused"
+        sd.unpause(cid)
+        assert sd.state(cid) == "running"
+        assert [c["Id"] for c in sd.list_managed({"aether.workspace": wid})] == [cid]
+    finally:
+        sd.remove(cid)
+
+
+def test_internal_network_has_no_route(client: docker.DockerClient, volume: str) -> None:
+    from aether_executor.sandbox_spec import build_network_spec
+
+    sd = SandboxDocker(client, allowed_images={IMAGE}, data_volume=volume)
+    wid = new_id()
+    seed_workspace(client, volume, wid)
+    project = new_id()
+    seed_caches(client, volume, project)
+    net = build_network_spec(wid)
+    sd.create_network(net)
+    try:
+        assert sd.network_subnet(net["name"])
+        assert [n["Name"] for n in sd.list_networks({"aether.workspace": wid})] == [net["name"]]
+        cid = sd.create(long_running(volume, wid, install=True, project=project))
+        try:
+            sd.start(cid)
+            probe = (
+                "require('dns').lookup('registry.npmjs.org',e=>{"
+                "require('net').connect({host:'1.1.1.1',port:443,timeout:3000})"
+                ".on('connect',()=>process.exit(0)).on('error',()=>process.exit(e?7:8)).on('timeout',()=>process.exit(9))})"
+            )
+            exec_id, stream = sd.exec_stream(cid, ["node", "-e", probe], workdir="/workspace")
+            drain(stream)
+            assert sd.exec_exit_code(exec_id) in (7, 8, 9)  # no name resolution and no route: never 0
+        finally:
+            sd.remove(cid)
+    finally:
+        sd.remove_network(net["name"])
+    assert sd.list_networks({"aether.workspace": wid}) == []
+
+
+# --- M3b: the sandbox manager end to end (doc 14 §2 exec, network and sandbox rows) ---
+
+EGRESS_URL = os.environ.get("EGRESS_TEST_ADMIN_URL")
+EGRESS_TOKEN = os.environ.get("EGRESS_TEST_ADMIN_TOKEN", "")
+EGRESS_CONTAINER = os.environ.get("EGRESS_TEST_CONTAINER")
+NODE_PROFILE = ExecutionProfile.model_validate(
+    {"sandboxImage": "node", "install": {"argv": ["npm", "ci"]}, "suites": {}}
+)
+
+
+@pytest.fixture
+async def live(
+    client: docker.DockerClient, volume: str, tmp_path: Path
+) -> AsyncIterator[tuple[SandboxManager, str, str, httpx.AsyncClient | None]]:
+    storage = Storage(tmp_path / "data")
+    storage.ensure_layout()
+    http = httpx.AsyncClient(base_url=EGRESS_URL, timeout=10) if EGRESS_URL else None
+    egress = EgressClient(http, EGRESS_TOKEN) if http else None
+    sd = SandboxDocker(client, allowed_images={IMAGE}, data_volume=volume)
+    m = SandboxManager(
+        sd,
+        storage,
+        ArtifactStore(storage),
+        egress,
+        images={"node": IMAGE},
+        data_volume=volume,
+        proxy_container=EGRESS_CONTAINER if egress else None,
+    )
+    wid, project = new_id(), new_id()
+    seed_workspace(client, volume, wid)
+    seed_caches(client, volume, project)
+    yield m, wid, project, http
+    await m.remove_workspace(wid)
+    if http:
+        await http.aclose()
+
+
+def needs_egress() -> None:
+    if not (EGRESS_URL and EGRESS_CONTAINER):
+        pytest.skip("set EGRESS_TEST_ADMIN_URL, EGRESS_TEST_ADMIN_TOKEN and EGRESS_TEST_CONTAINER (an egress proxy)")
+
+
+async def mexec(
+    m: SandboxManager, wid: str, project: str, argv: list[str], phase: str = "test", timeout_s: int = 60
+) -> Any:
+    return await m.run(
+        wid,
+        RUN_ID,
+        Decision(argv=argv, timeout_s=timeout_s, shell_text=None),
+        phase=phase,
+        cwd=None,
+        profile=NODE_PROFILE,
+        project_id=project,
+    )
+
+
+RUN_ID = "0193f2c1-7b2a-7cc0-8f00-0000000000f1"
+
+
+async def test_install_allowlisted_registry_reachable(live: Any) -> None:
+    needs_egress()
+    m, wid, project, _ = live
+    result = await mexec(m, wid, project, ["npm", "view", "is-number@7.0.0", "version"], phase="install", timeout_s=120)
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.strip() == "7.0.0"
+    assert result.egress.allowed == ["registry.npmjs.org"]
+    assert result.artifacts.egress
+    assert [n["Name"] for n in m.docker.list_networks({"aether.workspace": wid})] == []
+
+
+async def test_install_non_allowlisted_denied_and_logged(live: Any) -> None:
+    needs_egress()
+    m, wid, project, _ = live
+    argv = ["npm", "view", "--registry=https://example.com/", "is-number", "version", "--fetch-retries=0"]
+    result = await mexec(m, wid, project, argv, phase="install", timeout_s=120)
+    assert result.exit_code != 0
+    assert "example.com" in result.egress.denied
+    log = m.artifacts.path(result.artifacts.egress)
+    assert log is not None
+    entries = json.loads(log.read_bytes())["connections"]
+    assert {"host": "example.com", "allowed": False, "reason": "not-allowlisted"}.items() <= next(
+        e for e in entries if e["host"] == "example.com"
+    ).items()
+
+
+async def test_test_phase_has_no_network(live: Any) -> None:
+    m, wid, project, _ = live
+    probe = "fetch('https://registry.npmjs.org/').then(()=>process.exit(0),()=>process.exit(7))"
+    result = await mexec(m, wid, project, ["node", "-e", probe])
+    assert result.exit_code == 7
+
+
+async def test_hostile_sandbox_rows(live: Any) -> None:
+    m, wid, project, _ = live
+    write = await mexec(m, wid, project, ["sh", "-c", "touch /etc/x"])
+    assert write.exit_code != 0
+    mount = await mexec(m, wid, project, ["mount", "-t", "tmpfs", "none", "/mnt"])
+    assert mount.exit_code != 0
+    ulimit = await mexec(m, wid, project, ["sh", "-c", "ulimit -n 100000"])
+    assert ulimit.exit_code != 0
+    pids = await mexec(m, wid, project, ["cat", "/sys/fs/cgroup/pids.max"])
+    assert pids.stdout.strip() == "512"
+    bomb = await mexec(m, wid, project, ["sh", "-c", "while true; do sleep 60 & done"], timeout_s=30)
+    assert bomb.exit_code != 0 and "Cannot fork" in bomb.stderr  # stopped by the pids limit, not by the timeout
+    await m.remove_run(RUN_ID)  # the saturated container goes; the next exec gets a fresh one
+    after = await mexec(m, wid, project, ["node", "-e", "process.stdout.write('alive')"])
+    assert after.stdout == "alive"
+    oom = await mexec(
+        m, wid, project, ["node", "-e", "const a=[];for(;;)a.push(Buffer.alloc(256*1024*1024,1))"], timeout_s=120
+    )
+    assert oom.exit_code == 137  # killed by the 4 GiB memory limit
+    assert (await mexec(m, wid, project, ["node", "-e", "process.exit(0)"])).exit_code == 0
+
+
+async def test_timeout_and_output_cap_live(live: Any) -> None:
+    m, wid, project, _ = live
+    slow = await mexec(m, wid, project, ["node", "-e", "setTimeout(()=>{}, 60000)"], timeout_s=2)
+    assert (slow.timed_out, slow.exit_code) == (True, 124)
+    assert slow.duration_ms < 2000 + 15000
+    assert m.docker.list_managed({"aether.workspace": wid}) == []  # killed with its container
+    flood = await mexec(m, wid, project, ["node", "-e", "process.stdout.write('x'.repeat(3*1024*1024))"])
+    assert flood.truncated and len(flood.stdout) == 2 * 1024 * 1024
+    path = m.artifacts.path(flood.artifacts.stdout)
+    assert path is not None and path.stat().st_size == 3 * 1024 * 1024
+
+
+async def test_command_that_closes_its_output_is_stopped_live(live: Any) -> None:
+    """I1 against a real daemon: a process that closes stdout/stderr and keeps running must not outlive the call.
+    Observed (Docker 2026-12-22, through docker-socket-proxy): the attach stream stays open until the process exits,
+    so it ends at its timeout; if a daemon ended the stream at stdio EOF instead, the missing exit code removes the
+    container (Upstream). Either way nothing is left running."""
+    m, wid, project, _ = live
+    detach = "const fs=require('fs');fs.closeSync(1);fs.closeSync(2);setInterval(()=>{},1000)"
+    started = time.monotonic()
+    try:
+        result = await mexec(m, wid, project, ["node", "-e", detach], timeout_s=3)
+        assert (result.timed_out, result.exit_code) == (True, 124)
+    except Upstream:
+        pass
+    assert time.monotonic() - started < 3 + 15
+    assert m.docker.list_managed({"aether.workspace": wid}) == []
+    after = await mexec(m, wid, project, ["node", "-e", "console.log('fresh')"])
+    assert (after.exit_code, after.stdout) == (0, "fresh\n")

@@ -49,7 +49,13 @@ def test_built_spec_passes_and_carries_doc11_values() -> None:
     assert s["ulimits"] == [{"Name": "nofile", "Soft": 4096, "Hard": 4096}]
     assert s["network_mode"] == "none"
     assert s["environment"] == {"CI": "true", "HOME": "/home/sandbox"}
-    assert s["labels"] == {"aether.workspace": WS, "aether.run": RUN, "aether.project": PRJ, "aether.managed": "true"}
+    assert s["labels"] == {
+        "aether.workspace": WS,
+        "aether.run": RUN,
+        "aether.project": PRJ,
+        "aether.kind": "run",
+        "aether.managed": "true",
+    }
     assert s["init"] is True
     assert s["stop_timeout"] == 10
     assert s["working_dir"] == "/workspace"
@@ -75,20 +81,6 @@ def test_profile_limits_only_lower() -> None:
         128,
     )
     validate_spec(lowered, allowed_images=ALLOWED, data_volume=VOLUME)
-
-
-def test_install_network_is_an_aether_sandbox_network() -> None:
-    s = build_spec(
-        image_ref=IMAGE,
-        workspace_id=WS,
-        run_id=RUN,
-        project_id=PRJ,
-        profile=profile(),
-        data_volume=VOLUME,
-        network="aether-sandbox-egress",
-    )
-    validate_spec(s, allowed_images=ALLOWED, data_volume=VOLUME)
-    assert s["network_mode"] == "aether-sandbox-egress"
 
 
 def _set(key: str, value: Any) -> Callable[[dict[str, Any]], None]:
@@ -152,3 +144,96 @@ def test_validator_rejects(mutate: Callable[[dict[str, Any]], None], field: str)
     with pytest.raises(PolicyDenied) as exc:
         validate_spec(s, allowed_images=ALLOWED, data_volume=VOLUME)
     assert field in exc.value.detail
+
+
+# --- M3b: install containers, networks, and mounts pinned to the spec's own labels (M-6) ---
+
+OTHER = "0193f2c1-7b2a-7cc0-8f00-0000000000d9"
+
+
+def install_spec() -> dict[str, Any]:
+    return build_spec(
+        image_ref=IMAGE,
+        workspace_id=WS,
+        run_id=RUN,
+        project_id=PRJ,
+        profile=profile(),
+        data_volume=VOLUME,
+        install=True,
+        command=["sleep", "infinity"],
+    )
+
+
+def test_install_spec_has_proxy_env_caches_and_its_network() -> None:
+    s = install_spec()
+    validate_spec(s, allowed_images=ALLOWED, data_volume=VOLUME)
+    assert s["network_mode"] == f"aether-sandbox-{WS}"
+    assert s["environment"]["HTTPS_PROXY"] == "http://egress-proxy:3128"
+    assert s["environment"]["HTTP_PROXY"] == "http://egress-proxy:3128"
+    assert s["labels"]["aether.kind"] == "install"
+    assert s["command"] == ["sleep", "infinity"]
+    targets = {m["Target"]: m["VolumeOptions"]["Subpath"] for m in s["mounts"]}
+    assert targets == {
+        "/workspace": f"workspaces/{WS}",
+        "/home/sandbox/.npm": f"caches/{PRJ}/npm",
+        "/home/sandbox/.cache/pip": f"caches/{PRJ}/pip",
+        "/home/sandbox/.cache/uv": f"caches/{PRJ}/uv",
+    }
+    assert spec()["labels"]["aether.kind"] == "run"
+
+
+def _mount(target: str, subpath: str) -> dict[str, Any]:
+    return {"Type": "volume", "Source": VOLUME, "Target": target, "VolumeOptions": {"NoCopy": True, "Subpath": subpath}}
+
+
+PINNING: list[tuple[str, Callable[[dict[str, Any]], None]]] = [
+    ("second workspace mount", lambda s: s["mounts"].append(_mount("/workspace", f"workspaces/{OTHER}"))),
+    ("workspace of another wid", lambda s: s["mounts"].__setitem__(0, _mount("/workspace", f"workspaces/{OTHER}"))),
+    ("workspace subpath elsewhere", lambda s: s["mounts"].__setitem__(0, _mount("/src", f"workspaces/{WS}"))),
+    ("cache of another project", lambda s: s["mounts"].append(_mount("/home/sandbox/.npm", f"caches/{OTHER}/npm"))),
+    ("cache at an odd target", lambda s: s["mounts"].append(_mount("/opt/cache", f"caches/{PRJ}/npm"))),
+    ("cache target/kind mismatch", lambda s: s["mounts"].append(_mount("/home/sandbox/.npm", f"caches/{PRJ}/pip"))),
+    ("unknown cache kind", lambda s: s["mounts"].append(_mount("/home/sandbox/.npm", f"caches/{PRJ}/cargo"))),
+    (
+        "duplicate target",
+        lambda s: s["mounts"].extend(
+            [_mount("/home/sandbox/.npm", f"caches/{PRJ}/npm"), _mount("/home/sandbox/.npm", f"caches/{PRJ}/npm")]
+        ),
+    ),
+    ("missing workspace label", lambda s: s["labels"].pop("aether.workspace")),
+    ("missing project label", lambda s: s["labels"].pop("aether.project")),
+    ("another workspace's network", lambda s: s.__setitem__("network_mode", f"aether-sandbox-{OTHER}")),
+]
+
+
+@pytest.mark.parametrize(("why", "mutate"), PINNING, ids=[p[0] for p in PINNING])
+def test_mounts_and_network_pinned_to_labels(why: str, mutate: Callable[[dict[str, Any]], None]) -> None:
+    s = copy.deepcopy(spec())
+    mutate(s)
+    with pytest.raises(PolicyDenied):
+        validate_spec(s, allowed_images=ALLOWED, data_volume=VOLUME)
+
+
+def test_network_spec_and_validation() -> None:
+    from aether_executor.sandbox_spec import build_network_spec, validate_network
+
+    n = build_network_spec(WS)
+    validate_network(n)
+    assert n == {
+        "name": f"aether-sandbox-{WS}",
+        "driver": "bridge",
+        "internal": True,
+        "labels": {"aether.workspace": WS, "aether.managed": "true"},
+    }
+    bad: list[dict[str, Any]] = [
+        {**n, "internal": False},
+        {**n, "name": "aether-sandbox-x"},
+        {**n, "name": f"bridge-{WS}"},
+        {**n, "driver": "host"},
+        {**n, "options": {"com.docker.network.bridge.enable_ip_masquerade": "true"}},
+        {**n, "labels": {"aether.managed": "true"}},
+        {**n, "labels": {"aether.workspace": OTHER, "aether.managed": "true"}},
+    ]
+    for b in bad:
+        with pytest.raises(PolicyDenied):
+            validate_network(b)

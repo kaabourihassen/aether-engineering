@@ -42,6 +42,16 @@ export type Argv = [string, ...string[]];
  */
 export type WorkspaceMode = 'write' | 'read_only';
 /**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "Sha256".
+ */
+export type Sha256 = string;
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "ExecPhase".
+ */
+export type ExecPhase = 'build' | 'test' | 'install' | 'tool';
+/**
  * One vector of the deployment's embedding model; the dimension is fixed per deployment (U-02, IN-24)
  *
  * @minItems 1024
@@ -1224,6 +1234,29 @@ export interface WorkspaceProvisionRequest {
   baseRef: string;
   branch: string;
   mode: WorkspaceMode;
+  executionProfile: ExecutionProfile1;
+}
+/**
+ * Snapshot of the repository's profile at provisioning; the executor applies it to every exec of this workspace.
+ */
+export interface ExecutionProfile1 {
+  sandboxImage: SandboxImageName;
+  install?: {
+    argv: Argv;
+  };
+  suites: {
+    [k: string]: ExecutionSuite | undefined;
+  };
+  /**
+   * @maxItems 50
+   */
+  egressAllowlist?: string[];
+  allowShell?: boolean;
+  limits?: {
+    cpus?: number;
+    memoryMb?: number;
+    pidsLimit?: number;
+  };
 }
 /**
  * This interface was referenced by `AetherContracts`'s JSON-Schema
@@ -1333,6 +1366,45 @@ export interface SearchMatch {
 export interface FilesSearchResult {
   matches: SearchMatch[];
   truncated: boolean;
+}
+/**
+ * POST /v1/workspaces/{id}/exec (doc 07 §6): argv only, never a shell string; the phase picks the command policy and the network.
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "ExecRequest".
+ */
+export interface ExecRequest {
+  argv: Argv;
+  phase: ExecPhase;
+  cwd?: WorkspacePath;
+  timeoutSec?: number;
+}
+/**
+ * Each stream is truncated at 2 MiB here; the full (redacted) output is in the artifact store under artifacts.*.
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "ExecResult".
+ */
+export interface ExecResult {
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+  timedOut: boolean;
+  durationMs: number;
+  commandRunId: Uuid;
+  artifacts: {
+    stdout: Sha256;
+    stderr: Sha256;
+    egress?: Sha256;
+  };
+  /**
+   * Install phase only: hosts the egress proxy let through and refused.
+   */
+  egress?: {
+    allowed: string[];
+    denied: string[];
+  };
 }
 /**
  * This interface was referenced by `AetherContracts`'s JSON-Schema

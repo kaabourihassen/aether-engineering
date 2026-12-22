@@ -22,6 +22,7 @@ const generators = {
   token_signing_key: () => generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
   runtime_service_token: () => randomBytes(32).toString('base64url'),
   executor_service_token: () => randomBytes(32).toString('base64url'),
+  egress_admin_token: () => randomBytes(32).toString('base64url'),
   // Optional Langfuse overlay (IN-41): infra/compose/docker-compose.observability.yml.
   langfuse_public_key: () => `pk-lf-${randomBytes(16).toString('hex')}`,
   langfuse_secret_key: () => `sk-lf-${randomBytes(24).toString('hex')}`,

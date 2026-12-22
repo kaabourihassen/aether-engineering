@@ -11,6 +11,7 @@ resolution-markers = [
 members = [
     "aether-agent-runtime",
     "aether-contracts",
+    "aether-egress",
     "aether-engineering-python",
     "aether-executor",
 ]
@@ -60,6 +61,11 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "pydantic", specifier = ">=2.14,<3" }]
+
+[[package]]
+name = "aether-egress"
+version = "0.1.0"
+source = { editable = "services/egress-proxy" }
 
 [[package]]
 name = "aether-engineering-python"
