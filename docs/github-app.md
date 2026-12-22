@@ -1,0 +1,83 @@
+# Registering the Aether GitHub App
+
+Aether reaches GitHub only through a **GitHub App** that you register on your own account or organisation. The control plane is the only service that holds its private key and webhook secret (doc 10 §3); installation tokens live in its memory only.
+
+Without an App, Aether still runs: repositories are local (IN-12), and every GitHub route answers `503 GITHUB_NOT_CONFIGURED`.
+
+## Permissions
+
+The manifest (`infra/github/app-manifest.json`) asks for exactly these (doc 10 §2):
+
+| Permission | Level |
+|---|---|
+| Metadata | Read |
+| Contents | Read & write |
+| Pull requests | Read & write |
+| Checks | Read |
+| Commit statuses | Read |
+| Issues | Read (optional) |
+| **Workflows** | **None**: GitHub then rejects any push that changes `.github/workflows/*` |
+| **Administration** | **None**: the App cannot change branch protection or repository settings |
+
+Events: `installation` (always sent to Apps), `installation_repositories`, `pull_request`, `pull_request_review`, `pull_request_review_comment`, `push`, `check_suite`, `check_run`, `status`.
+
+## 1. Create the App from the manifest
+
+1. Edit `infra/github/app-manifest.json`:
+   - set `hook_attributes.url` to the public URL of your tunnel, or set `"active": false` and skip webhooks (the M4c reconciler polls);
+   - set `name` to something unique on GitHub.
+2. Go to **Settings → Developer settings → GitHub Apps → New GitHub App**. To use the manifest flow instead, post the manifest to `https://github.com/settings/apps/new` (or `https://github.com/organizations/<org>/settings/apps/new`). Either way, check that the permissions match the table above and that Workflows and Administration are **No access**.
+3. Note the **App ID** and the **slug** (the last part of the App's URL).
+
+## 2. Give the control plane its credentials
+
+1. On the App page, **Generate a private key**. Save the downloaded `.pem` as `infra/compose/secrets/github_app_private_key`. The file was created empty by `pnpm secrets:init`, and it is git-ignored.
+2. `pnpm secrets:init` also generated `infra/compose/secrets/github_webhook_secret`. Copy its content into the App's **Webhook secret** field.
+3. Set the App ID and slug where you start compose, for example in `infra/compose/.env`:
+
+   ```
+   GITHUB_APP_ID=123456
+   GITHUB_APP_SLUG=aether-engineering-local
+   ```
+
+4. Restart: `make up`. If the App ID is set but the key or slug is missing, the control plane refuses to start (`GitHub App configuration is incomplete`).
+
+## 3. Webhooks (optional)
+
+GitHub must reach `POST /webhooks/github` on the control plane. On a laptop, run a tunnel to `127.0.0.1:3000`, for example `cloudflared tunnel --url http://127.0.0.1:3000`, and use the printed URL plus `/webhooks/github` as the webhook URL.
+
+Deliveries are checked against the webhook secret (`X-Hub-Signature-256`, constant time), so an invalid signature gets 401. Each delivery is stored once per `X-GitHub-Delivery` and answered 202; processing then runs on the `github-events` queue. **Expose only `/webhooks/github`** through the tunnel, never the dashboard or the rest of the API.
+
+## 4. Install the App and protect the default branch
+
+1. On the App page, click **Install App**, then choose **Only select repositories**.
+2. In each repository, go to **Settings → Rules → Rulesets → New branch ruleset**. Target the default branch, enable **Require a pull request before merging** with **Required approvals: 1** or more, and set it to **Active**.
+
+   The App has no Administration permission, so it cannot read classic branch protection. Aether checks rulesets (Metadata read is enough), and a repository protected only by classic protection counts as unverifiable.
+
+## 5. Connect and enable a repository
+
+In the dashboard, or through the API:
+
+1. `GET /api/v1/github/installations` syncs and lists the installations.
+2. `GET /api/v1/github/installations/{installationId}/repositories` lists what the App can see.
+3. `POST /api/v1/projects/{projectId}/repositories` with `{"installationId": …, "githubRepoId": …, "executionProfile": {…}}` connects one. It starts **disabled**.
+4. `POST /api/v1/repositories/{id}/enable` checks the default branch.
+   - **Protected:** the repository is enabled.
+   - **Not protected:** the answer is `409 GUARD_FAILED` with the reasons and an `approvalId`. Either add the ruleset and retry, or approve that `sensitive_operation` approval (this needs TOTP) and call `:enable` again with `{"overrideApprovalId": "<id>"}`.
+
+Aether re-checks every enabled repository daily (`GITHUB_VERIFY_INTERVAL_MS`). A repository that lost its protection and has no override is disabled (`repository.protection_lost` in the audit log). `POST /api/v1/repositories/{id}/verify` runs the same check on demand.
+
+Until M4b, the executor fetches GitHub repositories over https without credentials, so only public repositories can get workspaces.
+
+## Rotating the private key
+
+1. On the App page, **Generate a private key** (GitHub allows two at once).
+2. Replace `infra/compose/secrets/github_app_private_key` with the new `.pem`, then restart the control plane: `docker compose -p aether -f infra/compose/docker-compose.yml up -d control-plane`.
+3. Check `GET /api/v1/github/installations` answers 200.
+4. Delete the old key on the App page. Installation tokens minted with it expire within an hour.
+
+## Rotating the webhook secret
+
+1. Generate a new one with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))" > infra/compose/secrets/github_webhook_secret`.
+2. Restart the control plane, then paste the new secret into the App's webhook settings straight away. Deliveries signed with the old secret are rejected with 401 until you do; GitHub's **Redeliver** button resends them.

@@ -1,0 +1,26 @@
+{
+  "name": "Aether Engineering (local)",
+  "url": "https://github.com/kaabourihassen/aether-engineering",
+  "description": "Local-first multi-agent software engineering platform. Pushes task branches and opens pull requests; never merges.",
+  "hook_attributes": { "url": "https://REPLACE-WITH-YOUR-TUNNEL.example/webhooks/github", "active": true },
+  "redirect_url": "http://127.0.0.1:3000/",
+  "public": false,
+  "default_permissions": {
+    "metadata": "read",
+    "contents": "write",
+    "pull_requests": "write",
+    "checks": "read",
+    "statuses": "read",
+    "issues": "read"
+  },
+  "default_events": [
+    "installation_repositories",
+    "pull_request",
+    "pull_request_review",
+    "pull_request_review_comment",
+    "push",
+    "check_suite",
+    "check_run",
+    "status"
+  ]
+}

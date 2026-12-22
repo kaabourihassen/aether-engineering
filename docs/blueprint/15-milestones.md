@@ -57,12 +57,12 @@ Complexity scale: **S** ≈ < 1 week, **M** ≈ 1–2 weeks, **L** ≈ 2–4 wee
 **Scope:** GitHub App registration guide, installation sync, repository discovery and enablement (branch protection check), token broker, push via executor, PR creation/update with rendered template, diff retrieval, review comment posting, webhooks (HMAC, dedup, async) + reconciliation poller, head-SHA staleness handling.
 
 **Acceptance criteria:**
-- [ ] A repo cannot be enabled without default-branch protection unless an override approval exists.
+- [ ] A repo cannot be enabled without default-branch protection unless an override approval exists. *(M4a, 2026-12-22: proven against the in-process fake GitHub, `github.test.ts` 'repository enablement (IN-75)'; the live check waits for a registered App.)*
 - [ ] A developer agent pushes `feature/AE-n-…` and opens a PR whose body contains all 9 required sections. The tests table matches DB evidence.
 - [ ] Pushes to the default branch, a protected branch or another task's branch are rejected. A change under `.github/workflows` is rejected by GitHub and surfaced as a policy finding.
 - [ ] No installation token is present in logs, the DB, run events or the runtime environment (automated scan of all stores after the e2e test).
 - [ ] With webhooks disabled, a PR merge on GitHub is reflected in Aether within 2 minutes (reconciler).
-- [ ] Duplicate webhook deliveries are processed once, and invalid signatures are rejected with 401.
+- [ ] Duplicate webhook deliveries are processed once, and invalid signatures are rejected with 401. *(M4a, 2026-12-22: proven in `github.test.ts` 'webhooks (IN-76)', including concurrent duplicates; the live check waits for a registered App.)*
 - [ ] A push to an approved PR marks reviews/QA/approvals stale and returns the task to `IN_REVIEW`.
 
 ## M5 — Quality Control · **L**
