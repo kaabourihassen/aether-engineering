@@ -1,0 +1,24 @@
+{
+  "name": "nest-greeting",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Fixture NestJS repository for the developer-agent eval (M3e): GET /greeting/:name.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.json && node --test \"dist/test/**/*.test.js\""
+  },
+  "engines": { "node": ">=24" },
+  "dependencies": {
+    "@nestjs/common": "12.7.3",
+    "@nestjs/core": "12.7.3",
+    "@nestjs/platform-express": "12.7.3",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2"
+  },
+  "devDependencies": {
+    "@nestjs/testing": "12.7.3",
+    "@types/node": "24.19.5",
+    "typescript": "6.0.3"
+  }
+}
