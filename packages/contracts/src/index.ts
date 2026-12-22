@@ -36,6 +36,13 @@ export interface ContractTypes {
   WorkspaceProvisionResult: T.WorkspaceProvisionResult;
   ExecRequest: T.ExecRequest;
   ExecResult: T.ExecResult;
+  GitStatusResult: T.GitStatusResult;
+  GitDiffRequest: T.GitDiffRequest;
+  GitDiffResult: T.GitDiffResult;
+  GitCommitRequest: T.GitCommitRequest;
+  GitCommitResult: T.GitCommitResult;
+  RunSuiteRequest: T.RunSuiteRequest;
+  TestRunRecord: T.TestRunRecord;
 }
 
 export class ContractViolationError extends Error {
@@ -74,3 +81,4 @@ export function assertContract<K extends keyof ContractTypes>(name: K, payload: 
   if (!validate(payload)) throw new ContractViolationError(name, validate.errors ?? []);
   return payload as ContractTypes[K];
 }
+export { canonicalJson } from './canonical-json.js';

@@ -66,6 +66,38 @@
       "payload": { "exitCode": 0, "stdout": "ok\n", "stderr": "", "truncated": false, "timedOut": false, "durationMs": 1530, "commandRunId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "artifacts": { "stdout": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "stderr": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "egress": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" }, "egress": { "allowed": ["registry.npmjs.org"], "denied": ["example.com"] } }
     },
     {
+      "contract": "GitStatusResult",
+      "payload": {"branch": "aether/shop-12-0193f2c1", "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "ahead": 0, "dirty": true, "files": [{"path": "src/a.ts", "status": " M"}, {"path": "new.txt", "status": "??"}], "truncated": false}
+    },
+    {
+      "contract": "GitDiffRequest",
+      "payload": {"against": "base"}
+    },
+    {
+      "contract": "GitDiffRequest",
+      "payload": {"against": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    },
+    {
+      "contract": "GitDiffResult",
+      "payload": {"diff": "diff --git a/x b/x\n", "truncated": false, "stats": {"filesChanged": 1, "insertions": 1, "deletions": 0}}
+    },
+    {
+      "contract": "GitCommitRequest",
+      "payload": {"message": "feat: add export", "paths": ["src/a.ts"]}
+    },
+    {
+      "contract": "GitCommitResult",
+      "payload": {"sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+    },
+    {
+      "contract": "RunSuiteRequest",
+      "payload": {"suite": "unit"}
+    },
+    {
+      "contract": "TestRunRecord",
+      "payload": {"id": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "runId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "suite": "unit", "argv": ["npm", "test"], "sandboxImage": "aether/sandbox-node:0.1.0", "startedAt": "2026-12-22T10:00:00.000Z", "durationMs": 1530, "exitCode": 0, "timedOut": false, "dirty": false, "scriptsChanged": false, "artifacts": {"stdout": {"sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "sizeBytes": 12}, "stderr": {"sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "sizeBytes": 0}}, "executorSignature": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}
+    },
+    {
       "contract": "WorkspaceProvisionResult",
       "payload": { "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "branch": "aether/shop-12-0193f2c1", "baseSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "hostPath": "/var/lib/aether/workspaces/0193f2c1-7b2a-7cc0-8f00-0000000000e1" }
     },
@@ -150,6 +182,31 @@
       "contract": "ExecResult",
       "reason": "missing artifacts",
       "payload": { "exitCode": 0, "stdout": "", "stderr": "", "truncated": false, "timedOut": false, "durationMs": 1, "commandRunId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1" }
+    },
+    {
+      "contract": "GitDiffRequest",
+      "reason": "a branch name instead of base/HEAD/sha",
+      "payload": {"against": "main"}
+    },
+    {
+      "contract": "GitCommitRequest",
+      "reason": "empty message",
+      "payload": {"message": ""}
+    },
+    {
+      "contract": "RunSuiteRequest",
+      "reason": "agent-supplied argv",
+      "payload": {"suite": "unit", "argv": ["sh", "-c", "exit 0"]}
+    },
+    {
+      "contract": "TestRunRecord",
+      "reason": "uppercase signature",
+      "payload": {"id": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "runId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "suite": "unit", "argv": ["npm", "test"], "sandboxImage": "aether/sandbox-node:0.1.0", "startedAt": "2026-12-22T10:00:00.000Z", "durationMs": 1530, "exitCode": 0, "timedOut": false, "dirty": false, "scriptsChanged": false, "artifacts": {"stdout": {"sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "sizeBytes": 12}, "stderr": {"sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "sizeBytes": 0}}, "executorSignature": "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"}
+    },
+    {
+      "contract": "TestRunRecord",
+      "reason": "missing dirty flag",
+      "payload": {"id": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "runId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "suite": "unit", "argv": ["npm", "test"], "sandboxImage": "aether/sandbox-node:0.1.0", "startedAt": "2026-12-22T10:00:00.000Z", "durationMs": 1530, "exitCode": 0, "timedOut": false, "scriptsChanged": false, "artifacts": {"stdout": {"sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "sizeBytes": 12}, "stderr": {"sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "sizeBytes": 0}}, "executorSignature": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}
     }
   ]
 }

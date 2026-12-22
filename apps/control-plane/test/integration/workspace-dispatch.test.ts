@@ -100,6 +100,7 @@ describe('workspace provisioning dispatch (IN-47)', () => {
     const ws = await workspaceOf(task.id);
     expect(req).toMatchObject({ workspaceId: ws.id, baseRef: 'main', mode: 'write', cloneUrl: 'file:///var/lib/aether/sources/hello-node.git' });
     expect(req.executionProfile).toEqual(PROFILE);
+    expect(req.taskKey).toBe(task.key); // M3c: the commit trailer Aether-Task
     expect(ws).toMatchObject({ status: 'READY', base_sha: SHA, error: null });
   });
 

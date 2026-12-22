@@ -73,6 +73,7 @@ def capability(
     iat: int | None = None,
     kid: str = KID,
     key: Ed25519PrivateKey = SIGNING_KEY,
+    tsk: str | None = None,
 ) -> str:
     now = int(time.time()) if iat is None else iat
     claims = {
@@ -86,6 +87,7 @@ def capability(
         "tools": tools if tools is not None else ["ws.read", "ws.write"],
         "net": "none",
         **({"wsp": wsp} if wsp else {}),
+        **({"tsk": tsk} if tsk else {}),
     }
     return jwt.encode(claims, key, algorithm="EdDSA", headers={"kid": kid})
 

@@ -141,6 +141,21 @@ class Problem(BaseModel):
     errors: list[dict[str, Any]] | None = None
 
 
+class GitSha(RootModel[str]):
+    root: Annotated[str, Field(pattern="^[0-9a-f]{40}$")]
+
+
+class WorkspacePath(RootModel[str]):
+    root: Annotated[
+        str,
+        Field(
+            description="A path relative to the worktree root, POSIX separators. The executor resolves it and refuses anything outside the worktree.",
+            max_length=4096,
+            min_length=1,
+        ),
+    ]
+
+
 class ArgvItem(RootModel[str]):
     root: Annotated[str, Field(max_length=4096, min_length=1)]
 
@@ -221,6 +236,14 @@ class WorkspaceProvisionRequest(BaseModel):
             description="Snapshot of the repository's profile at provisioning; the executor applies it to every exec of this workspace.",
         ),
     ]
+    task_key: Annotated[
+        str | None,
+        Field(
+            alias="taskKey",
+            description="The task's key (e.g. AE-142), for the Aether-Task commit trailer (doc 10 §6).",
+            pattern="^[A-Z][A-Z0-9]{1,9}-[0-9]{1,9}$",
+        ),
+    ] = None
 
 
 class WorkspaceProvisionResult(BaseModel):
@@ -426,6 +449,139 @@ class ExecResult(BaseModel):
             description="Install phase only: hosts the egress proxy let through and refused."
         ),
     ] = None
+
+
+class File(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    path: Annotated[str, Field(max_length=4096, min_length=1)]
+    status: Annotated[str, Field(pattern="^[ MADRCU?!T]{2}$")]
+
+
+class GitStatusResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    branch: Annotated[str, Field(max_length=255, min_length=1)]
+    head_sha: Annotated[str, Field(alias="headSha", pattern="^[0-9a-f]{40}$")]
+    base_sha: Annotated[str, Field(alias="baseSha", pattern="^[0-9a-f]{40}$")]
+    ahead: Annotated[int, Field(ge=0)]
+    dirty: bool
+    files: Annotated[list[File], Field(max_length=5000)]
+    truncated: bool
+
+
+class GitDiffRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    against: Literal["base", "HEAD"] | GitSha
+
+
+class Stats(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    files_changed: Annotated[int, Field(alias="filesChanged", ge=0)]
+    insertions: Annotated[int, Field(ge=0)]
+    deletions: Annotated[int, Field(ge=0)]
+
+
+class GitDiffResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    diff: str
+    truncated: bool
+    stats: Stats
+
+
+class GitCommitRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    message: Annotated[str, Field(max_length=10000, min_length=1)]
+    paths: Annotated[
+        list[WorkspacePath] | None, Field(max_length=1000, min_length=1)
+    ] = None
+
+
+class GitCommitResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    sha: Annotated[str, Field(pattern="^[0-9a-f]{40}$")]
+
+
+class RunSuiteRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    suite: Annotated[str, Field(pattern="^[a-z][a-z0-9-]{0,31}$")]
+
+
+class ArtifactRef(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    sha256: Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
+    size_bytes: Annotated[int, Field(alias="sizeBytes", ge=0)]
+
+
+class Artifacts1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    stdout: ArtifactRef
+    stderr: ArtifactRef
+
+
+class TestRunRecord(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    id: UUID
+    workspace_id: Annotated[UUID, Field(alias="workspaceId")]
+    run_id: Annotated[UUID, Field(alias="runId")]
+    head_sha: Annotated[str, Field(alias="headSha", pattern="^[0-9a-f]{40}$")]
+    suite: Annotated[str, Field(pattern="^[a-z][a-z0-9-]{0,31}$")]
+    argv: Annotated[list[ArgvItem], Field(max_length=100, min_length=1)]
+    sandbox_image: Annotated[
+        str, Field(alias="sandboxImage", max_length=255, min_length=1)
+    ]
+    started_at: Annotated[AwareDatetime, Field(alias="startedAt")]
+    duration_ms: Annotated[int, Field(alias="durationMs", ge=0)]
+    exit_code: Annotated[int, Field(alias="exitCode")]
+    timed_out: Annotated[bool, Field(alias="timedOut")]
+    dirty: Annotated[
+        bool,
+        Field(
+            description="Uncommitted changes at start or end, or HEAD moved during the run."
+        ),
+    ]
+    scripts_changed: Annotated[
+        bool,
+        Field(
+            alias="scriptsChanged",
+            description="package.json scripts differ from the workspace's base: the suite's command may not be what it was.",
+        ),
+    ]
+    artifacts: Artifacts1
+    executor_signature: Annotated[
+        str, Field(alias="executorSignature", pattern="^[0-9a-f]{64}$")
+    ]
 
 
 class Kind(RootModel[str]):
