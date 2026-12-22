@@ -595,6 +595,9 @@ export const pullRequests = pgTable('pull_requests', {
   etag: text('etag'),
   checksEtag: text('checks_etag'),
   githubUpdatedAt: tz('github_updated_at'),
+  /** M5c (IN-103): the head classified as security-sensitive, and the reasons. */
+  securitySha: text('security_sha'),
+  securityReasons: jsonb('security_reasons').$type<string[]>(),
   createdAt: tz('created_at').notNull().defaultNow(),
   updatedAt: tz('updated_at').notNull().defaultNow(),
 });
@@ -643,6 +646,45 @@ export const reviewFindings = pgTable('review_findings', {
 });
 export type ReviewFindingRow = typeof reviewFindings.$inferSelect;
 
+// ───────────── M5c: security (IN-102) ─────────────
+export interface ScannerFindingJson { ruleId: string; severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW'; title: string; file?: string; line?: number; cwe?: string }
+export const scannerRuns = pgTable('scanner_runs', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  runId: uuid('run_id').notNull(),
+  headSha: text('head_sha').notNull(),
+  scanner: text('scanner').notNull(),
+  version: text('version').notNull(),
+  exitCode: integer('exit_code'),
+  status: text('status').$type<'ok' | 'failed' | 'unavailable'>().notNull(),
+  findings: jsonb('findings').$type<ScannerFindingJson[]>().notNull(),
+  reportArtifactId: uuid('report_artifact_id').notNull(),
+  durationMs: integer('duration_ms').notNull(),
+  executorSignature: text('executor_signature').notNull(),
+  record: jsonb('record').$type<Record<string, unknown>>().notNull(),
+  startedAt: tz('started_at').notNull(),
+  createdAt: tz('created_at').notNull().defaultNow(),
+});
+export type ScannerRunRow = typeof scannerRuns.$inferSelect;
+export const securityFindings = pgTable('security_findings', {
+  id: uuid('id').primaryKey(),
+  reviewId: uuid('review_id'),
+  repositoryId: uuid('repository_id').notNull(),
+  headSha: text('head_sha').notNull(),
+  source: text('source').$type<'scanner' | 'manual'>().notNull(),
+  scanner: text('scanner'),
+  scannerRunId: uuid('scanner_run_id'),
+  cwe: text('cwe'),
+  severity: text('severity').$type<'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW'>().notNull(),
+  file: text('file'),
+  line: integer('line'),
+  title: text('title').notNull(),
+  details: jsonb('details').$type<Record<string, unknown>>().notNull(),
+  status: text('status').$type<'open' | 'fixed' | 'false_positive' | 'accepted_risk'>().notNull().default('open'),
+  createdAt: tz('created_at').notNull().defaultNow(),
+});
+export type SecurityFindingRow = typeof securityFindings.$inferSelect;
+
 // ───────────── M5b: QA (IN-94) ─────────────
 export const qaReports = pgTable('qa_reports', {
   id: uuid('id').primaryKey(),
@@ -690,5 +732,5 @@ export const schema = {
   users, userSessions, agentRuns, runEvents, outboxEvents, deadLetters, workerHeartbeats, auditEvents,
   projects, approvals, requirementDocuments, repositories, tasks, acceptanceCriteria, taskDependencies, taskTransitions,
   agents, promptVersions, agentVersions, assignments, llmCalls, modelPrices, memoryDocuments, memoryChunks, workspaces,
-  artifacts, testRuns, githubInstallations, webhookDeliveries, pullRequests, prCommits, prCheckSuites, reviews, reviewFindings, qaReports, bugReports,
+  artifacts, testRuns, githubInstallations, webhookDeliveries, pullRequests, prCommits, prCheckSuites, reviews, reviewFindings, qaReports, bugReports, scannerRuns, securityFindings,
 };

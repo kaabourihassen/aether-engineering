@@ -27,7 +27,10 @@ dev = [
 [tool.ruff]
 line-length = 120
 target-version = "py312"
-extend-exclude = ["packages/contracts/python/src/aether_contracts/models.py"]
+extend-exclude = [
+  "packages/contracts/python/src/aether_contracts/models.py",
+  "services/executor/tests/fixtures/seeded", # M5c: deliberately vulnerable scanner input
+]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S", "ASYNC", "RUF"]

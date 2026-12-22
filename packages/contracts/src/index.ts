@@ -33,6 +33,7 @@ export interface ContractTypes {
   QAReport: T.QAReport;
   BugReport: T.BugReport;
   BugReproductionReport: T.BugReproductionReport;
+  SecurityReport: T.SecurityReport;
   Finding: T.Finding;
   MemoryChunksUpsert: T.MemoryChunksUpsert;
   MemoryIndexJob: T.MemoryIndexJob;
@@ -53,6 +54,7 @@ export interface ContractTypes {
   GitCommitResult: T.GitCommitResult;
   RunSuiteRequest: T.RunSuiteRequest;
   TestRunRecord: T.TestRunRecord;
+  ScannerRunRecord: T.ScannerRunRecord;
 }
 
 export class ContractViolationError extends Error {

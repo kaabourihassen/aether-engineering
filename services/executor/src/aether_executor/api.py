@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import tempfile
 from collections import Counter
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Annotated, Any
 
 from aether_contracts import (
@@ -20,6 +23,7 @@ from aether_contracts import (
     GitDiffRequest,
     GitPushRequest,
     RunSuiteRequest,
+    SecurityScanRequest,
     WorkspaceProvisionRequest,
     to_wire,
 )
@@ -31,10 +35,11 @@ from .artifacts import ArtifactStore
 from .auth import Capability, CapabilityVerifier, RevocationList, require, service_token_matches
 from .command_policy import check
 from .errors import Conflict, Forbidden, InvalidInput, NotFound, ProblemError, Unauthenticated, Upstream
-from .evidence import EvidenceClient, run_suite_record
+from .evidence import EvidenceClient, run_suite_record, scanner_run_record
 from .files import WorkspaceFiles
 from .push import Pusher
 from .sandbox import SandboxManager
+from .scanners import ScannerSet, neutralise_suppressions, run_scanner
 from .storage import Storage, checked_id
 from .workspace_git import WorkspaceGit
 from .workspaces import ProvisionJobs, Workspaces
@@ -54,6 +59,7 @@ class ExecutorContext:
     git_ws: WorkspaceGit | None = None
     evidence: EvidenceClient | None = None
     evidence_key: bytes | None = None
+    scanners: ScannerSet | None = None  # M5c (IN-101)
     jobs: ProvisionJobs | None = None  # I-4a; built from `workspaces` when absent
     # Review C2: a suite runs alone. Mutating calls get 409 while one runs, and a suite gets 409 while any is in
     # flight, so the tree a record describes cannot be changed and restored under it. Single-threaded asyncio: the
@@ -267,6 +273,35 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
             )
         await ctx.evidence.post_test_run(record)
         return record
+
+    @ws.post("/security:scan")
+    async def security_scan(workspace_id: str, body: SecurityScanRequest, cap: Cap) -> dict[str, Any]:
+        """M5c (IN-101; doc 05 §5.9): the configured scanners on the committed HEAD tree. Each run is signed and
+        registered as evidence before the agent gets its copy; a scanner that is missing or fails is recorded as such,
+        never skipped."""
+        wid = allowed("security.scan", cap, workspace_id)
+        if ctx.scanners is None or ctx.evidence is None or not ctx.evidence_key:
+            raise Upstream("security scans are not configured on this executor (scanners and signing key)")
+        names = [str(getattr(n, "root", n)) for n in body.scanners] if body.scanners else list(ctx.scanners.names)
+        unknown = [n for n in names if n not in ctx.scanners.names]
+        if unknown:
+            raise InvalidInput(f"this executor does not run {', '.join(unknown)}")
+        ctx.storage.tmp.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="scan-", dir=ctx.storage.tmp) as tmp:
+            tree = Path(tmp) / "tree"
+            async with ctx.mutation(wid):
+                head = await git_ws().export_head(wid, tree)
+            await asyncio.to_thread(neutralise_suppressions, tree)  # final review C-1
+            outcomes = [await asyncio.to_thread(run_scanner, name, tree, ctx.scanners) for name in names]
+        store = ArtifactStore(ctx.storage)
+        records = []
+        for outcome in outcomes:
+            record = scanner_run_record(
+                outcome, workspace_id=wid, run_id=cap.run_id, head_sha=head, artifacts=store, key=ctx.evidence_key
+            )
+            await ctx.evidence.post_scanner_run(record)
+            records.append(record)
+        return {"headSha": head, "records": records}
 
     @ws.post("/exec")
     async def exec_(workspace_id: str, body: ExecRequest, cap: Cap) -> dict[str, Any]:

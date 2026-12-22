@@ -11,8 +11,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shlex
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -30,6 +32,8 @@ from .files import WorkspaceFiles
 from .git import Git
 from .reconcile import Reconciler
 from .sandbox import SandboxManager
+from .scanners import DEFAULT_RULES, ScannerSet
+from .scanners import NAMES as SCANNER_NAMES
 from .settings import Settings, read_secret
 from .storage import Storage
 from .workspace_git import WorkspaceGit
@@ -148,6 +152,30 @@ def build_sandbox(settings: Settings, storage: Storage) -> tuple[SandboxManager 
     return manager, egress_http
 
 
+def scanner_set(settings: Settings) -> ScannerSet:
+    """M5c (IN-101): the scanners from the settings. One that is configured but not installed is logged and recorded
+    as unavailable on every scan (the control plane then refuses the security report)."""
+    names = tuple(n.strip() for n in settings.scanners.split(",") if n.strip())
+    bad = [n for n in names if n not in SCANNER_NAMES]
+    if bad:
+        raise RuntimeError(f"SCANNERS names unknown scanners: {', '.join(bad)}")
+    paths = {
+        "gitleaks": settings.gitleaks_path,
+        "semgrep": settings.semgrep_path,
+        "osv-scanner": settings.osv_scanner_path,
+    }
+    for name in names:
+        if not paths[name]:
+            log.warning("%s is not installed: security scans will record it as unavailable", name)
+    return ScannerSet(
+        paths=paths,
+        semgrep_rules=Path(settings.semgrep_rules) if settings.semgrep_rules else DEFAULT_RULES,
+        osv_args=tuple(shlex.split(settings.osv_scanner_args)),
+        timeout_s=settings.scan_timeout_s,
+        names=names,
+    )
+
+
 def create_app(
     settings: Settings | None = None,
     *,
@@ -157,6 +185,7 @@ def create_app(
     sandbox: SandboxManager | None = None,
     evidence_key: bytes | None = None,
     disk: DiskGuard | None = None,
+    scanners: ScannerSet | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
     client = http or httpx.AsyncClient(base_url=settings.control_plane_url, timeout=10.0)
@@ -204,6 +233,7 @@ def create_app(
         evidence=EvidenceClient(client, token),
         jobs=ProvisionJobs(workspaces, settings.provision_wait_seconds),
         evidence_key=evidence_key or (read_secret("EVIDENCE_SIGNING_KEY") or "").encode("utf-8") or None,
+        scanners=scanners or scanner_set(settings),
     )
 
     @asynccontextmanager

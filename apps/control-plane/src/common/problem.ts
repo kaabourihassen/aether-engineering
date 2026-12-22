@@ -39,6 +39,7 @@ export type ErrorCode =
   | 'STALE_HEAD'
   | 'REVIEW_REFUSED'
   | 'QA_REFUSED'
+  | 'SECURITY_REFUSED'
   | 'INTERNAL';
 
 export class ProblemException extends HttpException {

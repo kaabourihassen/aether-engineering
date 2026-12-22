@@ -1,22 +1,24 @@
 import { assertContract, type AgentRunResult, ContractViolationError, type ReviewReport } from '@aether/contracts';
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { ProblemException } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import {
-  acceptanceCriteria, type AgentRunRow, agentRuns, agents, projects, pullRequests, type PullRequestRow, repositories, reviewFindings, reviews, type TaskRow, tasks, workspaces,
+  acceptanceCriteria, type AgentRunRow, agentRuns, agents, projects, pullRequests, type PullRequestRow, repositories, reviewFindings, reviews, securityFindings, type TaskRow, tasks, workspaces,
 } from '../database/schema.js';
 import { GithubSyncQueue } from '../github/github-sync.queue.js';
 import { GithubSyncWorker } from '../github/github-sync.worker.js';
 import { PullRequestReviewsService } from '../github/pull-request-reviews.service.js';
 import { PullRequestsService } from '../github/pull-requests.service.js';
 import { OutboxService } from '../outbox/outbox.service.js';
-import { UNFINISHED_RUN } from '../planning/plan-runs.service.js';
+import { countRuns, UNFINISHED_RUN } from '../planning/plan-runs.service.js';
 import { RunsService } from '../runs/runs.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
-import { renderReview } from './review-comment.js';
+import { renderReview, renderSecurity } from './review-comment.js';
+import { ReviewGate } from './review-gate.js';
+import { SECURITY_PURPOSE, SecurityPolicy } from './security.policy.js';
 import { insertReview } from './reviews.repo.js';
 
 export const QUALITY_ACTOR: Actor = { type: 'system', component: 'quality' };
@@ -27,7 +29,7 @@ export const REVIEW_DIFF_LIMIT = 200_000;
 const REVIEWABLE: readonly string[] = ['PR_OPEN', 'IN_REVIEW'];
 /** Outbox effects for jobs decided inside a transaction (final review C1). */
 export const REVIEW_EFFECT = 'quality.review';
-const POST_EFFECT = 'quality.review_post';
+export const POST_EFFECT = 'quality.review_post';
 const MESSAGE_MAX = 4000;
 const clip = (m: string) => m.slice(0, MESSAGE_MAX);
 const blocked = (code: string, message: string): { error: RunError } => ({ error: { class: 'AGENT_BLOCKED', code, message: clip(message) } });
@@ -55,6 +57,8 @@ export class ReviewPolicy implements OnModuleInit {
     private readonly worker: GithubSyncWorker,
     private readonly reviews: PullRequestReviewsService,
     private readonly outbox: OutboxService,
+    private readonly gate: ReviewGate,
+    private readonly security: SecurityPolicy,
   ) {}
 
   onModuleInit(): void {
@@ -65,12 +69,22 @@ export class ReviewPolicy implements OnModuleInit {
     this.hooks.onEffect(POST_EFFECT, (p) => this.queue.add({ kind: 'review-post', reviewId: String(p.reviewId) }));
     this.worker.handle('review', (job) => this.startReview(job.taskId));
     this.worker.handle('review-post', (job) => this.postReview(job.reviewId));
+    // M5c (IN-104): a task restored into review (T22) asks for whichever of its runs the head still needs.
+    this.hooks.onTaskTransitioned(async (tx, task, from) => {
+      if (from === 'BLOCKED' && REVIEWABLE.includes(task.status)) {
+        await this.outbox.enqueue(tx, { type: REVIEW_EFFECT, destination: `workflow:${REVIEW_EFFECT}`, payload: { taskId: task.id } });
+      }
+    });
     this.hooks.onRunClaimed((tx, run) => this.onClaimed(tx, run));
     this.hooks.onRunCompleting((tx, run, result) => this.onCompleting(tx, run, result));
     this.hooks.onRunCompleted((tx, run) => this.onCompleted(tx, run));
   }
 
-  /** The `review` job: the run for the PR's current head, unless one is running or a review of that head exists. */
+  /**
+   * The `review` job: for the PR's current head, the code review run unless one is running or a code review of the
+   * head exists, and (M5c IN-103) the security run when the diff is security-sensitive, unless one is running or a
+   * security review of the head exists. Returns the code review run, if one was made.
+   */
   async startReview(taskId: string): Promise<AgentRunRow | null> {
     const before = await this.reviewable(this.db, taskId);
     if (!before) return null;
@@ -82,11 +96,17 @@ export class ReviewPolicy implements OnModuleInit {
       // and let the queue retry this one on the new head.
       if (now.pr.headSha !== before.pr.headSha) throw new Error(`pull request head moved to ${now.pr.headSha} during the diff fetch`);
       const cut = diff.length > REVIEW_DIFF_LIMIT;
+      const base = await this.input(tx, now.task, now.pr);
+      const shown = cut ? diff.slice(0, REVIEW_DIFF_LIMIT) : diff;
+      const security = await this.security.classify(tx, now.task, now.pr, shown, truncated || cut, now.security, base);
+      if (security.blocked || !now.code) return null;
+      // IN-100: one key per attempt, so a run that failed on this head does not stand in for a new one.
+      const n = await countRuns(tx, `${PURPOSE}:${taskId}:${now.pr.headSha}`);
       return this.runs.createForWorkflow(
         tx,
         {
-          agentKey: REVIEWER, purpose: PURPOSE, projectId: now.task.projectId, taskId, idempotencyKey: `${PURPOSE}:${taskId}:${now.pr.headSha}`,
-          input: { ...(await this.input(tx, now.task, now.pr)), diff: cut ? diff.slice(0, REVIEW_DIFF_LIMIT) : diff, diffTruncated: truncated || cut },
+          agentKey: REVIEWER, purpose: PURPOSE, projectId: now.task.projectId, taskId, idempotencyKey: `${PURPOSE}:${taskId}:${now.pr.headSha}:${n + 1}`,
+          input: { ...base, diff: shown, diffTruncated: truncated || cut },
         },
         QUALITY_ACTOR,
       );
@@ -109,9 +129,19 @@ export class ReviewPolicy implements OnModuleInit {
   async postReview(reviewId: string): Promise<void> {
     const [review] = await this.db.select().from(reviews).where(eq(reviews.id, reviewId));
     if (!review || review.stale || review.githubReviewId !== null) return;
-    const findings = await this.db.select().from(reviewFindings).where(eq(reviewFindings.reviewId, reviewId));
-    const { body, comments } = renderReview(review, findings);
-    const blocking = review.outcome === 'CHANGES_REQUESTED' || review.outcome === 'REJECTED' || findings.some((f) => f.blocking);
+    let rendered: ReturnType<typeof renderReview>;
+    let blocking: boolean;
+    if (review.kind === 'security') {
+      // IN-106: a security review is posted from its stored findings; BLOCK requests changes.
+      const findings = await this.db.select().from(securityFindings).where(eq(securityFindings.reviewId, reviewId));
+      rendered = renderSecurity(review, findings);
+      blocking = review.outcome === 'BLOCK';
+    } else {
+      const findings = await this.db.select().from(reviewFindings).where(eq(reviewFindings.reviewId, reviewId));
+      rendered = renderReview(review, findings);
+      blocking = review.outcome === 'CHANGES_REQUESTED' || review.outcome === 'REJECTED' || findings.some((f) => f.blocking);
+    }
+    const { body, comments } = rendered;
     const post = (inline: typeof comments) => this.reviews.post(review.pullRequestId, { headSha: review.headSha, blocking, body, comments: inline });
     let githubId: number;
     try {
@@ -130,7 +160,7 @@ export class ReviewPolicy implements OnModuleInit {
     await this.db.update(reviews).set({ githubReviewId: githubId }).where(eq(reviews.id, reviewId));
   }
 
-  private async reviewable(db: Db | Tx, taskId: string, lock = false): Promise<{ task: TaskRow; pr: PullRequestRow } | null> {
+  private async reviewable(db: Db | Tx, taskId: string, lock = false): Promise<{ task: TaskRow; pr: PullRequestRow; code: boolean; security: boolean } | null> {
     const q = db.select().from(tasks).where(eq(tasks.id, taskId));
     const [task] = lock ? await q.for('update') : await q;
     if (!task || !REVIEWABLE.includes(task.status)) return null;
@@ -141,13 +171,27 @@ export class ReviewPolicy implements OnModuleInit {
       .from(agentRuns)
       .where(and(eq(agentRuns.taskId, taskId), eq(agentRuns.purpose, PURPOSE), inArray(agentRuns.status, [...UNFINISHED_RUN])))
       .limit(1);
-    if (running) return null;
-    const [done] = await db
-      .select({ id: reviews.id })
-      .from(reviews)
-      .where(and(eq(reviews.pullRequestId, pr.id), eq(reviews.kind, 'code'), eq(reviews.headSha, pr.headSha), eq(reviews.stale, false)))
+    // Final review I-2: a REJECTED code review blocked the task (T21); a task restored into review needs a new one.
+    const done = async (kind: 'code' | 'security') =>
+      (await db
+        .select({ id: reviews.id })
+        .from(reviews)
+        .where(and(
+          eq(reviews.pullRequestId, pr.id), eq(reviews.kind, kind), eq(reviews.headSha, pr.headSha), eq(reviews.stale, false),
+          ...(kind === 'code' ? [ne(reviews.outcome, 'REJECTED')] : []),
+        ))
+        .limit(1)).length > 0;
+    const [securityRunning] = await db
+      .select({ id: agentRuns.id })
+      .from(agentRuns)
+      .where(and(
+        eq(agentRuns.taskId, taskId), eq(agentRuns.purpose, SECURITY_PURPOSE), inArray(agentRuns.status, [...UNFINISHED_RUN]),
+        sql`${agentRuns.input}->'pullRequest'->>'headSha' = ${pr.headSha}`,
+      ))
       .limit(1);
-    return done ? null : { task, pr };
+    const code = !running && !(await done('code'));
+    const security = !securityRunning && !(await done('security'));
+    return code || security ? { task, pr, code, security } : null;
   }
 
   private async input(tx: Tx, task: TaskRow, pr: PullRequestRow): Promise<Record<string, unknown>> {
@@ -220,25 +264,28 @@ export class ReviewPolicy implements OnModuleInit {
     }
     const [pr] = await tx.select().from(pullRequests).where(eq(pullRequests.id, pinned.id)).for('update');
     const [reviewer] = await tx.select({ id: agents.id }).from(agents).where(eq(agents.key, run.agentKey));
-    const stale = !pr || pr.state !== 'open' || pr.headSha !== report.headSha;
+    const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
+    // M5c: a task that has left review (blocked, cancelled) is not moved by a late review of it either.
+    const stale = !pr || pr.state !== 'open' || pr.headSha !== report.headSha || !task || !REVIEWABLE.includes(task.status);
     const reviewId = await insertReview(tx, {
       pullRequestId: pinned.id, runId: run.id, reviewerAgentId: reviewer!.id, kind: 'code', headSha: report.headSha, outcome: report.outcome,
       summary: report.summary, report: report as unknown as Record<string, unknown>, stale, findings: report.findings,
     });
     if (stale) {
-      this.logger.log(`review run ${run.id}: the pull request moved past ${report.headSha.slice(0, 7)}; the review is stale`);
-      await this.outbox.enqueue(tx, { type: REVIEW_EFFECT, destination: `workflow:${REVIEW_EFFECT}`, payload: { taskId: run.taskId } });
+      this.logger.log(`review run ${run.id}: the pull request or task moved past ${report.headSha.slice(0, 7)}; the review is stale`);
+      if (task && REVIEWABLE.includes(task.status)) {
+        await this.outbox.enqueue(tx, { type: REVIEW_EFFECT, destination: `workflow:${REVIEW_EFFECT}`, payload: { taskId: run.taskId } });
+      }
       return;
     }
-    const [task] = await tx.select().from(tasks).where(eq(tasks.id, run.taskId)).for('update');
     if (!task) return;
     const agentActor: Actor = { type: 'agent', agent: run.agentKey, runId: run.id };
     try {
       if (report.outcome === 'REJECTED') {
         await this.workflow.transition({ taskId: task.id, to: 'BLOCKED', actor: agentActor, expectedVersion: task.version, reason: clip(`REVIEW_REJECTED: ${report.summary}`).slice(0, 1000) }, tx);
       } else {
-        const to = approves ? 'REVIEW_APPROVED' : 'CHANGES_REQUESTED';
-        await this.workflow.transition({ taskId: task.id, to, actor: QUALITY_ACTOR, expectedVersion: task.version, reason: `review ${reviewId}` }, tx);
+        // M5c (IN-105): T8 or T9 once the security review, when the head needs one, is in too.
+        await this.gate.settle(tx, task.id, QUALITY_ACTOR, `review ${reviewId}`);
       }
     } catch (e) {
       // Final review I2: thrown, not returned, so the savepoint drops the review with the refused move.

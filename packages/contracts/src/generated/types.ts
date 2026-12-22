@@ -57,6 +57,11 @@ export type Sha256 = string;
  */
 export type ExecPhase = 'build' | 'test' | 'install' | 'tool';
 /**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "ScannerName".
+ */
+export type ScannerName = 'gitleaks' | 'semgrep' | 'osv-scanner';
+/**
  * One vector of the deployment's embedding model; the dimension is fixed per deployment (U-02, IN-24)
  *
  * @minItems 1024
@@ -1616,6 +1621,70 @@ export interface TestRunRecord {
     stderr: ArtifactRef;
   };
   executorSignature: string;
+}
+/**
+ * POST /v1/workspaces/{id}/security:scan (security.scan, M5c IN-101): runs the named scanners (absent: every scanner this executor is configured with) on the committed HEAD tree.
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "SecurityScanRequest".
+ */
+export interface SecurityScanRequest {
+  /**
+   * @minItems 1
+   * @maxItems 3
+   */
+  scanners?: [ScannerName] | [ScannerName, ScannerName] | [ScannerName, ScannerName, ScannerName];
+}
+/**
+ * One normalised scanner finding. It names the rule and the location, never a secret (gitleaks runs with --redact; semgrep's matched lines are dropped).
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "ScannerFinding".
+ */
+export interface ScannerFinding {
+  ruleId: string;
+  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+  title: string;
+  file?: string;
+  line?: number;
+  cwe?: string;
+}
+/**
+ * Evidence (M5c IN-102; doc 05 §5.9 scanner output is evidence): one scanner's run on the committed HEAD tree, made by the executor and HMAC-SHA256-signed like TestRunRecord. Only status ok is evidence of a clean or findings-bearing scan.
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "ScannerRunRecord".
+ */
+export interface ScannerRunRecord {
+  id: Uuid;
+  workspaceId: Uuid;
+  runId: Uuid;
+  headSha: GitSha;
+  scanner: ScannerName;
+  version: string;
+  startedAt: string;
+  durationMs: number;
+  exitCode?: number;
+  /**
+   * ok: the scanner ran and its report was read; failed: it errored, timed out or wrote an unreadable report; unavailable: it is not installed.
+   */
+  status: 'ok' | 'failed' | 'unavailable';
+  /**
+   * @maxItems 5000
+   */
+  findings: ScannerFinding[];
+  artifacts: {
+    report: ArtifactRef;
+  };
+  executorSignature: string;
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "SecurityScanResult".
+ */
+export interface SecurityScanResult {
+  headSha: GitSha;
+  records: ScannerRunRecord[];
 }
 /**
  * This interface was referenced by `AetherContracts`'s JSON-Schema

@@ -1,0 +1,103 @@
+# M5c (IN-101): the executor's bundled, offline semgrep rules (doc 05 §5.9). Semgrep runs with only these rules and
+# with metrics off, so a scan sends nothing anywhere. ERROR → HIGH, WARNING → MEDIUM, INFO → LOW.
+rules:
+  - id: js-command-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: A shell command is built from a value that is not a literal; an attacker who controls it runs commands.
+    metadata: { cwe: ["CWE-78: OS Command Injection"] }
+    patterns:
+      - pattern-either:
+          - pattern: $CP.exec($CMD, ...)
+          - pattern: $CP.execSync($CMD, ...)
+          - pattern: exec($CMD, ...)
+          - pattern: execSync($CMD, ...)
+      - pattern-not: $CP.exec("...", ...)
+      - pattern-not: $CP.execSync("...", ...)
+      - pattern-not: exec("...", ...)
+      - pattern-not: execSync("...", ...)
+  - id: js-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: eval or new Function runs a string that is not a literal as code.
+    metadata: { cwe: ["CWE-95: Eval Injection"] }
+    patterns:
+      - pattern-either:
+          - pattern: eval($X)
+          - pattern: new Function(..., $X)
+      - pattern-not: eval("...")
+      - pattern-not: new Function(..., "...")
+  - id: js-sql-concatenation
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: SQL is built by string concatenation or interpolation; use a parameterised query.
+    metadata: { cwe: ["CWE-89: SQL Injection"] }
+    pattern-either:
+      - pattern: $DB.query("..." + $X, ...)
+      - pattern: $DB.query(`...${$X}...`, ...)
+      - pattern: $DB.execute("..." + $X, ...)
+      - pattern: $DB.execute(`...${$X}...`, ...)
+  - id: js-jwt-decode-without-verify
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: jwt.decode does not check the signature; use jwt.verify for anything that grants access.
+    metadata: { cwe: ["CWE-347: Improper Verification of Cryptographic Signature"] }
+    pattern: $JWT.decode(...)
+  - id: js-tls-verification-disabled
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: TLS certificate verification is turned off.
+    metadata: { cwe: ["CWE-295: Improper Certificate Validation"] }
+    pattern: "{..., rejectUnauthorized: false, ...}"
+  - id: js-weak-hash
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: MD5 and SHA-1 are broken for security uses.
+    metadata: { cwe: ["CWE-328: Use of Weak Hash"] }
+    pattern-either:
+      - pattern: $C.createHash("md5")
+      - pattern: $C.createHash("sha1")
+  - id: py-subprocess-shell
+    languages: [python]
+    severity: ERROR
+    message: A subprocess runs through the shell with a command that is not a literal.
+    metadata: { cwe: ["CWE-78: OS Command Injection"] }
+    patterns:
+      - pattern: subprocess.$F($CMD, ..., shell=True, ...)
+      - pattern-not: subprocess.$F("...", ..., shell=True, ...)
+  - id: py-eval
+    languages: [python]
+    severity: ERROR
+    message: eval or exec runs a value that is not a literal as code.
+    metadata: { cwe: ["CWE-95: Eval Injection"] }
+    patterns:
+      - pattern-either:
+          - pattern: eval($X)
+          - pattern: exec($X)
+      - pattern-not: eval("...")
+      - pattern-not: exec("...")
+  - id: py-sql-formatting
+    languages: [python]
+    severity: ERROR
+    message: SQL is built with string formatting; pass the values as query parameters.
+    metadata: { cwe: ["CWE-89: SQL Injection"] }
+    pattern-either:
+      - pattern: $CUR.execute(f"...", ...)
+      - pattern: $CUR.execute("..." % $X, ...)
+      - pattern: $CUR.execute("...".format(...), ...)
+      - pattern: $CUR.execute("..." + $X, ...)
+  - id: py-unsafe-deserialisation
+    languages: [python]
+    severity: WARNING
+    message: pickle and yaml.load without SafeLoader can run code from the data they read.
+    metadata: { cwe: ["CWE-502: Deserialization of Untrusted Data"] }
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+      - pattern: yaml.load($X)
+  - id: py-tls-verification-disabled
+    languages: [python]
+    severity: WARNING
+    message: TLS certificate verification is turned off.
+    metadata: { cwe: ["CWE-295: Improper Certificate Validation"] }
+    pattern: requests.$F(..., verify=False, ...)

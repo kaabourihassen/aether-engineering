@@ -15,8 +15,9 @@ from pathlib import Path
 from aether_contracts import GitDiffResult, GitStatusResult
 
 from .commit_checks import StagedEntry, check_staged
-from .errors import Conflict, InvalidInput, NotFound, PolicyDenied
+from .errors import Conflict, InvalidInput, NotFound, PolicyDenied, Upstream
 from .git import Git
+from .scanners import extract_tree
 from .secret_scan import scan_diff
 from .storage import Storage, checked_id
 from .workspaces import SHA, Workspaces
@@ -28,6 +29,8 @@ MAX_IGNORED = 10_000  # ignored entries a fresh suite removes (directories count
 QUOTE = ["-c", "core.quotepath=false"]
 MAX_COMMIT_FILE_BYTES = 10 * 1024 * 1024
 MAX_STAGED_DIFF_BYTES = 32 * 1024 * 1024
+MAX_EXPORT_BYTES = 512 * 1024 * 1024  # M5c: the tar of HEAD a scan reads
+MAX_LISTING_BYTES = 64 * 1024 * 1024
 COMMIT_EMAIL = "aether-bot@users.noreply.aether.local"
 # git reads trailer keys case-insensitively: an agent's message may not carry any Aether-* trailer line.
 FORGED_TRAILER = re.compile(r"^\s*aether-[a-z-]+\s*:", re.IGNORECASE | re.MULTILINE)
@@ -189,6 +192,41 @@ class WorkspaceGit:
         )
         return None if cut else data
 
+    async def export_head(self, workspace_id: str, dest: Path) -> str:
+        """M5c (IN-101): writes HEAD's regular files under `dest` for the scanners and returns the commit. `git
+        archive` does the bulk; every blob `ls-tree` lists that the archive left out (an in-tree `export-ignore`) is
+        then written from the object store, so a branch cannot hide a file from a scan. Symlinks and gitlinks are
+        never written; untracked and ignored files are not in HEAD."""
+        wid = checked_id(workspace_id, "workspaceId")
+        tree, root = self.tree_args(wid), self._root(wid)
+        head = await self.head(wid)
+        listing, cut = await self.git.capped(
+            [*tree, "ls-tree", "-r", "-z", "--full-tree", head], cwd=root, max_bytes=MAX_LISTING_BYTES
+        )
+        if cut:
+            raise Upstream("the tree has too many files to scan")
+        blobs: dict[str, str] = {}
+        for entry in listing.split(b"\0"):
+            if not entry:
+                continue
+            meta, _, raw_path = entry.partition(b"\t")
+            mode, kind, sha = meta.decode().split()
+            if kind == "blob" and mode in ("100644", "100755"):
+                blobs[raw_path.decode("utf-8", "surrogateescape")] = sha
+        data, cut = await self.git.capped(
+            [*tree, "archive", "--format=tar", head], cwd=root, timeout_s=300, max_bytes=MAX_EXPORT_BYTES
+        )
+        if cut:
+            raise Upstream(f"the tree is over {MAX_EXPORT_BYTES} bytes, too large to scan")
+        await asyncio.to_thread(extract_tree, data, dest)
+        for path in await asyncio.to_thread(_missing_blobs, dest, list(blobs)):
+            blob, cut = await self.git.capped(
+                [*tree, "cat-file", "blob", blobs[path]], cwd=root, max_bytes=self.max_file_bytes
+            )
+            if not cut:  # over the commit size limit: no agent commit can hold such a file
+                await asyncio.to_thread(_write_into, dest, path, blob)
+        return head
+
     # --- commit -----------------------------------------------------------------------------------------------------
 
     async def commit(
@@ -288,6 +326,18 @@ class WorkspaceGit:
                 target = (await self.git.run([*tree, "cat-file", "blob", sha], cwd=root)).stdout
             entries.append(StagedEntry(path, mode, 0 if deleted else sizes.get(sha, 0), target, deleted))
         return entries
+
+
+def _missing_blobs(dest: Path, paths: list[str]) -> list[str]:
+    base = dest.resolve()
+    return [p for p in paths if (dest / p).resolve().is_relative_to(base) and not (dest / p).resolve().is_file()]
+
+
+def _write_into(dest: Path, path: str, data: bytes) -> None:
+    target = (dest / path).resolve()
+    if target.is_relative_to(dest.resolve()):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
 
 
 def _checked_path(path: str) -> str:

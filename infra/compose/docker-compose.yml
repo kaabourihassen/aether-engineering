@@ -130,12 +130,14 @@ services:
     build:
       context: ../..
       dockerfile: services/Dockerfile
-      args: { PACKAGE: aether-executor, ENTRYPOINT: aether-executor, APT_PACKAGES: git, WITH_GITLEAKS: "1" }
+      args: { PACKAGE: aether-executor, ENTRYPOINT: aether-executor, APT_PACKAGES: git, WITH_GITLEAKS: "1", WITH_SCANNERS: "1" }
     environment:
       <<: *otel-env
       CONTROL_PLANE_URL: http://control-plane:3000
       EXECUTOR_SERVICE_TOKEN_FILE: /run/secrets/executor_service_token
       EVIDENCE_SIGNING_KEY_FILE: /run/secrets/evidence_signing_key
+      # M5c (IN-101): osv-scanner's advisory databases are downloaded once into the data volume, then matched locally.
+      OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY: /var/lib/aether/caches/osv
       # M3a (doc 11 §1-2): Docker only through the filtering proxy; worktrees in the aether-data volume, which
       # sandboxes mount by subpath (IN-45); only these images are ever started (IN-46).
       DOCKER_HOST: tcp://docker-socket-proxy:2375

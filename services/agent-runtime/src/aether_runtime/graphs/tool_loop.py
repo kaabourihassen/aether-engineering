@@ -45,6 +45,10 @@ class LoopDeps:
     suites: list[str]
     # IN-92: what the platform still misses before the run may finish (the reviewer changes nothing: none).
     missing: Callable[[dict[str, Any], list[dict[str, Any]], list[str]], list[str]] | None = None
+    # M5c: the tool whose successful results are the run's evidence records (qa_run_suite, or security_scan).
+    record_tool: str = SUITE_TOOL
+    # How one successful result of record_tool becomes records (a scan returns one per scanner).
+    records_of: Callable[[dict[str, Any]], list[dict[str, Any]]] = lambda raw: [raw]
     max_verify: int = 2
     max_denials: int = 3
 
@@ -111,8 +115,8 @@ def build_tool_loop(deps: LoopDeps) -> Any:
                     "is_error": outcome.is_error,
                 }
             )
-            if call.name == SUITE_TOOL and not outcome.is_error:
-                records.append(outcome.raw)
+            if call.name == deps.record_tool and not outcome.is_error and isinstance(outcome.raw, dict):
+                records.extend(deps.records_of(outcome.raw))
         update: dict[str, Any] = {
             "messages": [*state["messages"], {"role": "user", "content": results}],
             "pending": [],

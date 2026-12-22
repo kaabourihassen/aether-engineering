@@ -705,6 +705,74 @@ class TestRunRecord(BaseModel):
     ]
 
 
+class SecurityScanRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    scanners: Annotated[
+        list[Literal["gitleaks", "semgrep", "osv-scanner"]] | None,
+        Field(max_length=3, min_length=1),
+    ] = None
+
+
+class ScannerFinding(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    rule_id: Annotated[str, Field(alias="ruleId", max_length=200, min_length=1)]
+    severity: Literal["CRITICAL", "HIGH", "MEDIUM", "LOW"]
+    title: Annotated[str, Field(max_length=500, min_length=1)]
+    file: Annotated[str | None, Field(max_length=1024)] = None
+    line: Annotated[int | None, Field(ge=1)] = None
+    cwe: Annotated[str | None, Field(pattern="^CWE-[0-9]{1,5}$")] = None
+
+
+class Artifacts2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    report: ArtifactRef
+
+
+class ScannerRunRecord(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    id: UUID
+    workspace_id: Annotated[UUID, Field(alias="workspaceId")]
+    run_id: Annotated[UUID, Field(alias="runId")]
+    head_sha: Annotated[str, Field(alias="headSha", pattern="^[0-9a-f]{40}$")]
+    scanner: Literal["gitleaks", "semgrep", "osv-scanner"]
+    version: Annotated[str, Field(max_length=64)]
+    started_at: Annotated[AwareDatetime, Field(alias="startedAt")]
+    duration_ms: Annotated[int, Field(alias="durationMs", ge=0)]
+    exit_code: Annotated[int | None, Field(alias="exitCode")] = None
+    status: Annotated[
+        Literal["ok", "failed", "unavailable"],
+        Field(
+            description="ok: the scanner ran and its report was read; failed: it errored, timed out or wrote an unreadable report; unavailable: it is not installed."
+        ),
+    ]
+    findings: Annotated[list[ScannerFinding], Field(max_length=5000)]
+    artifacts: Artifacts2
+    executor_signature: Annotated[
+        str, Field(alias="executorSignature", pattern="^[0-9a-f]{64}$")
+    ]
+
+
+class SecurityScanResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    head_sha: Annotated[str, Field(alias="headSha", pattern="^[0-9a-f]{40}$")]
+    records: list[ScannerRunRecord]
+
+
 class Kind(RootModel[str]):
     root: Annotated[str, Field(max_length=50, min_length=1)]
 

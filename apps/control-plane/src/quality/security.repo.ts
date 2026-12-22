@@ -1,0 +1,24 @@
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import type { Tx } from '../database/database.module.js';
+import { pullRequests, type ReviewRow, reviews, securityFindings } from '../database/schema.js';
+
+/** M5c (IN-102): the task's latest non-stale security review at `headSha`, or null. */
+export async function latestSecurityReview(tx: Tx, taskId: string, headSha: string): Promise<ReviewRow | null> {
+  const [row] = await tx
+    .select({ r: reviews })
+    .from(reviews)
+    .innerJoin(pullRequests, eq(pullRequests.id, reviews.pullRequestId))
+    .where(and(eq(pullRequests.taskId, taskId), eq(reviews.kind, 'security'), eq(reviews.headSha, headSha), eq(reviews.stale, false)))
+    .orderBy(desc(reviews.createdAt))
+    .limit(1);
+  return row?.r ?? null;
+}
+
+/** Doc 05 §5.9: the review's open CRITICAL/HIGH findings. Only a human status change closes one (IN-104). */
+export async function openBlockingSecurityFindings(tx: Tx, reviewId: string): Promise<number> {
+  const [row] = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(securityFindings)
+    .where(and(eq(securityFindings.reviewId, reviewId), eq(securityFindings.status, 'open'), inArray(securityFindings.severity, ['CRITICAL', 'HIGH'])));
+  return row?.n ?? 0;
+}
