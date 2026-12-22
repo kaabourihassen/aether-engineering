@@ -23,10 +23,13 @@ import tempfile
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aether_runtime.llm.client import LlmFatal, LlmUnavailable, ModelRefused, ModelResponse, ToolSpec
 from aether_runtime.redaction import scrub
+
+if TYPE_CHECKING:
+    from aether_runtime.llm.tool_session import ClaudeCodeSession, ToolHandler
 
 TRANSIENT_STATUSES = {408, 409, 429, 500, 502, 503, 504, 529}
 FATAL_STATUSES = {400, 401, 403, 404, 413}
@@ -229,3 +232,27 @@ class ClaudeCodeModelClient:
             else str(result.get("result") or "")
         )
         return usage_response(result, model=model, text=text, latency_ms=int((time.monotonic() - started) * 1000))
+
+    def open_session(
+        self,
+        *,
+        model: str,
+        system: list[str],
+        effort: str,
+        handler: ToolHandler,
+        max_tool_calls: int,
+        timeout_s: float | None = None,
+    ) -> ClaudeCodeSession:
+        """A tool session (IN-70): Claude Code runs the tool loop, the runtime answers every tool call."""
+        from aether_runtime.llm.tool_session import ClaudeCodeSession
+
+        return ClaudeCodeSession(
+            command=self._command,
+            oauth_token=self._token,
+            model=model,
+            system=system,
+            effort=effort,
+            handler=handler,
+            max_tool_calls=max_tool_calls,
+            timeout_s=timeout_s or self._timeout_s,
+        )
