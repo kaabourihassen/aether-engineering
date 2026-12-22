@@ -7,10 +7,12 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 export const QUEUES = {
   agentRuns: 'agent-runs',
   memoryIndex: 'memory-index',
+  githubEvents: 'github-events',
 } as const;
 
 export const AGENT_RUNS_QUEUE = Symbol('AGENT_RUNS_QUEUE');
 export const MEMORY_INDEX_QUEUE = Symbol('MEMORY_INDEX_QUEUE');
+export const GITHUB_EVENTS_QUEUE = Symbol('GITHUB_EVENTS_QUEUE');
 export const QUEUE_REDIS = Symbol('QUEUE_REDIS');
 
 /**
@@ -32,11 +34,13 @@ class QueueCloser implements OnApplicationShutdown {
   constructor(
     @Inject(AGENT_RUNS_QUEUE) private readonly agentRuns: Queue,
     @Inject(MEMORY_INDEX_QUEUE) private readonly memoryIndex: Queue,
+    @Inject(GITHUB_EVENTS_QUEUE) private readonly githubEvents: Queue,
     @Inject(QUEUE_REDIS) private readonly redis: Redis,
   ) {}
   async onApplicationShutdown(): Promise<void> {
     await this.agentRuns.close();
     await this.memoryIndex.close();
+    await this.githubEvents.close();
     this.redis.disconnect(); // BullMQ does not close a client it was given
   }
 }
@@ -55,8 +59,13 @@ class QueueCloser implements OnApplicationShutdown {
       inject: [QUEUE_REDIS],
       useFactory: (redis: Redis) => new Queue(QUEUES.memoryIndex, { connection: redis }),
     },
+    {
+      provide: GITHUB_EVENTS_QUEUE,
+      inject: [QUEUE_REDIS],
+      useFactory: (redis: Redis) => new Queue(QUEUES.githubEvents, { connection: redis }),
+    },
     QueueCloser,
   ],
-  exports: [AGENT_RUNS_QUEUE, MEMORY_INDEX_QUEUE],
+  exports: [AGENT_RUNS_QUEUE, MEMORY_INDEX_QUEUE, GITHUB_EVENTS_QUEUE],
 })
 export class QueueModule {}

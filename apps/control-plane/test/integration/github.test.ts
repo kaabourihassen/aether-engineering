@@ -1,4 +1,8 @@
+import { createHmac, randomUUID } from 'node:crypto';
+import type { Queue } from 'bullmq';
 import type TestAgent from 'supertest/lib/agent.js';
+import { GithubEventsWorker } from '../../src/github/github-events.worker.js';
+import { GITHUB_EVENTS_QUEUE } from '../../src/queue/queue.module.js';
 import { totp } from '../../src/auth/totp.js';
 import { RepositoriesService } from '../../src/repositories/repositories.service.js';
 import { FakeGithub } from '../support/fake-github.js';
@@ -6,6 +10,7 @@ import { createOwner, type Infra, login, startApp, startInfra, type TestApp } fr
 
 const PROFILE = { sandboxImage: 'node', install: { argv: ['npm', 'ci'] }, suites: { unit: { argv: ['npm', 'test'] } } };
 
+const WEBHOOK_SECRET = 'whsec-'.padEnd(40, 'x');
 let infra: Infra;
 let fake: FakeGithub;
 let t: TestApp;
@@ -15,7 +20,7 @@ let csrf: string;
 let projectId: string;
 
 export function githubEnv(f: FakeGithub): Record<string, string> {
-  return { GITHUB_APP_ID: String(f.appId), GITHUB_APP_SLUG: 'aether-test', GITHUB_APP_PRIVATE_KEY: f.privateKeyPem, GITHUB_WEBHOOK_SECRET: 'whsec-'.padEnd(40, 'x'), GITHUB_API_URL: f.url };
+  return { GITHUB_APP_ID: String(f.appId), GITHUB_APP_SLUG: 'aether-test', GITHUB_APP_PRIVATE_KEY: f.privateKeyPem, GITHUB_WEBHOOK_SECRET: WEBHOOK_SECRET, GITHUB_API_URL: f.url };
 }
 
 beforeAll(async () => {
@@ -296,5 +301,125 @@ describe('repository enablement (IN-75)', () => {
     expect(res.body.enabled).toBe(false);
     const audit = await infra.ownerPool.query(`SELECT 1 FROM audit.events WHERE action = 'repository.disabled' AND subject_id = $1`, [open]);
     expect(audit.rowCount).toBe(1);
+  });
+});
+
+describe('webhooks (IN-76)', () => {
+  const sign = (body: Buffer) => `sha256=${createHmac('sha256', WEBHOOK_SECRET).update(body).digest('hex')}`;
+  const deliver = (app: TestApp, event: string, payload: object, opts: { id?: string; signature?: string | null } = {}) => {
+    const body = Buffer.from(JSON.stringify(payload));
+    const req = app.http.post('/webhooks/github').set('content-type', 'application/json').set('x-github-event', event).set('x-github-delivery', opts.id ?? randomUUID());
+    if (opts.signature !== null) req.set('x-hub-signature-256', opts.signature ?? sign(body));
+    return req.send(body.toString('utf8')); // a string: supertest would JSON-encode a Buffer
+  };
+  const queue = () => t.app.get<Queue>(GITHUB_EVENTS_QUEUE);
+  const worker = () => t.app.get(GithubEventsWorker);
+  const delivery = async (id: string) => (await infra.ownerPool.query('SELECT * FROM webhook_deliveries WHERE delivery_id = $1', [id])).rows[0];
+  const inst101 = { id: 101, account: { login: 'acme', type: 'Organization' }, permissions: { metadata: 'read' }, events: [] };
+
+  it('a signed delivery → 202 and one webhook_deliveries row (signature_valid true, status received) and one github-events job', async () => {
+    const id = randomUUID();
+    const res = await deliver(t, 'ping', { zen: 'Keep it logically awesome.', hook_id: 1 }, { id });
+    expect(res.status).toBe(202);
+    expect(await delivery(id)).toMatchObject({ event: 'ping', signature_valid: true, status: 'received' });
+    const job = await queue().getJob(id);
+    expect(job?.data).toEqual({ deliveryId: id });
+    expect(job?.opts.attempts).toBe(8);
+  });
+
+  it('the same delivery id twice (also concurrently) → one row, one job', async () => {
+    const id = randomUUID();
+    const before = await queue().getWaitingCount();
+    const [a, b] = await Promise.all([deliver(t, 'ping', { n: 1 }, { id }), deliver(t, 'ping', { n: 1 }, { id })]);
+    const c = await deliver(t, 'ping', { n: 1 }, { id });
+    expect([a.status, b.status, c.status]).toEqual([202, 202, 202]);
+    expect((await infra.ownerPool.query('SELECT count(*)::int AS n FROM webhook_deliveries WHERE delivery_id = $1', [id])).rows[0].n).toBe(1);
+    expect(await queue().getWaitingCount()).toBe(before + 1);
+  });
+
+  it('an invalid signature → 401, no row, a log line with the delivery id', async () => {
+    const id = randomUUID();
+    const bad = await deliver(t, 'ping', { n: 2 }, { id, signature: 'sha256=' + '0'.repeat(64) });
+    expect(bad.status).toBe(401);
+    const missing = await deliver(t, 'ping', { n: 2 }, { id, signature: null });
+    expect(missing.status).toBe(401);
+    expect(await delivery(id)).toBeUndefined();
+    const line = t.logs.lines.find((l) => l.includes(id) && l.includes('signature'));
+    expect(line).toBeDefined();
+    expect(line).not.toContain('"n":2');
+  });
+
+  it('no GitHub configuration → 503', async () => {
+    const res = await deliver(bare, 'ping', { n: 3 });
+    expect(res.status).toBe(503);
+  });
+
+  it('installation.created upserts the installation; processed', async () => {
+    const id = randomUUID();
+    await deliver(t, 'installation', { action: 'created', installation: { id: 303, account: { login: 'neworg', type: 'Organization' }, permissions: { metadata: 'read' }, events: ['push'] } }, { id });
+    await worker().process(id);
+    expect((await delivery(id)).status).toBe('processed');
+    const { rows } = await infra.ownerPool.query('SELECT account_login, events FROM github_installations WHERE installation_id = 303');
+    expect(rows).toEqual([{ account_login: 'neworg', events: ['push'] }]);
+    await worker().process(id); // a redelivered job is a no-op
+    expect((await delivery(id)).status).toBe('processed');
+  });
+
+  it('installation_repositories.removed disables those repositories (repository.access_removed)', async () => {
+    const shop = (await infra.ownerPool.query("SELECT id FROM repositories WHERE full_name = 'acme/shop'")).rows[0].id as string;
+    await infra.ownerPool.query('UPDATE repositories SET enabled = true WHERE id = $1', [shop]);
+    const id = randomUUID();
+    await deliver(t, 'installation_repositories', { action: 'removed', installation: inst101, repositories_removed: [{ id: 9001, full_name: 'acme/shop' }], repositories_added: [] }, { id });
+    await worker().process(id);
+    expect((await delivery(id)).status).toBe('processed');
+    expect((await infra.ownerPool.query('SELECT enabled FROM repositories WHERE id = $1', [shop])).rows[0].enabled).toBe(false);
+    const audit = await infra.ownerPool.query(`SELECT data FROM audit.events WHERE action = 'repository.access_removed' AND subject_id = $1`, [shop]);
+    expect(audit.rows[0].data).toEqual({ installationId: 101, githubRepoId: 9001 });
+  });
+
+  it('installation.suspend disables its repositories and sets suspended_at', async () => {
+    await infra.ownerPool.query(`UPDATE repositories SET enabled = true WHERE full_name = 'acme/billing'`);
+    const id = randomUUID();
+    await deliver(t, 'installation', { action: 'suspend', installation: { ...inst101, suspended_at: new Date().toISOString() } }, { id });
+    await worker().process(id);
+    expect((await delivery(id)).status).toBe('processed');
+    const { rows } = await infra.ownerPool.query('SELECT suspended_at FROM github_installations WHERE installation_id = 101');
+    expect(rows[0].suspended_at).not.toBeNull();
+    const enabled = await infra.ownerPool.query(
+      `SELECT count(*)::int AS n FROM repositories r JOIN github_installations i ON i.id = r.installation_id WHERE i.installation_id = 101 AND r.enabled`,
+    );
+    expect(enabled.rows[0].n).toBe(0);
+    const audit = await infra.ownerPool.query(`SELECT data FROM audit.events WHERE action = 'repository.disabled' AND data->>'reason' = 'installation_suspend'`);
+    expect(audit.rowCount).toBeGreaterThan(0);
+  });
+
+  it('installation.deleted marks the installation deleted', async () => {
+    const id = randomUUID();
+    await deliver(t, 'installation', { action: 'deleted', installation: { id: 303, account: { login: 'neworg', type: 'Organization' } } }, { id });
+    await worker().process(id);
+    const { rows } = await infra.ownerPool.query('SELECT deleted_at FROM github_installations WHERE installation_id = 303');
+    expect(rows[0].deleted_at).not.toBeNull();
+  });
+
+  it('pull_request is stored and marked ignored', async () => {
+    const id = randomUUID();
+    await deliver(t, 'pull_request', { action: 'opened', number: 1, installation: inst101 }, { id });
+    await worker().process(id);
+    expect(await delivery(id)).toMatchObject({ status: 'ignored', installation_id: '101', action: 'opened' });
+  });
+
+  it('a body over 25 MB → 413', async () => {
+    const body = Buffer.alloc(26 * 1024 * 1024, 0x20);
+    const res = await t.http.post('/webhooks/github').set('content-type', 'application/json').set('x-github-event', 'ping').set('x-github-delivery', randomUUID()).set('x-hub-signature-256', sign(body)).send(body.toString('utf8'));
+    expect(res.status).toBe(413);
+  });
+
+  it('after the suite no ghs_ token appears in webhook_deliveries, audit.events, outbox_events or repositories', async () => {
+    expect(fake.minted.length + 1).toBeGreaterThan(0);
+    for (const table of ['webhook_deliveries', 'audit.events', 'outbox_events', 'repositories', 'github_installations', 'approvals']) {
+      const { rows } = await infra.ownerPool.query(`SELECT count(*)::int AS n FROM ${table} x WHERE strpos(x::text, 'ghs_') > 0`);
+      expect({ table, n: rows[0].n }).toEqual({ table, n: 0 });
+    }
+    expect(t.logs.lines.some((l) => /ghs_[A-Za-z0-9]{20,}/.test(l))).toBe(false);
   });
 });
