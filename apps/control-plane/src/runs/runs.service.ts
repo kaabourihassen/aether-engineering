@@ -200,6 +200,39 @@ export class RunsService {
     return this.db.select().from(runEvents).where(eq(runEvents.runId, runId)).orderBy(asc(runEvents.occurredAt), asc(runEvents.id)).limit(limit);
   }
 
+  /**
+   * Doc 09 `/runs/{id}/tool-calls/{toolCallId}` (M6c): one tool call from its started and finished events. The
+   * runtime records the input's digest and a redacted output preview (≤ 4000 chars), not the full input or output.
+   */
+  async toolCall(runId: string, toolCallId: string) {
+    await this.get(runId);
+    const rows = await this.db
+      .select({ type: runEvents.type, step: runEvents.step, payload: runEvents.payload, occurredAt: runEvents.occurredAt })
+      .from(runEvents)
+      .where(and(
+        eq(runEvents.runId, runId),
+        inArray(runEvents.type, ['tool_call_started', 'tool_call_finished']),
+        sql`${runEvents.payload}->>'toolCallId' = ${toolCallId}`,
+      ))
+      .orderBy(asc(runEvents.seq));
+    const start = rows.find((r) => r.type === 'tool_call_started');
+    if (!start) throw problems.notFound('Tool call');
+    const end = rows.find((r) => r.type === 'tool_call_finished');
+    const str = (v: unknown) => (typeof v === 'string' ? v : null);
+    return {
+      toolCallId,
+      tool: str(start.payload.tool) ?? '',
+      step: start.step,
+      startedAt: start.occurredAt.toISOString(),
+      inputDigest: str(start.payload.inputDigest) ?? '',
+      finishedAt: end ? end.occurredAt.toISOString() : null,
+      ok: end && typeof end.payload.ok === 'boolean' ? end.payload.ok : null,
+      errorCode: end ? str(end.payload.errorCode) : null,
+      durationMs: end && typeof end.payload.durationMs === 'number' ? end.payload.durationMs : null,
+      outputPreview: end ? str(end.payload.outputPreview) : null,
+    };
+  }
+
   async cancel(runId: string, userId: string): Promise<AgentRunRow> {
     return this.db.transaction(async (tx) => {
       const run = await this.lock(tx, runId);

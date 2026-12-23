@@ -46,6 +46,16 @@ export class ExecutorClient {
     return assertContract('GitPushResult', await res.json());
   }
 
+  /** M6c: a stored artifact's bytes by sha256, or null when the executor's store has none. */
+  async artifact(sha256: string): Promise<Buffer | null> {
+    const res = await this.call('GET', `/v1/admin/artifacts/${encodeURIComponent(sha256)}`, undefined, [404], 120_000);
+    if (res.status === 404) {
+      await res.body?.cancel();
+      return null;
+    }
+    return Buffer.from(await res.arrayBuffer());
+  }
+
   /** A workspace the executor does not know is already gone: 404 counts as done. */
   async teardown(workspaceId: string): Promise<void> {
     await this.call('DELETE', `/v1/admin/workspaces/${encodeURIComponent(workspaceId)}`, undefined, [404]);

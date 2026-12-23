@@ -145,7 +145,7 @@ export function buildOpenApi(controllers: Type[]): OpenApiDocument {
     const c = route.contract;
     if (!c) continue;
     const ok: JsonSchema = c.stream
-      ? { description: 'Event stream', content: { [c.stream]: { schema: { type: 'string' } } } }
+      ? { description: c.stream === 'text/event-stream' ? 'Event stream' : 'File download', content: { [c.stream]: { schema: { type: 'string', ...(c.stream === 'text/event-stream' ? {} : { format: 'binary' }) } } } }
       : c.response
         ? { description: 'OK', content: { 'application/json': { schema: jsonSchema(c.response, 'output') } } }
         : { description: 'No content' };

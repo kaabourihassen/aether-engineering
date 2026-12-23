@@ -29,7 +29,7 @@ from aether_contracts import (
 )
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from .artifacts import ArtifactStore
 from .auth import Capability, CapabilityVerifier, RevocationList, require, service_token_matches
@@ -168,6 +168,14 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
     @adm.get("/workspaces")
     async def listing() -> dict[str, Any]:
         return {"items": await ctx.workspaces.inventory()}
+
+    @adm.get("/artifacts/{sha}", response_model=None)
+    async def artifact(sha: str) -> FileResponse:
+        """M6c: a stored artifact's bytes (redacted when stored), for the control plane's download route."""
+        path = ArtifactStore(ctx.storage).path(sha)
+        if path is None:
+            raise NotFound("no artifact with this sha256")
+        return FileResponse(path, media_type="application/octet-stream")
 
     ws = APIRouter(prefix="/v1/workspaces/{workspace_id}")
 

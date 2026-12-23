@@ -765,3 +765,21 @@ def test_push_route_needs_the_service_token_and_answers_policy_refusals_as_409(
     assert body["token"] not in moved.text
     other = c.post(f"/v1/admin/workspaces/{new_id()}/git:push", json=body, headers=ADMIN)
     assert other.status_code == 404
+
+
+def test_admin_artifact_bytes_by_sha(client: tuple[TestClient, Storage]) -> None:
+    """M6c: the control plane downloads a stored (already redacted) artifact by its sha256."""
+    from aether_executor.artifacts import ArtifactStore
+
+    c, storage = client
+    storage.ensure_layout()
+    sha = ArtifactStore(storage).put(b"hello artifact\n")
+    resp = c.get(f"/v1/admin/artifacts/{sha}", headers=ADMIN)
+    assert resp.status_code == 200
+    assert resp.content == b"hello artifact\n"
+    assert resp.headers["content-type"] == "application/octet-stream"
+    for missing in ("0" * 64, "nothex", sha.upper()):
+        resp = c.get(f"/v1/admin/artifacts/{missing}", headers=ADMIN)
+        assert resp.status_code == 404
+        assert resp.json()["code"] == "NOT_FOUND"
+    assert c.get(f"/v1/admin/artifacts/{sha}").status_code == 401

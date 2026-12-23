@@ -108,6 +108,16 @@ export const RunResponse = z.strictObject({
   costUsd: z.number(), llmCalls: z.number().int(), toolCalls: z.number().int(), durationMs: z.number(), traceparent: z.string().nullable(),
   createdBy: json, queuedAt: ts, claimedAt: ts.nullable(), startedAt: ts.nullable(), finishedAt: ts.nullable(), updatedAt: ts, version: z.number().int(),
 });
+/** M6c: doc 09 `/runs/{id}/tool-calls/{toolCallId}`. */
+export const ToolCallResponse = z.strictObject({
+  toolCallId: id, tool: z.string(), step: z.number().int(), startedAt: ts, inputDigest: z.string(),
+  finishedAt: ts.nullable(), ok: z.boolean().nullable(), errorCode: z.string().nullable(), durationMs: z.number().int().nullable(), outputPreview: z.string().nullable(),
+});
+/** M6c: doc 09 `/artifacts/{id}` (metadata; never the storage path). */
+export const ArtifactResponse = z.strictObject({
+  id, projectId: id.nullable(), runId: id.nullable(), kind: z.string(), mediaType: z.string(), sizeBytes: z.number().int(), sha256: z.string(),
+  redacted: z.boolean(), createdAt: ts,
+});
 export const RunEventResponse = z.strictObject({
   runId: id, id, step: z.number().int(), type: z.string(), payload: json, occurredAt: ts, receivedAt: ts, seq: z.number().int(),
 });

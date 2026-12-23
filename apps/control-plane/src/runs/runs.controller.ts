@@ -70,6 +70,13 @@ export class RunsController {
     return { items: await this.runs.listEvents(id, parseBody(EventsQuery, query).limit) };
   }
 
+  @Get(':id/tool-calls/:toolCallId')
+  @Auth('session')
+  @ApiContract({ summary: 'One tool call: tool, input digest, outcome and the redacted output preview', response: R.ToolCallResponse })
+  toolCall(@Param('id', uuid) id: string, @Param('toolCallId', uuid) toolCallId: string) {
+    return this.runs.toolCall(id, toolCallId);
+  }
+
   // Blueprint 09 writes these as `:cancel`; implemented as path segments (Express 5 reserves ':' in paths).
   @Post(':id/cancel')
   @HttpCode(200)
