@@ -22,10 +22,13 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import { isUniqueViolation } from '../database/pg-errors.js';
 import { retryOnConflict } from '../database/tx-retry.js';
-import { type AgentRunRow, agentRuns, agents, deadLetters, llmCalls, outboxEvents, type ProjectRow, projects, type RunStatus, runEvents, workspaces } from '../database/schema.js';
+import { type AgentRunRow, agentRuns, agents, deadLetters, llmCalls, outboxEvents, type ProjectRow, projects, type RunStatus, runEvents, tasks, workspaces } from '../database/schema.js';
 import { WorkersService } from '../health/health.module.js';
 import { currentTraceparent, OutboxService } from '../outbox/outbox.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
+import { BudgetService, type BudgetState } from '../budgets/budget.service.js';
+import { WorkflowService } from '../workflow/workflow.service.js';
+import { BUDGET_EXCEEDED } from '../workflow/task-state-machine.js';
 import { canTransition, infraRetryDelayMs, isActive, statusFromResult, TERMINAL_STATUSES } from './run-state.js';
 
 const TOKEN_RENEW_BEFORE_MS = 5 * 60_000;
@@ -58,6 +61,8 @@ export class RunsService {
     private readonly pricing: PricingService,
     private readonly hooks: WorkflowHooks,
     private readonly workers: WorkersService,
+    private readonly budgets: BudgetService,
+    private readonly workflow: WorkflowService,
   ) {}
 
   // ───────────────────────── Public (Product Owner) ─────────────────────────
@@ -410,6 +415,9 @@ export class RunsService {
         await this.audit.append(tx, { actor: { type: 'service', service: 'agent_runtime' }, action: 'run.cancelled', subject: { type: 'agent_run', id: runId }, data: { reason: refusal.code } });
         return { refused: true as const, deferred: false as const, agentKey: run.agentKey, ...refusal };
       }
+      // M7c (TH10, U-15): a run whose task or project budget is spent is not started; the task waits for the PO.
+      const budget = run.projectId ? await this.budgets.state(tx, run.projectId, run.taskId) : null;
+      if (!reclaim && budget?.exhausted) return await this.refuseOverBudget(tx, run, budget);
       // IN-58: a sandbox run waits QUEUED while no executor reports Docker up; it is dispatched again later.
       if (!reclaim && docker === 'down' && run.allowedTools.some((tool) => SANDBOX_TOOLS.has(tool))) {
         const [earlier] = await tx
@@ -454,7 +462,7 @@ export class RunsService {
           ...(updated.taskId ? { taskId: updated.taskId } : {}),
           purpose: updated.purpose,
           input: updated.input,
-          limits: updated.limits,
+          limits: budget ? capToBudget(updated.limits, budget, spent.costUsd) : updated.limits,
           allowedTools: updated.allowedTools,
           ...(pricing ? { pricing } : {}),
           spent,
@@ -463,6 +471,9 @@ export class RunsService {
         lease: { expiresAt: leaseExpiresAt.toISOString(), heartbeatIntervalSec: this.config.RUN_HEARTBEAT_INTERVAL_SECONDS },
       }) };
     });
+    if ('budgetExceeded' in outcome) {
+      throw problems.conflict('RUN_NOT_CLAIMABLE', outcome.message, { status: 'NEEDS_HUMAN', reason: BUDGET_EXCEEDED });
+    }
     if ('projectPaused' in outcome) {
       throw problems.conflict('RUN_NOT_CLAIMABLE', 'PROJECT_PAUSED: the project is paused; the run waits PAUSED until the project resumes', { status: 'PAUSED', reason: 'PROJECT_PAUSED' });
     }
@@ -508,6 +519,25 @@ export class RunsService {
       limits: { maxSteps: def.limits.max_steps, maxCostUsd: def.limits.max_cost_usd, wallClockSec: def.limits.wall_clock_s, maxOutputTokens: def.limits.max_output_tokens },
       tools: def.tools,
     };
+  }
+
+  /** M7c: the run goes NEEDS_HUMAN and its task BLOCKED(BUDGET_EXCEEDED), both audited; the claim is refused after commit. */
+  private async refuseOverBudget(tx: Tx, run: AgentRunRow, budget: BudgetState) {
+    const scope = budget.exhausted!;
+    const spentLine = budget[scope]!;
+    const message = `${BUDGET_EXCEEDED}: the ${scope} budget of $${spentLine.limitUsd} is spent ($${spentLine.spentUsd}); the PO can raise it and unblock the task`;
+    await this.setStatus(tx, run, 'NEEDS_HUMAN', { error: { class: 'POLICY_DENIED', code: BUDGET_EXCEEDED, message }, finishedAt: new Date() });
+    await this.audit.append(tx, {
+      actor: { type: 'system', component: 'budgets' }, action: 'budget.exceeded', projectId: run.projectId ?? undefined,
+      subject: { type: 'agent_run', id: run.id }, data: { scope, limitUsd: spentLine.limitUsd, spentUsd: spentLine.spentUsd, taskId: run.taskId },
+    });
+    if (run.taskId) {
+      const [task] = await tx.select({ version: tasks.version, status: tasks.status }).from(tasks).where(eq(tasks.id, run.taskId));
+      if (task && !['DONE', 'REJECTED', 'CANCELLED', 'BLOCKED', 'FAILED'].includes(task.status)) {
+        await this.workflow.transition({ taskId: run.taskId, to: 'BLOCKED', actor: { type: 'system', component: 'budgets' }, expectedVersion: task.version, reason: BUDGET_EXCEEDED }, tx);
+      }
+    }
+    return { refused: false as const, deferred: false as const, budgetExceeded: true as const, message };
   }
 
   /** IN-19: prices the runtime uses for its own limit checks, keyed by model id. */
@@ -880,4 +910,16 @@ function clientRefusal(e: unknown): { code: string; message: string } | undefine
   if (!(e instanceof ProblemException) || e.getStatus() >= 500) return undefined;
   const errors = (e.extra.errors as Array<{ path: string; message: string }> | undefined)?.map((x) => `${x.path}: ${x.message}`) ?? [];
   return { code: e.code, message: [e.detail ?? e.message, ...errors].join('\n').slice(0, 4000) };
+}
+
+/**
+ * M7c: the runtime's cost limit is lowered to what the task and project budgets have left (plus what this run's
+ * earlier attempts already spent, which the runtime counts in), so its MAX_COST check stops the run at the budget.
+ * An agent without a cost limit (no LLM calls, so no prices) keeps none; the claim-time check still applies to it.
+ */
+function capToBudget<L extends { maxCostUsd: number }>(limits: L, budget: BudgetState, spentUsd: number): L {
+  if (!(limits.maxCostUsd > 0)) return limits;
+  const room = Math.min(budget.project.remainingUsd, budget.task?.remainingUsd ?? Infinity);
+  const cap = Math.floor((spentUsd + room) * 1e4) / 1e4;
+  return cap < limits.maxCostUsd ? { ...limits, maxCostUsd: cap } : limits;
 }

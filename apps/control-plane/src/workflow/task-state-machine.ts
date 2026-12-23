@@ -84,6 +84,8 @@ export type Decision =
 export const TERMINAL: ReadonlySet<TaskStatus> = new Set<TaskStatus>(['DONE', 'REJECTED', 'CANCELLED']);
 export const MAX_CYCLES = 3;
 export const ESCALATED = 'ESCALATED';
+/** A task blocked because its task or project budget is spent (M7c, TH10): the PO owns budgets, so only the PO lifts it. */
+export const BUDGET_EXCEEDED = 'BUDGET_EXCEEDED';
 
 type Guard = (f: TaskFacts, reason?: string) => string | null;
 type From = TaskStatus | readonly TaskStatus[] | '*nonTerminal' | '*blockable';
@@ -284,6 +286,7 @@ function actorAllowed(def: TransitionDef, f: TaskFacts, actor: ActorClass | null
   if (actor === null || !def.actors.includes(actor)) return false;
   // An ESCALATED block can only be lifted by the PO (doc 12 T22).
   if (def.id === 'T22' && f.task.blockedReason === ESCALATED && actor !== 'PO') return false;
+  if (def.id === 'T22' && f.task.blockedReason === BUDGET_EXCEEDED && actor !== 'PO') return false;
   return true;
 }
 

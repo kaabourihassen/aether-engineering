@@ -496,7 +496,8 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /** Update a project's budgets (null: the default) */
+        patch: operations["Projects.update"];
         trace?: never;
     };
     "/api/v1/projects/{id}/communications": {
@@ -2470,6 +2471,57 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        key: string;
+                        name: string;
+                        description: string | null;
+                        /** @enum {string} */
+                        status: "active" | "paused" | "archived";
+                        taskSeq: number;
+                        budgetUsdMonthly: string | null;
+                        budgetUsdPerTask: string | null;
+                        settings: {
+                            [key: string]: unknown;
+                        };
+                        /** Format: uuid */
+                        createdBy: string;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        version: number;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Projects.update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    budgetUsdMonthly?: number | null;
+                    budgetUsdPerTask?: number | null;
+                };
+            };
+        };
         responses: {
             /** @description OK */
             200: {

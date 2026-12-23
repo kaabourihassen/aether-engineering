@@ -6,10 +6,10 @@ import type { RunStatus } from '../database/schema.js';
  *   QUEUED ─claim→ CLAIMED ─first heartbeat/event→ RUNNING ─complete→ SUCCEEDED | FAILED | NEEDS_HUMAN | BLOCKED | CANCELLED | PAUSED
  *   CLAIMED/RUNNING ─infra failure (retryable)→ QUEUED      CLAIMED/RUNNING ─lease expired→ LOST (reaper; new attempt row)
  *   QUEUED ─cancel→ CANCELLED     PAUSED ─resume→ QUEUED     PAUSED ─cancel→ CANCELLED
- *   QUEUED ─project paused (M6c)→ PAUSED
+ *   QUEUED ─project paused (M6c)→ PAUSED     QUEUED ─budget spent at claim (M7c)→ NEEDS_HUMAN
  */
 const TRANSITIONS: Record<RunStatus, readonly RunStatus[]> = {
-  QUEUED: ['CLAIMED', 'CANCELLED', 'PAUSED'],
+  QUEUED: ['CLAIMED', 'CANCELLED', 'PAUSED', 'NEEDS_HUMAN'],
   CLAIMED: ['RUNNING', 'QUEUED', 'LOST', 'FAILED', 'SUCCEEDED', 'NEEDS_HUMAN', 'BLOCKED', 'CANCELLED', 'PAUSED'],
   RUNNING: ['QUEUED', 'LOST', 'FAILED', 'SUCCEEDED', 'NEEDS_HUMAN', 'BLOCKED', 'CANCELLED', 'PAUSED'],
   PAUSED: ['QUEUED', 'CANCELLED'],

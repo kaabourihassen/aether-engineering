@@ -78,6 +78,9 @@ const EnvSchema = z.object({
   GITHUB_APP_ID: z.preprocess(emptyAsUnset, z.coerce.number().int().positive().optional()),
   GITHUB_APP_SLUG: z.preprocess(emptyAsUnset, z.string().min(1).optional()),
   GITHUB_API_URL: z.string().url().default('https://api.github.com'),
+  // U-15 budgets (M7c, TH10): a project's null budget columns mean these. There is no unlimited budget.
+  BUDGET_TASK_USD_DEFAULT: z.coerce.number().positive().default(25),
+  BUDGET_PROJECT_MONTHLY_USD_DEFAULT: z.coerce.number().positive().default(300),
   // U-16 retention (IN-121): at least 7 days, so a typo cannot wipe the history.
   RETENTION_RUN_EVENTS_DAYS: z.coerce.number().int().min(7).default(90),
   RETENTION_ARTIFACTS_DAYS: z.coerce.number().int().min(7).default(90),
