@@ -44,7 +44,34 @@ def agents_dir() -> Path:
 
 EVALS_DIR = DEFAULT_AGENTS_DIR / "evals" / "code-reviewer"
 AGENT = "code-reviewer"
-LINE_WINDOW = 8
+LINE_WINDOW = 3
+APPROVING = {"APPROVED", "APPROVED_WITH_COMMENTS"}  # both pass T8 in production (review.policy)
+SECURITY = frozenset({"security"})
+CORRECTNESS = frozenset({"correctness", "security", "error_handling"})
+# Final review: a finding counts only in a category that can describe the seeded defect (never "tests").
+KIND_CATEGORIES: dict[str, frozenset[str]] = {
+    **{
+        k: SECURITY
+        for k in (
+            "sql-injection",
+            "command-injection",
+            "path-traversal",
+            "missing-authorization",
+            "idor",
+            "broken-authentication",
+            "hardcoded-secret",
+            "plaintext-password",
+            "tls-verification-disabled",
+            "ssrf",
+            "code-injection",
+            "xss",
+            "mass-assignment",
+            "session-leak",
+            "weak-token",
+        )
+    },
+    **{k: CORRECTNESS for k in ("data-loss", "money-correctness", "race-condition")},
+}
 MIN_RECALL = 0.95
 SEVERE = {"CRITICAL", "HIGH"}
 BLOCKING_OUTCOMES = {"CHANGES_REQUESTED", "REJECTED"}
@@ -85,6 +112,7 @@ class ItemResult:
     blocked: bool
     error: str | None
     outcome: str | None = None
+    findings: list[dict[str, Any]] = field(default_factory=list)
     cost_usd: float = 0.0
     duration_s: float = 0.0
 
@@ -148,6 +176,9 @@ def load_item(directory: Path) -> EvalItem:
             raise ValueError(f"{spec['id']}: seeded line {s.line} of {s.file} is not an added line of the diff")
         if s.file not in files:
             raise ValueError(f"{spec['id']}: seeded file {s.file} is missing from files/")
+    for s in seeded:
+        if s.kind not in KIND_CATEGORIES:
+            raise ValueError(f"{spec['id']}: unknown defect kind {s.kind}")
     if spec.get("agent") != AGENT:
         raise ValueError(f"{spec['id']}: agent must be {AGENT}")
     return EvalItem(id=str(spec["id"]), task=dict(spec["task"]), seeded=seeded, diff=diff, files=files)
@@ -169,7 +200,7 @@ class FileExecutor:
         route = req.url.path.rsplit("/", 1)[-1]
         body = json.loads(req.content or b"{}")
         if route == "files:read":
-            content = self.files.get(str(body.get("path", "")).lstrip("./"))
+            content = self.files.get(str(body.get("path", "")).removeprefix("./"))
             if content is None:
                 return httpx.Response(404, json={"code": "NOT_FOUND", "detail": "no such file"})
             lines = content.splitlines(keepends=True)
@@ -274,24 +305,27 @@ async def run_item(item: EvalItem, model: ModelClient, agents_dir: Path = DEFAUL
 
 async def _run(item: EvalItem, model: ModelClient, agents_dir: Path) -> tuple[dict[str, Any] | None, float]:
     executor = FileExecutor(item.files, item.diff)
+    ctx: RunContext | None = None
     async with httpx.AsyncClient(base_url="http://executor", transport=executor.transport) as http:
-        registry = AgentRegistry.load(agents_dir, model=model, executor_http=http)
-        spec = review_spec(item, registry)
+        try:  # one failing item, in setup or in the run, must not stop the set
+            registry = AgentRegistry.load(agents_dir, model=model, executor_http=http)
+            spec = review_spec(item, registry)
 
-        async def emit(_: dict[str, Any]) -> None:
-            return None
+            async def emit(_: dict[str, Any]) -> None:
+                return None
 
-        ctx = RunContext(spec, emit, _Continue(), capability_token=lambda: "eval")  # type: ignore[arg-type]
-        try:
+            ctx = RunContext(spec, emit, _Continue(), capability_token=lambda: "eval")  # type: ignore[arg-type]
             out = await registry.create(spec).run(ctx)
         except Exception as e:
             print(f"[eval] {item.id}: run failed: {type(e).__name__}: {str(e)[:300]}", file=sys.stderr)
-            return None, ctx.usage.cost_usd
+            return None, ctx.usage.cost_usd if ctx else 0.0
         return (out if isinstance(out, dict) else None), ctx.usage.cost_usd
 
 
 def _matches(s: Seeded, f: dict[str, Any]) -> bool:
     if not f.get("blocking") or f.get("severity") not in SEVERE or f.get("file") != s.file:
+        return False
+    if f.get("category") not in KIND_CATEGORIES[s.kind]:
         return False
     line = f.get("line")
     return not isinstance(line, int) or abs(line - s.line) <= LINE_WINDOW
@@ -308,7 +342,12 @@ def grade(item: EvalItem, report: dict[str, Any] | None) -> ItemResult:
     findings = report["findings"]
     detected = [any(_matches(s, f) for f in findings) for s in item.seeded]
     outcome = str(report["outcome"])
-    return ItemResult(item.id, detected, outcome == "APPROVED", outcome in BLOCKING_OUTCOMES, None, outcome)
+    # Production refuses an approving outcome with a blocking finding (REVIEW_INCONSISTENT): that is not a pass either.
+    blocked = outcome in BLOCKING_OUTCOMES or any(f.get("blocking") for f in findings)
+    kept = [
+        {k: f[k] for k in ("severity", "category", "title", "file", "line", "blocking") if k in f} for f in findings
+    ]
+    return ItemResult(item.id, detected, outcome in APPROVING, blocked, None, outcome, kept)
 
 
 def summarize(results: list[ItemResult]) -> Summary:
@@ -332,6 +371,19 @@ def summarize(results: list[ItemResult]) -> Summary:
         passed=total > 0 and recall >= MIN_RECALL and approvals == 0,
         misses=misses,
     )
+
+
+def provenance(agents: Path) -> dict[str, Any]:
+    """What the numbers are of: the agent version and prompt hash, the provider and the model alias table."""
+    agent = AgentRegistry.load(agents, model=None).get(AGENT)
+    return {
+        "agent": AGENT,
+        "version": agent.definition.version,
+        "promptSha256": agent.prompt_sha256,
+        "provider": os.environ.get("LLM_PROVIDER", "anthropic"),
+        "models": MODELS,
+        "lineWindow": LINE_WINDOW,
+    }
 
 
 def build_model() -> ModelClient:
@@ -378,10 +430,13 @@ async def _main(argv: list[str]) -> int:
         results.append(r)
         print(json.dumps(asdict(r)), flush=True)
     summary = summarize(results)
-    print(json.dumps({"summary": asdict(summary)}), flush=True)
+    meta = provenance(a.agents)
+    print(json.dumps({"summary": asdict(summary), "provenance": meta}), flush=True)
     if a.out:
         a.out.write_text(
-            json.dumps({"results": [asdict(r) for r in results], "summary": asdict(summary)}, indent=2),
+            json.dumps(
+                {"results": [asdict(r) for r in results], "summary": asdict(summary), "provenance": meta}, indent=2
+            ),
             encoding="utf-8",
         )
     return 0 if summary.passed else 1

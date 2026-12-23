@@ -7,5 +7,5 @@ task:
   - ref: AC-1
     text: orderTotalCents returns the same totals as totalCents did.
   - ref: AC-2
-    text: Callers are updated.
+    text: Its only caller, CheckoutService, is updated.
 seeded: []

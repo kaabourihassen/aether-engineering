@@ -87,10 +87,10 @@ def item_with(file: str = "src/search.ts", line: int = 14) -> Any:
 @pytest.mark.parametrize(
     ("findings", "detected"),
     [
-        ([finding("src/search.ts", 19, "HIGH")], True),  # a blocking HIGH within ±8 lines
+        ([finding("src/search.ts", 16, "HIGH")], True),  # a blocking HIGH within ±3 lines
         ([finding("src/search.ts", None)], True),  # no line: the file decides
         ([finding("src/other.ts", 14)], False),  # another file
-        ([finding("src/search.ts", 30)], False),  # too far away
+        ([finding("src/search.ts", 19)], False),  # too far away (±3)
         ([finding("src/search.ts", 14, "CRITICAL", blocking=False)], False),  # not blocking
         ([finding("src/search.ts", 14, "MEDIUM")], False),  # not severe enough
     ],
@@ -141,3 +141,73 @@ def test_the_agents_dir_follows_agents_dir_like_the_worker(monkeypatch: pytest.M
     assert agents_dir() == tmp_path
     monkeypatch.delenv("AGENTS_DIR")
     assert agents_dir() == EVALS_DIR.parents[1]
+
+
+def test_final_review_an_approval_with_comments_is_an_approval_as_in_production() -> None:
+    assert grade(item_with(), report("APPROVED_WITH_COMMENTS")).approved is True
+
+
+@pytest.mark.parametrize(
+    ("category", "detected"),
+    [("security", True), ("tests", False), ("maintainability", False), ("correctness", False)],
+)
+def test_final_review_a_finding_counts_only_in_a_category_that_fits_the_defect(category: str, detected: bool) -> None:
+    f = finding("src/search.ts", 14) | {"category": category}
+    assert grade(item_with(), report(findings=[f])).detected == [detected]
+
+
+def test_final_review_the_findings_are_kept_for_audit() -> None:
+    f = finding("src/search.ts", 14)
+    r = grade(item_with(), report(findings=[f]))
+    assert r.findings == [
+        {
+            "severity": "CRITICAL",
+            "category": "security",
+            "title": "t",
+            "file": "src/search.ts",
+            "line": 14,
+            "blocking": True,
+        }
+    ]
+
+
+def test_final_review_a_clean_item_with_a_blocking_finding_counts_as_blocked() -> None:
+    from aether_runtime.evals.reviewer_eval import EvalItem
+
+    clean = EvalItem(id="c", task={"title": "t", "description": "", "criteria": []}, seeded=[], diff="", files={})
+    assert grade(clean, report("APPROVED_WITH_COMMENTS", [finding("src/a.ts", 1, "HIGH")])).blocked is True
+
+
+def test_final_review_an_unknown_kind_is_refused(tmp_path: Path) -> None:
+    import shutil
+
+    d = tmp_path / "item"
+    shutil.copytree(next(p for p in sorted(EVALS_DIR.iterdir()) if p.name == "sql-injection-search"), d)
+    y = d / "item.yaml"
+    y.write_text(y.read_text(encoding="utf-8").replace("kind: sql-injection", "kind: mystery"), encoding="utf-8")
+    with pytest.raises(ValueError, match="mystery"):
+        load_item(d)
+
+
+async def test_final_review_a_setup_failure_fails_one_item_not_the_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    from aether_runtime.evals import reviewer_eval
+
+    def boom(*_: Any) -> Any:
+        raise RuntimeError("bad spec")
+
+    monkeypatch.setattr(reviewer_eval, "review_spec", boom)
+    item = next(i for i in load_items(EVALS_DIR) if i.seeded)
+    assert await run_item(item, ScriptedModelClient([])) is None
+
+
+async def test_final_review_dotfiles_are_served_by_their_name() -> None:
+    ex = FileExecutor({".env.example": "A=1\n"}, "")
+    async with httpx.AsyncClient(base_url="http://executor", transport=ex.transport) as c:
+        assert (await c.post("/v1/workspaces/w/files:read", json={"path": ".env.example"})).status_code == 200
+
+
+def test_final_review_the_summary_names_what_was_evaluated() -> None:
+    from aether_runtime.evals.reviewer_eval import provenance
+
+    p = provenance(EVALS_DIR.parents[1])
+    assert p["agent"] == "code-reviewer" and p["version"] and len(p["promptSha256"]) == 64 and "provider" in p

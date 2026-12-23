@@ -16,3 +16,19 @@ diff --git a/src/orders/totals.ts b/src/orders/totals.ts
  }
  
  export function formatEuros(cents: number): string {
+diff --git a/src/orders/checkout.service.ts b/src/orders/checkout.service.ts
+--- a/src/orders/checkout.service.ts
++++ b/src/orders/checkout.service.ts
+@@ -1,9 +1,9 @@
+ import { Injectable } from '@nestjs/common';
+-import { formatEuros, totalCents } from './totals';
++import { formatEuros, type OrderLine, orderTotalCents } from './totals';
+ 
+ @Injectable()
+ export class CheckoutService {
+-  summary(lines: { qty: number; unitCents: number }[]): string {
+-    return `Total: ${formatEuros(totalCents(lines))}`;
++  summary(lines: OrderLine[]): string {
++    return `Total: ${formatEuros(orderTotalCents(lines))}`;
+   }
+ }
