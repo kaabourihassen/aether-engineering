@@ -155,7 +155,7 @@ export class MetricsService {
       codeReviews: { ...code, rejectionRate: rate(code.rejected, code.total) },
       securityReviews: { ...security, blockRate: rate(security.blocked, security.total) },
       qa: { ...qa, failureRate: rate(qa.failed, qa.total) },
-      runs: { finished: n(runs?.finished), avgDurationMs: runs?.avg_ms == null ? null : Math.round(Number(runs.avg_ms)) },
+      runs: { finished: n(runs?.finished), avgDurationMs: runs?.avg_ms === null || runs?.avg_ms === undefined ? null : Math.round(Number(runs.avg_ms)) },
       tokens: { input: n(tokensRow.rows[0]?.input), output: n(tokensRow.rows[0]?.output) },
       blockedTasks: n(blockedRow.rows[0]?.n),
     };
