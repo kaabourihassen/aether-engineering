@@ -15,7 +15,9 @@ A project uses the defaults until the PO sets its own values. There is no unlimi
 ## What happens when a budget runs out
 
 - **A run about to start:** it is not started. The run goes `NEEDS_HUMAN` with `BUDGET_EXCEEDED`, its task goes `BLOCKED` with reason `BUDGET_EXCEEDED`, and both are audited (`budget.exceeded`).
-- **A run in progress:** when it is claimed, its cost limit is lowered to what the task and project budgets have left, so the runtime stops it there (`LIMIT_EXCEEDED`, code `MAX_COST`). The task is then blocked with that reason.
+- **A run in progress:** when it is claimed, its cost limit is lowered to what the task and project budgets have left, so the runtime stops it there (`LIMIT_EXCEEDED`, code `MAX_COST`). The overshoot is at most the one LLM call that crossed the limit. The task is blocked with the run's `MAX_COST` reason; if it is unblocked without more budget, the next run is refused and the task is blocked `BUDGET_EXCEEDED`.
+- **Runs at the same time:** every run in flight reserves its full cost limit, less what it has spent. A run claimed while the others hold what is left waits `QUEUED` and is tried again later (`run.deferred`, `BUDGET_RESERVED`). It is not blocked.
+- **A remainder below $0.0001** counts as spent.
 - **A task waiting to be assigned:** the scheduler leaves it `READY` until there is budget again.
 
 The Costs and Quality screens show what each project spent.
@@ -33,3 +35,5 @@ The Costs and Quality screens show what each project spent.
 2. Unblock each task blocked with `BUDGET_EXCEEDED` (T22). Only the PO can lift this block. The task returns to the state it was in, and its next run starts with the new budget.
 
 A new month resets the project budget on its own. Tasks blocked by that budget still wait for the PO to unblock them.
+
+Planning runs (the Tech Lead's architecture and breakdown runs) refused for budget are not retried, and the plan's failure is audited (`architecture.failed` or `breakdown.failed`). After raising the budget, resume the plan: `POST /api/v1/projects/{id}/plans/{planId}/resume`.

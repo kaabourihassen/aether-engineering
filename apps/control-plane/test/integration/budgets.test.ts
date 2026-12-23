@@ -15,6 +15,7 @@ import { RunsService } from '../../src/runs/runs.service.js';
 import { SchedulerService } from '../../src/scheduler/scheduler.service.js';
 import { TasksService } from '../../src/tasks/tasks.service.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
+import { WorkflowHooks } from '../../src/workflow/policy-hooks.js';
 import { bearer, createOwner, type Infra, login, OWNER, startApp, startInfra, type TestApp } from './harness.js';
 import { executorUp } from './runtime-sim.js';
 
@@ -112,6 +113,42 @@ describe('budgets (TH10, U-15)', () => {
     const roomy = await project();
     const free = await workflowRun(roomy.projectId, undefined);
     expect((await claimRes(free!.id)).body.run.limits.maxCostUsd).toBe(8); // defaults (25 / 300) leave the agent's limit
+  });
+
+  it('a remainder below $0.0001 counts as spent: no run is handed a cost limit of 0 (final review I3)', async () => {
+    const p = await project({ perTask: 10 });
+    const task = await readyTask(p);
+    await spend(p.projectId, task.id, 9.99997);
+    const run = await workflowRun(p.projectId, task.id);
+    const res = await claimRes(run!.id);
+    expect(res.status).toBe(409);
+    expect(res.body.reason).toBe('BUDGET_EXCEEDED');
+  });
+
+  it('runs in flight reserve their cost limit: a later claim gets only what they leave, and waits QUEUED when nothing is left (final review I2)', async () => {
+    const p = await project({ perTask: 10 });
+    const task = await readyTask(p);
+    const [a, b, c] = [await workflowRun(p.projectId, task.id), await workflowRun(p.projectId, task.id), await workflowRun(p.projectId, task.id)];
+    expect((await claimRes(a!.id)).body.run.limits.maxCostUsd).toBe(8);
+    expect((await claimRes(b!.id)).body.run.limits.maxCostUsd).toBe(2); // 10 − the 8 reserved by a
+    const res = await claimRes(c!.id);
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: 'RUN_NOT_CLAIMABLE', status: 'QUEUED', reason: 'BUDGET_RESERVED' });
+    expect((await runOf(c!.id)).status).toBe('QUEUED');
+    expect((await taskOf(task.id)).status).not.toBe('BLOCKED'); // not spent: it waits for the runs in flight
+  });
+
+  it('a refusal at claim ends the run like any other: the run-completed hooks see it (final review I4)', async () => {
+    const seen: string[] = [];
+    t.app.get(WorkflowHooks).onRunCompleted((_tx, run) => {
+      seen.push(`${run.id}:${run.status}`);
+      return Promise.resolve();
+    });
+    const p = await project({ monthly: 1 });
+    await spend(p.projectId, undefined, 1);
+    const run = await workflowRun(p.projectId, undefined);
+    expect((await claimRes(run!.id)).status).toBe(409);
+    expect(seen).toContain(`${run!.id}:NEEDS_HUMAN`);
   });
 
   it('the scheduler leaves a READY task of a project over budget READY', async () => {

@@ -217,6 +217,31 @@ describe('walking skeleton protocol (control plane side)', () => {
     expect((await claim(run.id)).status).toBe(200);
   });
 
+  it('overlapping sweeps redispatch a lost job once (M7c final review I1)', async () => {
+    const queue = t.app.get<Queue>(AGENT_RUNS_QUEUE);
+    const run = await createRun();
+    await dispatchedAndAged(run.id);
+    const [jobId] = await jobIdsOf(run.id);
+    await (await queue.getJob(jobId!))!.remove();
+    const runs = t.app.get(RunsService);
+    // Redis slow to answer (or down, so getJob waits): a second sweep starts while the first is still looking.
+    const getJob = queue.getJob.bind(queue);
+    const slow = vi.spyOn(queue, 'getJob').mockImplementation(async (id: string) => {
+      await new Promise((ok) => setTimeout(ok, 400));
+      return getJob(id);
+    });
+    try {
+      const first = runs.redispatchLost();
+      await new Promise((ok) => setTimeout(ok, 150));
+      const second = runs.redispatchLost();
+      const [a, b] = await Promise.all([first, second]);
+      expect([...a, ...b].filter((id) => id === run.id)).toHaveLength(1);
+    } finally {
+      slow.mockRestore();
+    }
+    expect(await jobIdsOf(run.id)).toHaveLength(2);
+  });
+
   it('a queued run whose job still exists is not redispatched', async () => {
     const run = await createRun();
     await dispatchedAndAged(run.id);

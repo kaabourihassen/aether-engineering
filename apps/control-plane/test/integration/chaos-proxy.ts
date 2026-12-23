@@ -14,9 +14,14 @@ export interface Target {
 export class ChaosProxy {
   private server?: Server;
   private readonly sockets = new Set<Socket>();
+  private blocked = false;
 
   async start(target: () => Target | Promise<Target>): Promise<number> {
     this.server = createServer((client) => {
+      if (this.blocked) {
+        client.destroy(); // the service is down: connections are refused
+        return;
+      }
       this.track(client);
       client.pause();
       Promise.resolve(target()).then(
@@ -39,6 +44,16 @@ export class ChaosProxy {
   cut(): void {
     for (const s of this.sockets) s.destroy();
     this.sockets.clear();
+  }
+
+  /** Drops every connection and refuses new ones until `unblock()`: the service is down. */
+  block(): void {
+    this.blocked = true;
+    this.cut();
+  }
+
+  unblock(): void {
+    this.blocked = false;
   }
 
   async stop(): Promise<void> {

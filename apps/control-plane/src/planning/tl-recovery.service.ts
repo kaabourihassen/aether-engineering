@@ -53,7 +53,8 @@ export class TlRecoveryService implements OnModuleInit {
     if (plan?.status !== 'approved') return;
 
     const previousFailure = { status: run.status, code: error?.code ?? null, message: error?.message ?? null };
-    const retry = run.status !== 'CANCELLED';
+    // M7c: a run refused for budget would be refused again: no retry; the failure is audited, the PO resumes the plan.
+    const retry = run.status !== 'CANCELLED' && error?.code !== 'BUDGET_EXCEEDED';
     if (run.purpose === 'architecture') {
       const prefix = `architecture:${plan.id}`;
       if ((await this.planRuns.unfinished(tx, prefix)) > 0) return;

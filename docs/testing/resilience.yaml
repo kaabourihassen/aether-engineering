@@ -17,6 +17,7 @@ failures:
       - { file: apps/control-plane/test/integration/resilience.test.ts, name: "redis restart: BullMQ reconnects, the job Redis lost is dispatched again, and every run is claimed once", job: integration }
       - { file: apps/control-plane/test/integration/runs.test.ts, name: "a queued run whose job was lost is redispatched once and audited run.redispatched", job: integration }
       - { file: apps/control-plane/test/integration/runs.test.ts, name: "a queued run whose job still exists is not redispatched", job: integration }
+      - { file: apps/control-plane/test/integration/runs.test.ts, name: "overlapping sweeps redispatch a lost job once", job: integration }
   - id: R3
     failure: Postgres restart
     expected: Services retry; no partial transitions (tx atomicity)

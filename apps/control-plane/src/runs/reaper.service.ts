@@ -23,6 +23,7 @@ export interface ReapResult {
 export class ReaperService implements OnApplicationBootstrap, OnApplicationShutdown {
   private readonly logger = new Logger(ReaperService.name);
   private timer?: NodeJS.Timeout;
+  private sweeping = false;
 
   constructor(
     @Inject(DB) private readonly db: Db,
@@ -34,9 +35,12 @@ export class ReaperService implements OnApplicationBootstrap, OnApplicationShutd
   onApplicationBootstrap(): void {
     if (!this.config.BACKGROUND_JOBS) return;
     this.timer = setInterval(() => {
+      if (this.sweeping) return; // a pass still running (Redis or Postgres slow): never overlap
+      this.sweeping = true;
       this.reap()
         .then(() => this.runs.redispatchLost()) // M7c: runs whose job Redis lost
-        .catch((err: Error) => this.logger.error(`reaper failed: ${err.message}`));
+        .catch((err: Error) => this.logger.error(`reaper failed: ${err.message}`))
+        .finally(() => (this.sweeping = false));
     }, this.config.REAPER_INTERVAL_MS);
   }
 

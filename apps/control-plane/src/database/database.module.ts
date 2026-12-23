@@ -30,6 +30,14 @@ export function createPool(config: AppConfig): Pool {
   pool.on('error', (err: Error & { code?: string }) => {
     poolLogger.warn(`idle database connection error (${err.code ?? 'no code'}): ${err.message}`);
   });
+  // M7c resilience: a client that is checked out (inside a transaction, between two queries) when the server goes away
+  // emits 'error' on itself, and the pool listens only to idle clients: with no listener that error ends the process.
+  // The query in progress, if any, still fails (and its transaction rolls back); the pool discards the client.
+  pool.on('connect', (client) => {
+    client.on('error', (err: Error & { code?: string }) => {
+      poolLogger.warn(`database connection error (${err.code ?? 'no code'}): ${err.message}`);
+    });
+  });
   return pool;
 }
 

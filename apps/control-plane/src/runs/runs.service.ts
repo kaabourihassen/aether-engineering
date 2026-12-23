@@ -419,8 +419,18 @@ export class RunsService {
         return { refused: true as const, deferred: false as const, agentKey: run.agentKey, ...refusal };
       }
       // M7c (TH10, U-15): a run whose task or project budget is spent is not started; the task waits for the PO.
-      const budget = run.projectId ? await this.budgets.state(tx, run.projectId, run.taskId) : null;
+      if (run.projectId && !reclaim) await this.budgets.lockProject(tx, run.projectId);
+      const budget = run.projectId ? await this.budgets.state(tx, run.projectId, run.taskId, { exceptRootRunId: run.rootRunId }) : null;
       if (!reclaim && budget?.exhausted) return await this.refuseOverBudget(tx, run, budget);
+      // Final review I2: what is left is held by runs in flight (their cost limits); this one waits QUEUED for them.
+      if (!reclaim && budget?.heldByRunsInFlight) {
+        await this.enqueueRun(tx, runId, `${runId}:budget:${Date.now()}`, new Date(Date.now() + this.config.SANDBOX_GATE_RETRY_MS));
+        await this.audit.append(tx, {
+          actor: { type: 'system', component: 'budgets' }, action: 'run.deferred', projectId: run.projectId ?? undefined,
+          subject: { type: 'agent_run', id: runId }, data: { reason: 'BUDGET_RESERVED', retryMs: this.config.SANDBOX_GATE_RETRY_MS },
+        });
+        return { refused: false as const, deferred: false as const, budgetWait: true as const };
+      }
       // IN-58: a sandbox run waits QUEUED while no executor reports Docker up; it is dispatched again later.
       if (!reclaim && docker === 'down' && run.allowedTools.some((tool) => SANDBOX_TOOLS.has(tool))) {
         const [earlier] = await tx
@@ -474,6 +484,9 @@ export class RunsService {
         lease: { expiresAt: leaseExpiresAt.toISOString(), heartbeatIntervalSec: this.config.RUN_HEARTBEAT_INTERVAL_SECONDS },
       }) };
     });
+    if ('budgetWait' in outcome) {
+      throw problems.conflict('RUN_NOT_CLAIMABLE', 'BUDGET_RESERVED: what is left of the budget is held by runs in flight; the run stays queued and is dispatched again later', { status: 'QUEUED', reason: 'BUDGET_RESERVED' });
+    }
     if ('budgetExceeded' in outcome) {
       throw problems.conflict('RUN_NOT_CLAIMABLE', outcome.message, { status: 'NEEDS_HUMAN', reason: BUDGET_EXCEEDED });
     }
@@ -535,11 +548,14 @@ export class RunsService {
       subject: { type: 'agent_run', id: run.id }, data: { scope, limitUsd: spentLine.limitUsd, spentUsd: spentLine.spentUsd, taskId: run.taskId },
     });
     if (run.taskId) {
-      const [task] = await tx.select({ version: tasks.version, status: tasks.status }).from(tasks).where(eq(tasks.id, run.taskId));
+      const [task] = await tx.select({ version: tasks.version, status: tasks.status }).from(tasks).where(eq(tasks.id, run.taskId)).for('update');
       if (task && !['DONE', 'REJECTED', 'CANCELLED', 'BLOCKED', 'FAILED'].includes(task.status)) {
         await this.workflow.transition({ taskId: run.taskId, to: 'BLOCKED', actor: { type: 'system', component: 'budgets' }, expectedVersion: task.version, reason: BUDGET_EXCEEDED }, tx);
       }
     }
+    // Final review I4: the run ended (NEEDS_HUMAN): the policies' run-completed hooks see it, as for any other ending.
+    const [ended] = await tx.select().from(agentRuns).where(eq(agentRuns.id, run.id));
+    await this.notifyCompleted(tx, ended!);
     return { refused: false as const, deferred: false as const, budgetExceeded: true as const, message };
   }
 
@@ -832,7 +848,7 @@ export class RunsService {
    * M7c (doc 14 §4, Redis restart: no lost runs). A QUEUED run idle for RUN_REDISPATCH_AFTER_MS whose newest dispatched
    * job is no longer waiting in BullMQ (gone, or finished without the run starting) is dispatched again, audited
    * `run.redispatched`. A run with an undispatched outbox row is the relay's; a job still waiting or active is left.
-   * A second job for one run is harmless: the claim of a run no longer QUEUED is refused RUN_NOT_CLAIMABLE.
+   * The run is re-checked under its lock, so overlapping sweeps (or instances) dispatch it once.
    */
   async redispatchLost(): Promise<string[]> {
     const secs = this.config.RUN_REDISPATCH_AFTER_MS / 1000;
@@ -850,11 +866,13 @@ export class RunsService {
     const redispatched: string[] = [];
     for (const row of rows) {
       if (row.pending) continue;
-      const job = row.job_id ? await this.queue.getJob(row.job_id) : undefined;
+      // Redis down: getJob would wait for it (maxRetriesPerRequest null); give up this pass instead.
+      const job = row.job_id ? await withTimeout(this.queue.getJob(row.job_id), 5_000) : undefined;
       if (job && !['completed', 'failed'].includes(await job.getState())) continue;
       await this.db.transaction(async (tx) => {
         const run = await this.lock(tx, row.run_id);
-        if (run.status !== 'QUEUED') return;
+        // Final review I1: another sweep (a slow one, or another instance) may have redispatched it since the read.
+        if (run.status !== 'QUEUED' || run.updatedAt.getTime() > Date.now() - this.config.RUN_REDISPATCH_AFTER_MS) return;
         await this.enqueueRun(tx, run.id, `${run.id}:redispatch:${Date.now()}`);
         await tx.update(agentRuns).set({ updatedAt: new Date() }).where(eq(agentRuns.id, run.id));
         await this.audit.append(tx, {
@@ -965,3 +983,9 @@ function capToBudget<L extends { maxCostUsd: number }>(limits: L, budget: Budget
   const cap = Math.floor((spentUsd + room) * 1e4) / 1e4;
   return cap < limits.maxCostUsd ? { ...limits, maxCostUsd: cap } : limits;
 }
+
+/** The promise's value, or a rejection after `ms` (the promise is left to settle on its own). */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([p, new Promise<never>((_, no) => setTimeout(() => no(new Error(`timed out after ${ms} ms`)), ms).unref())]);
+}
+
