@@ -59,7 +59,6 @@ class ArtifactStore:
             tmp.unlink(missing_ok=True)
         return sha
 
-
     def delete(self, sha: str, *, min_age_s: float) -> Literal["deleted", "absent", "recent"]:
         """M7b (U-16): removes expired bytes, unless they were stored (again) within min_age_s."""
         path = self.path(sha)
