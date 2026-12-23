@@ -5,6 +5,8 @@ import { RunsModule } from '../runs/runs.module.js';
 import { WorkflowModule } from '../workflow/workflow.module.js';
 import { MergeApprovalPolicy } from './merge-approval.policy.js';
 import { QaPolicy } from './qa.policy.js';
+import { QualityReadController } from './quality-read.controller.js';
+import { QualityReadService } from './quality-read.service.js';
 import { ReviewGate } from './review-gate.js';
 import { ReviewPolicy } from './review.policy.js';
 import { SecurityFindingsController, SecurityFindingsService } from './security-findings.controller.js';
@@ -13,8 +15,8 @@ import { SecurityPolicy } from './security.policy.js';
 /** M5 quality control: Code Reviewer runs (M5a), QA (M5b), Security Engineer runs and the review gate (M5c), merge approvals (M5d). */
 @Module({
   imports: [RunsModule, WorkflowModule, PullRequestsModule, ApprovalsModule],
-  controllers: [SecurityFindingsController],
-  providers: [ReviewPolicy, QaPolicy, SecurityPolicy, ReviewGate, MergeApprovalPolicy, SecurityFindingsService],
+  controllers: [SecurityFindingsController, QualityReadController],
+  providers: [ReviewPolicy, QaPolicy, SecurityPolicy, ReviewGate, MergeApprovalPolicy, SecurityFindingsService, QualityReadService],
   exports: [ReviewPolicy, QaPolicy, SecurityPolicy],
 })
 export class QualityModule {}

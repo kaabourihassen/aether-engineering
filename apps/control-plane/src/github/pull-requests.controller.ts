@@ -3,7 +3,7 @@ import { Auth } from '../auth/auth.types.js';
 import { problems } from '../common/problem.js';
 import { ApiContract } from '../openapi/api-contract.decorator.js';
 import * as R from '../openapi/responses.js';
-import { PullRequestsService } from './pull-requests.service.js';
+import { publicPullRequest, PullRequestsService } from './pull-requests.service.js';
 
 const uuid = new ParseUUIDPipe();
 
@@ -18,8 +18,7 @@ export class PullRequestsController {
   async ofTask(@Param('id', uuid) id: string) {
     const pr = await this.prs.ofTask(id);
     if (!pr) throw problems.notFound('Pull request');
-    const { githubNodeId: _node, bodySha256: _body, etag: _etag, checksEtag: _checks, githubUpdatedAt: _seen, securitySha: _sec, securityReasons: _why, ...rest } = pr;
-    return rest;
+    return publicPullRequest(pr);
   }
 
   @Get('pull-requests/:id/diff')

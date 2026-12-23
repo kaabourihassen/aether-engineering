@@ -22,6 +22,12 @@ const DIFF_LIMIT = 2 * 1024 * 1024;
 
 export const GITHUB_SYNC: Actor = { type: 'system', component: 'github-sync' };
 
+/** IN-81: the fields of a pull request the API shows; the GitHub node id, body hash, ETags and security marks stay internal. */
+export function publicPullRequest(pr: PullRequestRow) {
+  const { githubNodeId: _node, bodySha256: _body, etag: _etag, checksEtag: _checks, githubUpdatedAt: _seen, securitySha: _sec, securityReasons: _why, ...rest } = pr;
+  return rest;
+}
+
 interface ApiPull {
   number: number;
   node_id: string;
