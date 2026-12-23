@@ -1,5 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse } from 'yaml';
+// @ts-expect-error -- a plain .mjs script, no type declarations
+import { SCANNED_IMAGES } from '../../../../scripts/vuln-gate.mjs';
+// @ts-expect-error -- a plain .mjs script, no type declarations
+import { check as releaseCheck } from '../../../../scripts/release-check.mjs';
 
 /** M7e (doc 13 TH11): dependency updates arrive as reviewed pull requests, never merged by a bot. */
 const root = join(import.meta.dirname, '..', '..', '..', '..');
@@ -32,6 +37,64 @@ describe('Renovate (doc 13 TH11)', () => {
     const rule = config.packageRules.find((r) => r.labels?.includes('needs-checksums'));
     expect(rule, 'a needs-checksums rule').toBeDefined();
     expect(rule!.matchFileNames).toEqual(expect.arrayContaining(['infra/tools/**', 'services/Dockerfile']));
-    expect(String(rule!.prBodyNotes ?? '')).toMatch(/lockfiles?\.test\.ts|regenerate/i);
+    expect(((rule!.prBodyNotes as string[] | undefined) ?? []).join(' ')).toMatch(/lockfiles?\.test\.ts|regenerate/i);
+  });
+});
+
+type Step = { name?: string; run?: string; uses?: string; with?: Record<string, unknown>; if?: string };
+type Job = { needs?: string[]; steps: Step[]; 'timeout-minutes'?: number };
+const ci = () => parse(readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8')) as { jobs: Record<string, Job> };
+const script = (job: Job) => job.steps.map((s) => s.run ?? '').join('\n');
+
+describe('SBOM and vulnerability scan (M7e, M7 AC 6)', () => {
+  it('the supply-chain job builds every platform image, writes an SBOM and gates its scan', () => {
+    const job = ci().jobs['supply-chain'];
+    expect(job, 'job supply-chain').toBeDefined();
+    expect(job!.needs).toEqual(expect.arrayContaining(['node', 'python']));
+    expect(job!['timeout-minutes']).toBeGreaterThan(0);
+    // The job runs the shared script (the release workflow runs it too).
+    expect(script(job!)).toMatch(/--profile build build[\s\S]*bash infra\/release\/sbom-scan\.sh/);
+    const run = readFileSync(join(root, 'infra', 'release', 'sbom-scan.sh'), 'utf8');
+    // Every image compose builds is scanned, under the tag compose gives it.
+    const compose = readFileSync(join(root, 'infra', 'compose', 'docker-compose.yml'), 'utf8');
+    const built = [...new Set([...compose.matchAll(/image:\s*(aether\/[\w-]+:[\w.]+)/g)].map((m) => m[1]!))].sort();
+    expect(built.map((t) => t.replace(/^aether\/|:.*$/g, '')).sort()).toEqual([...SCANNED_IMAGES].sort());
+    for (const tag of built) expect(run, tag).toContain(tag);
+    expect(run).toMatch(/syft\b[^\n]*-o "?spdx-json/);
+    expect(run).toMatch(/grype\b[^\n]*-o json/);
+    expect(run).not.toMatch(/--only-fixed/); // the gate decides, from the full report
+    expect(run).toMatch(/node scripts\/vuln-gate\.mjs --image/);
+    // The scanners themselves: pinned releases, checked against their published checksums.
+    expect(run).toMatch(/grype_0\.124\.0_linux_amd64\.tar\.gz/);
+    expect(run).toMatch(/syft_1\.58\.0_linux_amd64\.tar\.gz/);
+    expect(run).toMatch(/sha256sum -c/);
+    const upload = job!.steps.find((s) => s.uses?.startsWith('actions/upload-artifact'));
+    expect(upload?.if).toBe('always()');
+    expect(String(upload?.with?.path)).toMatch(/sbom/);
+  });
+});
+
+describe('release workflow (M7e, M7 AC 6)', () => {
+  it('the release workflow only drafts, from a tag on main, with SBOMs and the gated scan', () => {
+    const wf = parse(readFileSync(join(root, '.github', 'workflows', 'release.yml'), 'utf8')) as {
+      on: Record<string, unknown>; permissions: Record<string, string>; jobs: Record<string, Job>;
+    };
+    expect(Object.keys(wf.on)).toEqual(['push']);
+    expect(wf.on.push).toEqual({ tags: ['v*'] });
+    expect(wf.permissions).toEqual({ contents: 'write', actions: 'read' });
+    const run = Object.values(wf.jobs).map(script).join('\n');
+    expect(run).toMatch(/git merge-base --is-ancestor "\$GITHUB_SHA" origin\/main/);
+    expect(run).toMatch(/gh run list --workflow ci\.yml --commit "\$GITHUB_SHA"/); // CI passed on that commit
+    expect(run).toMatch(/scripts\/release-check\.mjs/); // tag = every package version, notes exist
+    expect(run).toMatch(/--profile build build[\s\S]*bash infra\/release\/sbom-scan\.sh/);
+    expect(run).toMatch(/gh release create "\$GITHUB_REF_NAME"[^\n]*--draft/);
+    expect(run).toMatch(/--notes-file "docs\/releases\/\$GITHUB_REF_NAME\.md"/);
+    expect(run).not.toMatch(/gh release edit|--draft=false|gh release upload/); // the PO publishes the draft
+  });
+
+  it('v1.0.0 is ready to tag: every package at 1.0.0 and its notes written', () => {
+    expect(releaseCheck('v1.0.0')).toEqual([]);
+    expect(releaseCheck('v1.0.1')[0]).toMatch(/version 1\.0\.0, tag says 1\.0\.1/);
+    expect(releaseCheck('1.0.0')).toEqual(['tag 1.0.0 is not vX.Y.Z']);
   });
 });

@@ -314,9 +314,11 @@ threats:
         status: tested
         tests:
           - { file: apps/control-plane/test/unit/supply-chain.test.ts, name: "Renovate never automerges and pins digests", job: node }
-      - control: SBOM (syft) and vulnerability scan (grype/trivy) in CI
-        status: planned
-        plan: M7d
+      - control: SBOM (syft) and vulnerability scan (grype) of every image in CI, gated (docs/security/vuln-triage.yaml)
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/unit/supply-chain.test.ts, name: "the supply-chain job builds every platform image, writes an SBOM and gates its scan", job: node }
+          - { file: apps/control-plane/test/unit/vuln-gate.test.ts, name: "blocks a HIGH or CRITICAL finding with no triage", job: node }
 
   - id: TH12
     title: Audit tampering
