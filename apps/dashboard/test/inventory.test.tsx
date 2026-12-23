@@ -7,7 +7,7 @@ import { seriousAxe } from './axe';
 import { FakeEventSource } from './eventSource';
 import {
   agentDetail, agentMetrics, agentSummary, approval, boardItem, communication, costMetrics, deadLetter, modelPrice, overview, P1, planApproval, planSummary,
-  project, PR1, pullRequest, pullRequestDetail, pullRequestListItem, QA1, qaReportDetail, qaReportSummary, R1, repository, requirementDoc, review, run,
+  project, PR1, pullRequest, qualityMetrics, pullRequestDetail, pullRequestListItem, QA1, qaReportDetail, qaReportSummary, R1, repository, requirementDoc, review, run,
   runDetail, securityFinding, settings, T1, taskDetail, testRunDetail, timelineItem, TR1, A1,
 } from './fixtures';
 import { loggedIn, url } from './handlers';
@@ -46,6 +46,7 @@ const RESPONSES: [string, () => JsonBodyType][] = [
   ['/api/v1/approvals/{id}', () => planApproval()],
   ['/api/v1/metrics/costs', () => costMetrics()],
   ['/api/v1/metrics/agents', () => agentMetrics()],
+  ['/api/v1/metrics/quality', () => qualityMetrics()],
   ['/api/v1/settings', () => settings()],
   ['/api/v1/settings/model-prices', () => ({ items: [modelPrice()] })],
   ['/api/v1/dead-letters', () => ({ items: [deadLetter()] })],

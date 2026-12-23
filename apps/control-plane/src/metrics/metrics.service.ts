@@ -28,6 +28,8 @@ export interface Range {
 const day = (d: Date) => d.toISOString().slice(0, 10);
 /** numeric → number, rounded to the 6 decimals llm_calls stores. */
 const usd = (v: unknown) => Math.round(Number(v ?? 0) * 1e6) / 1e6;
+/** part / whole, or null over nothing (M7c: a rate over an empty range is not 0). */
+const rate = (part: number, whole: number) => (whole ? part / whole : null);
 
 const GROUP_KEY: Record<GroupBy, SQL> = {
   day: sql`to_char(c.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
@@ -107,6 +109,55 @@ export class MetricsService {
           avgDurationMs: a.avg_ms === null ? null : Math.round(Number(a.avg_ms)), costUsd: usd(a.cost),
         };
       }),
+    };
+  }
+
+  /**
+   * M7c (M7 AC 4): the quality rates of the range [from, to). Tasks: kind `task` whose move into DONE, REJECTED or
+   * CANCELLED happened in the range; reviews and QA reports: created in the range; runs: finished in the range.
+   */
+  async quality(query: unknown) {
+    const r = this.range(query);
+    const terminal = sql.join([...TERMINAL].map((s) => sql`${s}`), sql`, `);
+    const [tasksRow, reviewRows, qaRow, runsRow, tokensRow, blockedRow] = await Promise.all([
+      this.db.execute<{ finished: string; done: string }>(sql`
+        SELECT count(*) AS finished, count(*) FILTER (WHERE last.to_status = 'DONE') AS done
+        FROM (SELECT DISTINCT ON (x.task_id) x.task_id, x.to_status, x.occurred_at
+              FROM task_transitions x JOIN tasks t ON t.id = x.task_id
+              WHERE t.kind = 'task' AND x.to_status IN (${terminal})
+              ORDER BY x.task_id, x.occurred_at DESC) last
+        WHERE last.occurred_at >= ${r.from} AND last.occurred_at < ${r.to}`),
+      this.db.execute<{ kind: string; total: string; rejected: string }>(sql`
+        SELECT kind, count(*) AS total,
+               count(*) FILTER (WHERE outcome IN ('CHANGES_REQUESTED', 'REJECTED', 'BLOCK')) AS rejected
+        FROM reviews WHERE created_at >= ${r.from} AND created_at < ${r.to} GROUP BY kind`),
+      this.db.execute<{ total: string; failed: string }>(sql`
+        SELECT count(*) AS total, count(*) FILTER (WHERE verdict = 'FAILED') AS failed
+        FROM qa_reports WHERE created_at >= ${r.from} AND created_at < ${r.to}`),
+      this.db.execute<{ finished: string; avg_ms: string | null }>(sql`
+        SELECT count(*) AS finished, avg(duration_ms) AS avg_ms FROM agent_runs
+        WHERE status IN ('SUCCEEDED', 'FAILED', 'LOST', 'NEEDS_HUMAN') AND finished_at >= ${r.from} AND finished_at < ${r.to}`),
+      this.db.execute<{ input: string | null; output: string | null }>(sql`
+        SELECT sum(input_tokens) AS input, sum(output_tokens) AS output FROM llm_calls
+        WHERE occurred_at >= ${r.from} AND occurred_at < ${r.to}`),
+      this.db.execute<{ n: string }>(sql`SELECT count(*) AS n FROM tasks WHERE kind = 'task' AND status = 'BLOCKED'`),
+    ]);
+    const n = (v: unknown) => Number(v ?? 0);
+    const t = tasksRow.rows[0];
+    const kind = (k: string) => reviewRows.rows.find((x) => x.kind === k);
+    const code = { total: n(kind('code')?.total), rejected: n(kind('code')?.rejected) };
+    const security = { total: n(kind('security')?.total), blocked: n(kind('security')?.rejected) };
+    const qa = { total: n(qaRow.rows[0]?.total), failed: n(qaRow.rows[0]?.failed) };
+    const runs = runsRow.rows[0];
+    return {
+      from: day(r.from), to: day(r.to),
+      tasks: { finished: n(t?.finished), done: n(t?.done), completionRate: rate(n(t?.done), n(t?.finished)) },
+      codeReviews: { ...code, rejectionRate: rate(code.rejected, code.total) },
+      securityReviews: { ...security, blockRate: rate(security.blocked, security.total) },
+      qa: { ...qa, failureRate: rate(qa.failed, qa.total) },
+      runs: { finished: n(runs?.finished), avgDurationMs: runs?.avg_ms == null ? null : Math.round(Number(runs.avg_ms)) },
+      tokens: { input: n(tokensRow.rows[0]?.input), output: n(tokensRow.rows[0]?.output) },
+      blockedTasks: n(blockedRow.rows[0]?.n),
     };
   }
 

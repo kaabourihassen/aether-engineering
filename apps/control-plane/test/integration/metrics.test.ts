@@ -167,3 +167,93 @@ describe('metrics (M6a Task 2)', () => {
     await anon.get('/api/v1/metrics/agents').expect(401);
   });
 });
+
+// M7c (M7 AC 4, IN-122): the quality dashboard's rates, each checked against data seeded inside and outside the range.
+describe('quality metrics (M7 AC 4)', () => {
+  const QFROM = '2026-05-01';
+  const QTO = '2026-05-04';
+  const IN = '2026-05-02T10:00:00Z';
+  const OUT = '2026-05-06T10:00:00Z';
+  let reviewer: string;
+
+  async function task(projectId: string, kind = 'task'): Promise<string> {
+    const id = newId();
+    await q(`INSERT INTO tasks (id, project_id, key, kind, title, created_by_actor, status) VALUES ($1, $2, $3, $4, 'q', '{"type":"system","component":"test"}', 'IN_PROGRESS')`,
+      [id, projectId, `Q-${++seq}`, kind]);
+    return id;
+  }
+  async function finish(taskId: string, to: string, at: string): Promise<void> {
+    await q(`INSERT INTO task_transitions (id, task_id, from_status, to_status, actor, task_version, occurred_at) VALUES ($1, $2, 'IN_PROGRESS', $3, '{"type":"system","component":"test"}', 1, $4)`,
+      [newId(), taskId, to, at]);
+    await q('UPDATE tasks SET status = $2 WHERE id = $1', [taskId, to]);
+  }
+  async function pullRequest(projectId: string): Promise<{ pr: string; taskId: string }> {
+    const repo = newId();
+    await q(`INSERT INTO repositories (id, project_id, full_name, default_branch) VALUES ($1, $2, $3, 'main')`, [repo, projectId, `acme/q${++seq}`]);
+    const taskId = await task(projectId);
+    const pr = newId();
+    await q(`INSERT INTO pull_requests (id, task_id, repository_id, number, github_node_id, url, title, head_branch, base_branch, head_sha, base_sha, state, author_agent_id, last_synced_at)
+             VALUES ($1, $2, $3, $4, $5, 'https://x', 't', 'h', 'main', 'a', 'b', 'open', $6, now())`, [pr, taskId, repo, seq, `n${seq}`, reviewer]);
+    return { pr, taskId };
+  }
+  async function review(pr: string, kind: 'code' | 'security', outcome: string, at: string): Promise<void> {
+    const r = await run({ agentKey: 'code-reviewer', projectId: null });
+    await q(`INSERT INTO reviews (id, pull_request_id, run_id, reviewer_agent_id, kind, head_sha, outcome, summary, report, created_at) VALUES ($1, $2, $3, $4, $5, 'a', $6, 's', '{}', $7)`,
+      [newId(), pr, r, reviewer, kind, outcome, at]);
+  }
+  async function qa(pr: { pr: string; taskId: string }, verdict: string, at: string): Promise<void> {
+    const r = await run({ agentKey: 'qa-engineer', projectId: null });
+    await q(`INSERT INTO qa_reports (id, task_id, pull_request_id, run_id, head_sha, verdict, report, all_criteria_verified, created_at) VALUES ($1, $2, $3, $4, 'a', $5, '{}', true, $6)`,
+      [newId(), pr.taskId, pr.pr, r, verdict, at]);
+  }
+  async function finishedRun(status: string, durationMs: number, at: string): Promise<void> {
+    const id = await run({ agentKey: 'backend-developer', projectId: null, status, durationMs });
+    await q('UPDATE agent_runs SET finished_at = $2 WHERE id = $1', [id, at]);
+    await call(id, 'claude-opus-5-5', '0.01', at, { input: 700, output: 70 });
+  }
+
+  beforeAll(async () => {
+    reviewer = (await q("SELECT id FROM agents WHERE key = 'code-reviewer'")).rows[0].id as string;
+    const p = await project('Quality');
+    for (const to of ['DONE', 'DONE', 'REJECTED', 'CANCELLED']) await finish(await task(p), to, IN);
+    await finish(await task(p), 'DONE', OUT); // outside the range
+    await finish(await task(p, 'story'), 'DONE', IN); // not a task
+    const pr = await pullRequest(p);
+    for (const o of ['APPROVED', 'CHANGES_REQUESTED', 'REJECTED', 'APPROVED_WITH_COMMENTS']) await review(pr.pr, 'code', o, IN);
+    await review(pr.pr, 'code', 'CHANGES_REQUESTED', OUT);
+    for (const o of ['PASS', 'BLOCK', 'PASS_WITH_FINDINGS']) await review(pr.pr, 'security', o, IN);
+    for (const v of ['PASSED', 'FAILED', 'FAILED']) await qa(pr, v, IN);
+    await qa(pr, 'PASSED', OUT);
+    await finishedRun('SUCCEEDED', 1000, IN);
+    await finishedRun('FAILED', 3000, IN);
+    await finishedRun('NEEDS_HUMAN', 9000, OUT);
+  });
+
+  it('quality metrics match independent queries over seeded data (M7 AC 4)', async () => {
+    const res = await agent.get(`/api/v1/metrics/quality?from=${QFROM}&to=${QTO}`).expect(200);
+    const blocked = Number((await q("SELECT count(*) AS n FROM tasks WHERE kind = 'task' AND status = 'BLOCKED'")).rows[0].n);
+    expect(res.body).toEqual({
+      from: QFROM, to: QTO,
+      tasks: { finished: 4, done: 2, completionRate: 0.5 },
+      codeReviews: { total: 4, rejected: 2, rejectionRate: 0.5 },
+      securityReviews: { total: 3, blocked: 1, blockRate: 1 / 3 },
+      qa: { total: 3, failed: 2, failureRate: 2 / 3 },
+      runs: { finished: 2, avgDurationMs: 2000 },
+      tokens: { input: 1400, output: 140 },
+      blockedTasks: blocked,
+    });
+  });
+
+  it('quality metrics are null over an empty range', async () => {
+    const res = await agent.get('/api/v1/metrics/quality?from=2025-01-01&to=2025-01-03').expect(200);
+    expect(res.body).toMatchObject({
+      tasks: { finished: 0, done: 0, completionRate: null },
+      codeReviews: { total: 0, rejected: 0, rejectionRate: null },
+      securityReviews: { total: 0, blocked: 0, blockRate: null },
+      qa: { total: 0, failed: 0, failureRate: null },
+      runs: { finished: 0, avgDurationMs: null },
+      tokens: { input: 0, output: 0 },
+    });
+  });
+});
+

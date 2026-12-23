@@ -182,6 +182,17 @@ export const CostMetricsResponse = z.strictObject({
   inputTokens: z.number().int(), outputTokens: z.number().int(),
   groups: z.array(z.strictObject({ key: z.string().nullable(), label: z.string(), ...Usage })),
 });
+const rate = z.number().nullable();
+export const QualityMetricsResponse = z.strictObject({
+  from: day, to: day,
+  tasks: z.strictObject({ finished: z.number().int(), done: z.number().int(), completionRate: rate }),
+  codeReviews: z.strictObject({ total: z.number().int(), rejected: z.number().int(), rejectionRate: rate }),
+  securityReviews: z.strictObject({ total: z.number().int(), blocked: z.number().int(), blockRate: rate }),
+  qa: z.strictObject({ total: z.number().int(), failed: z.number().int(), failureRate: rate }),
+  runs: z.strictObject({ finished: z.number().int(), avgDurationMs: z.number().nullable() }),
+  tokens: z.strictObject({ input: z.number().int(), output: z.number().int() }),
+  blockedTasks: z.number().int(),
+});
 export const AgentMetricsResponse = z.strictObject({
   from: day, to: day,
   items: z.array(z.strictObject({

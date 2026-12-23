@@ -430,6 +430,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/metrics/quality": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Task completion, review rejection and QA failure rates, run time and tokens (M7 AC 4) */
+        get: operations["Metrics.quality"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/openapi.json": {
         parameters: {
             query?: never;
@@ -2294,6 +2311,62 @@ export interface operations {
                             inputTokens: number;
                             outputTokens: number;
                         }[];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Metrics.quality": {
+        parameters: {
+            query?: {
+                from?: string;
+                to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        from: string;
+                        to: string;
+                        tasks: {
+                            finished: number;
+                            done: number;
+                            completionRate: number | null;
+                        };
+                        codeReviews: {
+                            total: number;
+                            rejected: number;
+                            rejectionRate: number | null;
+                        };
+                        securityReviews: {
+                            total: number;
+                            blocked: number;
+                            blockRate: number | null;
+                        };
+                        qa: {
+                            total: number;
+                            failed: number;
+                            failureRate: number | null;
+                        };
+                        runs: {
+                            finished: number;
+                            avgDurationMs: number | null;
+                        };
+                        tokens: {
+                            input: number;
+                            output: number;
+                        };
+                        blockedTasks: number;
                     };
                 };
             };

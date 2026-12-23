@@ -33,6 +33,7 @@ export const SCREENS: readonly Screen[] = [
   { screen: 'Approval centre', path: '/approvals', api: ['/api/v1/approvals'] },
   { screen: 'Approval decision', path: '/approvals/:approvalId', api: ['/api/v1/approvals/{id}'] },
   { screen: 'Cost monitoring', path: '/costs', api: ['/api/v1/metrics/costs', '/api/v1/metrics/agents'] },
+  { screen: 'Quality metrics', path: '/metrics', api: ['/api/v1/metrics/quality', '/api/v1/metrics/agents', '/api/v1/metrics/costs'] },
   { screen: 'Settings', path: '/settings', api: ['/api/v1/settings', '/api/v1/settings/model-prices'] },
   { screen: 'DLQ management', path: '/dead-letters', api: ['/api/v1/dead-letters'] },
 ];

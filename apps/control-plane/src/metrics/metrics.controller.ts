@@ -22,6 +22,12 @@ export class MetricsController {
     return this.metrics.costs(query);
   }
 
+  @Get('metrics/quality')
+  @ApiContract({ summary: 'Task completion, review rejection and QA failure rates, run time and tokens (M7 AC 4)', query: RangeQuery, response: R.QualityMetricsResponse })
+  quality(@Query() query: unknown) {
+    return this.metrics.quality(query);
+  }
+
   @Get('metrics/agents')
   @ApiContract({ summary: 'Runs, success rate, duration and cost per agent', query: RangeQuery, response: R.AgentMetricsResponse })
   agents(@Query() query: unknown) {
