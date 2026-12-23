@@ -1,12 +1,12 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 # Shared image recipe for the Python services. Build context: repository root.
 #   docker build -f services/Dockerfile --build-arg PACKAGE=aether-agent-runtime --build-arg ENTRYPOINT=aether-runtime \
 #                --build-arg WITH_CLAUDE_CODE=1 .
 #   docker build -f services/Dockerfile --build-arg PACKAGE=aether-executor      --build-arg ENTRYPOINT=aether-executor \
 #                --build-arg APT_PACKAGES=git --build-arg WITH_GITLEAKS=1 --build-arg WITH_SCANNERS=1 .
 #   docker build -f services/Dockerfile --build-arg PACKAGE=aether-egress        --build-arg ENTRYPOINT=aether-egress .
-FROM python:3.12-slim-bookworm AS build
-COPY --from=ghcr.io/astral-sh/uv:0.11.16 /uv /bin/uv
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS build
+COPY --from=ghcr.io/astral-sh/uv:0.11.16@sha256:440fd6477af86a2f1b38080c539f1672cd22acb1b1a47e321dba5158ab08864d /uv /bin/uv
 ARG PACKAGE
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 # The venv must live at the same path in both stages (console-script shebangs are absolute).
@@ -20,7 +20,7 @@ RUN uv sync --frozen --no-dev --no-editable --package "${PACKAGE}"
 
 # M3c (doc 11 §5, TH7): the secret scanner for host-side commits, pinned and checked against the release checksums.
 # Only images built with WITH_GITLEAKS=1 (the executor) install it; the stage itself is a cached download.
-FROM python:3.12-slim-bookworm AS gitleaks
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS gitleaks
 ARG TARGETARCH
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_SHA256_AMD64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
@@ -39,8 +39,8 @@ RUN set -eu; \
 # M5c (IN-101): the security scanners for security:scan. osv-scanner is pinned and checked against the release
 # checksums; semgrep is pinned on PyPI and installed in its own venv, so its dependencies never meet the executor's.
 # Only images built with WITH_SCANNERS=1 (the executor) install them.
-FROM python:3.12-slim-bookworm AS scanners
-COPY --from=ghcr.io/astral-sh/uv:0.11.16 /uv /bin/uv
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS scanners
+COPY --from=ghcr.io/astral-sh/uv:0.11.16@sha256:440fd6477af86a2f1b38080c539f1672cd22acb1b1a47e321dba5158ab08864d /uv /bin/uv
 ARG TARGETARCH
 ARG OSV_SCANNER_VERSION=2.8.1
 ARG OSV_SCANNER_SHA256_AMD64=57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f
@@ -62,12 +62,12 @@ RUN UV_PYTHON_DOWNLOADS=never uv venv /opt/semgrep --python /usr/local/bin/pytho
 
 # D-15 (IN-68): the Claude Code CLI for LLM_PROVIDER=claude-code, pinned. Only images built with WITH_CLAUDE_CODE=1
 # (the agent runtime) install it; the package ships a native executable, so no Node in the final image.
-FROM node:24-bookworm-slim AS claude-code
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS claude-code
 ARG CLAUDE_CODE_VERSION=2.1.355
 RUN npm install --global --prefix /opt/claude-code "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
  && /opt/claude-code/bin/claude --version
 
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 ARG ENTRYPOINT
 ARG WITH_GITLEAKS=""
 ARG WITH_SCANNERS=""

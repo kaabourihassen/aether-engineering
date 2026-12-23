@@ -1,6 +1,6 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 # Build context: repository root.
-FROM node:24-bookworm-slim AS build
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS build
 RUN npm install -g pnpm@10.34.10
 WORKDIR /repo
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
@@ -14,7 +14,7 @@ RUN pnpm --filter @aether/contracts build \
  && pnpm --filter @aether/control-plane deploy --prod --legacy /out \
  && rm -rf /out/src /out/test /out/vitest.config.ts
 
-FROM node:24-bookworm-slim
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 ENV NODE_ENV=production AGENTS_DIR=/app/agents
 WORKDIR /app
 COPY --from=build --chown=root:root /out ./

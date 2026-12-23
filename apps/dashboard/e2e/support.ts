@@ -15,7 +15,7 @@ export const uniqueKey = (prefix: string) => `${prefix}${Date.now().toString(36)
 export const secretFile = (name: string) => readFileSync(join(secretsDir, name), 'utf8').trim();
 
 /** Every non-empty local secret plus the owner's password: none may appear in any API response (M6 AC 4). */
-function knownSecrets(): string[] {
+export function knownSecrets(): string[] {
   if (!existsSync(secretsDir)) return [password ?? ''];
   const values: string[] = [];
   for (const name of readdirSync(secretsDir).filter((f) => f !== 'README.md')) {
