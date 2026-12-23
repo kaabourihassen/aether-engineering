@@ -1,0 +1,333 @@
+# M7 AC 1 (IN-120): each doc 13 §2 threat-model control, linked to the tests that prove it (file, test name, CI job),
+# or to an accepted risk the PO signs off, or to the M7 sub-plan that delivers it.
+# Kept honest by apps/control-plane/test/unit/threat-controls.test.ts: every threat of doc 13 §2 is here, every
+# linked test exists under that name, and runs in the CI job named.
+threats:
+  - id: TH1
+    title: Prompt injection → malicious action
+    controls:
+      - control: Capability tokens scope every tool call to its run, tools and workspace
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_auth.py, name: test_tool_and_workspace_must_match, job: python }
+          - { file: services/executor/tests/test_api.py, name: test_tool_grants_and_workspace_binding, job: python }
+          - { file: apps/control-plane/test/integration/development.test.ts, name: "another run's capability cannot make the control plane refresh", job: integration }
+      - control: Tool gateway policy denies commands outside the phase allowlist
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_command_policy.py, name: test_denied, job: python }
+          - { file: services/executor/tests/test_command_policy.py, name: test_always_denied_even_inside_a_suite, job: python }
+          - { file: services/executor/tests/test_api.py, name: test_exec_denied_by_policy_is_403_policy_denied, job: python }
+          - { file: services/agent-runtime/tests/test_workspace_tools.py, name: test_policy_denied_is_a_tool_error_and_counted, job: python }
+      - control: No push to the default or a protected branch, or to another task's branch
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_push.py, name: test_the_default_branch_or_a_protected_branch_is_branch_policy, job: python }
+          - { file: services/executor/tests/test_push.py, name: test_pushing_a_branch_other_than_the_workspaces_is_branch_policy, job: python }
+      - control: No workflows permission (a PR that changes CI workflows is blocked)
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/pull-requests.test.ts, name: "executor WORKFLOWS_CHANGED → the task is BLOCKED", job: integration }
+      - control: The platform never posts an APPROVE review
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/github-sync.test.ts, name: "the GitHub client refuses to send an APPROVE review", job: integration }
+          - { file: apps/control-plane/test/integration/reviews.test.ts, name: "posted as COMMENT, never APPROVE", job: integration }
+      - control: Human merge gate (MERGED only with a PO approval bound to the merged SHA)
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/unit/task-state-machine.property.test.ts, name: "MERGED needs a human approval bound to the merged SHA", job: node }
+          - { file: apps/control-plane/test/integration/merge-approval.test.ts, name: "no path to MERGED without a PO-approved, SHA-bound merge approval", job: integration }
+          - { file: apps/control-plane/test/integration/github-sync.test.ts, name: "merged while IN_REVIEW → never MERGED", job: integration }
+      - control: Network-less sandbox outside the install phase
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_docker_live.py, name: test_test_phase_has_no_network, job: executor-docker }
+          - { file: services/executor/tests/test_docker_live.py, name: test_internal_network_has_no_route, job: executor-docker }
+      - control: Repository content reaches agents as data (Markdown and agent text never become markup)
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/unit/pr-body.test.ts, name: "markdown in agent-written text cannot inject a heading", job: node }
+          - { file: apps/dashboard/test/markdown.test.tsx, name: "hostile Markdown (M6 AC 5)", job: node }
+      - control: The security agent flags prompt-injection attempts
+        status: accepted-risk
+        risk:
+          rationale: >-
+            No eval measures injection detection yet. TH1 rests on the structural controls above, which hold whatever
+            the model decides; detection would add a report, not a barrier. Follow-up: injection fixtures in the
+            security-engineer eval.
+          signoff: pending
+
+  - id: TH2
+    title: Data exfiltration from sandbox
+    controls:
+      - control: "`network: none` in the test phase"
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_docker_live.py, name: test_test_phase_has_no_network, job: executor-docker }
+          - { file: services/executor/tests/test_sandbox_spec.py, name: test_mounts_and_network_pinned_to_labels, job: python }
+      - control: Install phase only through the logged allowlist proxy
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_docker_live.py, name: test_install_non_allowlisted_denied_and_logged, job: executor-docker }
+          - { file: services/executor/tests/test_docker_live.py, name: test_install_allowlisted_registry_reachable, job: executor-docker }
+          - { file: services/egress-proxy/tests/test_proxy.py, name: test_decisions_are_logged, job: python }
+          - { file: services/egress-proxy/tests/test_proxy.py, name: test_unknown_source_denied, job: python }
+          - { file: services/executor/tests/test_sandbox.py, name: test_install_without_proxy_is_upstream_error, job: python }
+      - control: No credentials in the sandbox
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_push.py, name: test_provisioning_with_a_token_fetches_and_stores_no_credentials, job: python }
+          - { file: services/executor/tests/test_push.py, name: test_the_git_argv_never_contains_the_token, job: python }
+
+  - id: TH3
+    title: Sandbox escape
+    controls:
+      - control: Non-root, cap_drop ALL, no-new-privileges, read-only rootfs, pids/mem/cpu limits (validated create spec)
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_sandbox_spec.py, name: test_built_spec_passes_and_carries_doc11_values, job: python }
+          - { file: services/executor/tests/test_sandbox_spec.py, name: test_validator_rejects, job: python }
+          - { file: services/executor/tests/test_docker_live.py, name: test_sandbox_container_inspection, job: executor-docker }
+          - { file: services/executor/tests/test_docker_live.py, name: test_validator_runs_before_any_create, job: executor-docker }
+      - control: Hostile sandbox behaviour (writes outside /workspace, mount, ulimit, fork bomb, 8 GB) fails within limits
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_docker_live.py, name: test_hostile_sandbox_rows, job: executor-docker }
+          - { file: services/executor/tests/test_docker_live.py, name: test_running_sandbox_cannot_write_outside_workspace, job: executor-docker }
+      - control: Workspace paths and symlinks cannot leave the worktree
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_files.py, name: test_paths_outside_or_into_git_are_denied, job: python }
+          - { file: services/executor/tests/test_files.py, name: test_symlink_out_of_the_worktree_is_denied, job: python }
+          - { file: services/executor/tests/test_files.py, name: test_read_refuses_a_file_swapped_for_a_symlink_after_the_check, job: python }
+          - { file: services/executor/tests/test_api.py, name: test_exec_cwd_escape_refused, job: python }
+      - control: No Docker socket in any sandbox (only the executor reaches Docker, through the filtering proxy)
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_sandbox_spec.py, name: test_validator_rejects, job: python }
+          - { file: services/executor/tests/test_docker_live.py, name: test_proxy_denies_build_and_system, job: executor-docker }
+      - control: Seccomp and AppArmor never unconfined
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_sandbox_spec.py, name: seccomp unconfined, job: python }
+          - { file: services/executor/tests/test_sandbox_spec.py, name: apparmor unconfined, job: python }
+      - control: Custom seccomp profile and the gVisor runtime (U-05 option)
+        status: accepted-risk
+        risk:
+          rationale: >-
+            Sandboxes run Docker's default seccomp profile (never unconfined, tested above) under runc. gVisor is an
+            option (U-05) that is not enabled: on a single-user local deployment the sandbox runs code from the PO's own
+            repositories, behind cap_drop ALL, a read-only rootfs, no network in tests and resource limits.
+          signoff: pending
+
+  - id: TH4
+    title: Docker API abuse
+    controls:
+      - control: Socket proxy filtering (no build, system or arbitrary endpoints)
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_docker_live.py, name: test_proxy_denies_build_and_system, job: executor-docker }
+      - control: Typed executor inputs; runtime-facing endpoints cannot create containers with arbitrary specs
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_sandbox_spec.py, name: test_validator_rejects, job: python }
+          - { file: services/executor/tests/test_api.py, name: test_admin_routes_need_the_service_token, job: python }
+          - { file: services/executor/tests/test_api.py, name: test_file_routes_need_a_capability_token, job: python }
+          - { file: services/executor/tests/test_auth.py, name: test_bad_tokens_are_unauthenticated, job: python }
+
+  - id: TH5
+    title: Self-approval / separation-of-duties bypass
+    controls:
+      - control: Reviewer identity from the run record; author ≠ reviewer (T8)
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/unit/task-state-machine.test.ts, name: "T8 IN_REVIEW → REVIEW_APPROVED: no self-approval", job: node }
+          - { file: apps/control-plane/test/integration/reviews.test.ts, name: "APPROVED → REVIEW_APPROVED (T8), one reviews row with the run", job: integration }
+      - control: Agents cannot decide approvals
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/merge-approval.test.ts, name: "an agent's tokens cannot decide an approval", job: integration }
+      - control: The bot never posts APPROVE
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/github-sync.test.ts, name: "no request to GitHub carried an APPROVE review", job: integration }
+      - control: GitHub branch protection requires human review before a repository is enabled
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/unit/branch-protection.test.ts, name: "a pull_request rule with 1 required approval is protected", job: node }
+          - { file: apps/control-plane/test/integration/github.test.ts, name: "an unprotected branch → 409 GUARD_FAILED", job: integration }
+          - { file: apps/control-plane/test/integration/github.test.ts, name: "reverifyAll disables a repository whose protection was removed", job: integration }
+
+  - id: TH6
+    title: Forged evidence
+    controls:
+      - control: Evidence only from executor-signed test runs; any changed field breaks the signature
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_evidence.py, name: test_tampering_any_field_breaks_the_signature, job: python }
+          - { file: services/executor/tests/test_api.py, name: test_run_suite_posts_a_signed_record, job: python }
+          - { file: apps/control-plane/test/integration/evidence.test.ts, name: "refuses a record with any changed field: 401 EVIDENCE_SIGNATURE_INVALID", job: integration }
+      - control: Evidence bound to the head SHA; the PR evidence chain is generated from the database
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/pr-evidence.test.ts, name: "the pull request evidence chain (M6b)", job: integration }
+          - { file: apps/control-plane/test/integration/security.test.ts, name: "a seeded HIGH from a signed semgrep run blocks T8", job: integration }
+
+  - id: TH7
+    title: Credential leakage
+    controls:
+      - control: gitleaks on staged diffs blocks the commit (fails closed)
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_secret_scan.py, name: test_gitleaks_finds_what_the_patterns_miss, job: python }
+          - { file: services/executor/tests/test_secret_scan.py, name: test_scanner_failure_fails_closed, job: python }
+          - { file: services/executor/tests/test_api.py, name: test_git_commit_secret_is_403_secret_detected, job: python }
+      - control: Log, trace and artifact redaction (known values and credential shapes)
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/unit/redaction.test.ts, name: "never emits registered secret values", job: node }
+          - { file: apps/control-plane/test/unit/redaction.test.ts, name: "scrubs a whole TOTP URI, password hash and bearer header", job: node }
+          - { file: services/executor/tests/test_artifacts.py, name: test_redacts_known_token_shapes, job: python }
+      - control: No secret in any API response
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/e2e-quality-flow.test.ts, name: "no API response carries a secret or token value", job: integration }
+          - { file: apps/dashboard/e2e/smoke.spec.ts, name: "dashboard smoke", job: e2e-smoke }
+      - control: Secrets never in the sandbox env or the runtime prompt
+        status: tested
+        tests:
+          - { file: services/agent-runtime/tests/test_claude_code_client.py, name: test_the_environment_holds_only_the_allowed_variables, job: python }
+          - { file: services/executor/tests/test_push.py, name: test_a_wrong_token_fails_upstream_and_leaks_nowhere, job: python }
+          - { file: apps/control-plane/test/integration/github.test.ts, name: "no ghs_ token appears in webhook_deliveries", job: integration }
+      - control: Langfuse masking (prompt and completion text are never exported)
+        status: tested
+        tests:
+          - { file: services/agent-runtime/tests/test_telemetry.py, name: test_generation_span_has_no_text, job: python }
+
+  - id: TH8
+    title: Webhook spoofing / replay
+    controls:
+      - control: HMAC-SHA256 verification
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/github.test.ts, name: "an invalid signature → 401, no row", job: integration }
+      - control: Delivery-id dedup
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/github.test.ts, name: "the same delivery id twice (also concurrently) → one row, one job", job: integration }
+      - control: Events only trigger reconciliation; merges are re-read from the GitHub API
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/github-sync.test.ts, name: "a PR merged on GitHub with webhooks off is reflected after one poll tick", job: integration }
+          - { file: apps/control-plane/test/integration/github-sync.test.ts, name: "merged while AWAITING_HUMAN_APPROVAL with no review record → T17 refused", job: integration }
+
+  - id: TH9
+    title: Dashboard attacks
+    controls:
+      - control: Strict CSP, no inline scripts
+        status: tested
+        tests:
+          - { file: apps/dashboard/test/build-csp.test.ts, name: "index.html has no inline script, style or handler", job: node }
+          - { file: apps/dashboard/e2e/hostile-markdown.spec.ts, name: "hostile Markdown executes nothing under the enforced CSP", job: e2e-smoke }
+      - control: Sanitised Markdown (DOMPurify, no raw HTML)
+        status: tested
+        tests:
+          - { file: apps/dashboard/test/markdown.test.tsx, name: "renders agent Markdown inert", job: node }
+      - control: HttpOnly / SameSite=Strict cookies and CSRF tokens
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/auth.test.ts, name: "issues an HttpOnly, SameSite=Strict session cookie and a CSRF token", job: integration }
+          - { file: apps/control-plane/test/integration/auth.test.ts, name: "a session without a CSRF token cannot mutate state", job: integration }
+          - { file: apps/control-plane/test/integration/tasks-api.test.ts, name: "every mutation needs the CSRF token", job: integration }
+      - control: Localhost binding of every published port
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/unit/compose-ports.test.ts, name: "every published port binds 127.0.0.1", job: node }
+      - control: TOTP for approvals
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/merge-approval.test.ts, name: "needs TOTP: an unenrolled PO, a missing code and a wrong code are refused", job: integration }
+          - { file: apps/control-plane/test/integration/tasks-api.test.ts, name: "step-up attempts are rate limited", job: integration }
+
+  - id: TH10
+    title: Runaway cost / loops
+    controls:
+      - control: Per-run step, token, cost and wall-clock limits
+        status: tested
+        tests:
+          - { file: services/agent-runtime/tests/test_limits.py, name: test_max_steps, job: python }
+          - { file: services/agent-runtime/tests/test_limits.py, name: test_max_cost_stops_on_the_call_that_crosses_it, job: python }
+          - { file: services/agent-runtime/tests/test_limits.py, name: test_wall_clock, job: python }
+          - { file: services/agent-runtime/tests/test_limits.py, name: test_a_retry_counts_what_earlier_attempts_spent, job: python }
+          - { file: apps/control-plane/test/integration/llm-accounting.test.ts, name: "so the retry gets no fresh budget", job: integration }
+      - control: Retry caps and escalation
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/runs.test.ts, name: "exhausted attempts escalate", job: integration }
+          - { file: apps/control-plane/test/integration/reviews.test.ts, name: "the third change request escalates to BLOCKED ESCALATED", job: integration }
+          - { file: apps/control-plane/test/integration/qa.test.ts, name: "the third QA failure escalates to BLOCKED ESCALATED", job: integration }
+      - control: Circuit breakers on GitHub
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/unit/github-client.test.ts, name: "5 consecutive failures open the circuit", job: node }
+      - control: Per-task and per-project budgets enforced
+        status: planned
+        plan: M7c
+
+  - id: TH11
+    title: Supply chain of the platform
+    controls:
+      - control: Pinned image digests
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/unit/image-pins.test.ts, name: "every platform and sandbox image is pinned by digest", job: node }
+      - control: Lockfiles (frozen installs in CI and in the images)
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_command_policy.py, name: test_profile_install_must_respect_the_lockfile, job: python }
+      - control: Renovate with human review
+        status: planned
+        plan: M7d
+      - control: SBOM (syft) and vulnerability scan (grype/trivy) in CI
+        status: planned
+        plan: M7d
+
+  - id: TH12
+    title: Audit tampering
+    controls:
+      - control: Append-only trigger and INSERT-only grants
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/database.test.ts, name: "the app role has no UPDATE/DELETE privilege on the audit log at all", job: integration }
+      - control: Hash chain, verified nightly
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/database.test.ts, name: "the hash chain verifies after 10,000 concurrent inserts", job: integration }
+          - { file: apps/control-plane/test/integration/audit-verifier.test.ts, name: "a tampered row is reported as broken", job: integration }
+      - control: Periodic export of the chain head to an external location (optional in doc 13)
+        status: accepted-risk
+        risk:
+          rationale: >-
+            Doc 13 marks it optional. The nightly verification detects tampering by the application role; an attacker with
+            database owner rights could rewrite the chain unseen. On a single-host deployment there is no external
+            location the attacker could not also reach. Revisit with an off-host backup target (M7b).
+          signoff: pending
+
+  - id: TH13
+    title: Cross-project leakage
+    controls:
+      - control: Scope from token claims, never from the request body
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/memory-search.test.ts, name: "a crafted body naming another project or scope is rejected, never honoured", job: integration }
+          - { file: apps/control-plane/test/integration/memory-search.test.ts, name: "a run for project A never sees project B", job: integration }
+      - control: Workspace id bound in the token
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/workspace-dispatch.test.ts, name: "puts wsp and repo in the capability token", job: integration }
+          - { file: services/executor/tests/test_files.py, name: test_symlink_to_a_sibling_workspace_is_denied, job: python }
+      - control: Per-project caches (none is shared across projects; every list is scoped to its project)
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/pr-evidence.test.ts, name: "another project's are absent", job: integration }
