@@ -194,7 +194,8 @@ async def test_pause_directive_stops_agent_and_reports_paused(executor: RunExecu
 
     assert await executor.process(job()) == "completed"
     assert json.loads(complete.calls[0].request.content)["status"] == "paused"
-    assert heartbeat.call_count <= 3  # stopped right after the heartbeat that carried the directive, not at the 30 s end
+    # stopped right after the heartbeat that carried the directive, not at the 30 s end
+    assert heartbeat.call_count <= 3
 
 
 @respx.mock
