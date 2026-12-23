@@ -23,6 +23,29 @@ services:
       retries: 20
     restart: unless-stopped
 
+  # M7b (IN-121): backups every 15 minutes (the RPO) into AETHER_BACKUP_DIR: pg_dump, the artifact store, a
+  # fingerprint and checksums (infra/backup/backup.sh). Restore: docs/runbooks/backup-restore.md. No secrets are
+  # backed up; the DB owner password is the only one it reads.
+  backup:
+    image: pgvector/pgvector:pg16
+    entrypoint: ["bash", "/opt/aether-backup/backup.sh"]
+    environment:
+      PGHOST: postgres
+      PGUSER: aether_owner
+      PGDATABASE: aether
+      DB_OWNER_PASSWORD_FILE: /run/secrets/db_owner_password
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-900}
+      BACKUP_KEEP: ${BACKUP_KEEP:-96}
+    secrets: [db_owner_password]
+    volumes:
+      - ../backup:/opt/aether-backup:ro
+      - aether-data:/var/lib/aether:ro
+      - ${AETHER_BACKUP_DIR:-../../backups}:/backups
+    networks: [core]
+    depends_on:
+      postgres: { condition: service_healthy }
+    restart: unless-stopped
+
   redis:
     image: redis:7.4-alpine
     # AOF persistence: queued jobs survive a restart. Password from the secret file.
