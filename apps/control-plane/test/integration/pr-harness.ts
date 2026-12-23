@@ -187,6 +187,8 @@ async function testRun(workspaceId: string, suite: string, headSha: string, exit
     answerNextPush: (a: { status: number; code: string; detail: string }) => { pushAnswer = a; },
     /** The head the fake executor reports for a workspace (a new commit by the developer). */
     setHead: (workspaceId: string, sha: string) => { heads[workspaceId] = sha; },
+    /** Tells the fake executor which fake-GitHub repository and branch a workspace pushes to (completedTask does this itself). */
+    bindWorkspace: (workspaceId: string, full: string, branch: string) => { branchOf[workspaceId] = { full, branch }; },
     onNextPush: (fn: () => Promise<unknown>) => { duringPush = fn; },
   };
 }
