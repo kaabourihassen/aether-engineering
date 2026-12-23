@@ -82,9 +82,9 @@ describe('resilience (doc 14 §4)', () => {
 
     const seen: string[] = [];
     const connection = directRedis();
-    const worker = new Worker(QUEUES.agentRuns, async (job) => void seen.push((job.data as { runId: string }).runId), { connection });
+    const worker = new Worker(QUEUES.agentRuns, (job) => { seen.push((job.data as { runId: string }).runId); return Promise.resolve(); }, { connection });
     try {
-      await waitFor(async () => seen.includes(lost) && seen.includes(fresh), 30_000);
+      await waitFor(() => Promise.resolve(seen.includes(lost) && seen.includes(fresh)), 30_000);
     } finally {
       await worker.close();
       await connection.quit();
