@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import inspect
 import json
+import os
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime
@@ -14,6 +15,7 @@ from typing import Any
 
 import httpx
 import pytest
+from aether_executor.artifacts import ArtifactStore
 from aether_executor.main import Settings, create_app
 from aether_executor.storage import Storage
 from executor_fixtures import JWKS, PROFILE, SERVICE_TOKEN, capability, new_id, seed_source
@@ -76,6 +78,23 @@ def test_admin_routes_need_the_service_token(client: tuple[TestClient, Storage])
         assert resp.json()["code"] == "UNAUTHENTICATED"
     assert c.delete(f"/v1/admin/workspaces/{wid}").status_code == 401
     assert c.get("/v1/admin/workspaces").status_code == 401
+
+
+def test_delete_route_needs_the_service_token(client: tuple[TestClient, Storage]) -> None:
+    """M7b (U-16): the retention job deletes expired artifact bytes; 204 deleted, 404 absent, 409 touched recently."""
+    c, storage = client
+    sha = ArtifactStore(storage).put(b"retained bytes")
+    assert c.delete(f"/v1/admin/artifacts/{sha}").status_code == 401
+    assert c.delete(f"/v1/admin/artifacts/{sha}", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    recent = c.delete(f"/v1/admin/artifacts/{sha}", headers=ADMIN)
+    assert recent.status_code == 409
+    assert recent.json()["code"] == "ARTIFACT_RECENT"
+    old = time.time() - 2 * 86_400
+    path = ArtifactStore(storage).path(sha)
+    assert path is not None
+    os.utime(path, (old, old))
+    assert c.delete(f"/v1/admin/artifacts/{sha}", headers=ADMIN).status_code == 204
+    assert c.delete(f"/v1/admin/artifacts/{sha}", headers=ADMIN).status_code == 404
 
 
 def test_file_routes_need_a_capability_token(client: tuple[TestClient, Storage]) -> None:

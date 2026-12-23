@@ -34,7 +34,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from .artifacts import ArtifactStore
 from .auth import Capability, CapabilityVerifier, RevocationList, require, service_token_matches
 from .command_policy import check
-from .errors import Conflict, Forbidden, InvalidInput, NotFound, ProblemError, Unauthenticated, Upstream
+from .errors import ArtifactRecent, Conflict, Forbidden, InvalidInput, NotFound, ProblemError, Unauthenticated, Upstream
 from .evidence import EvidenceClient, run_suite_record, scanner_run_record
 from .files import WorkspaceFiles
 from .push import Pusher
@@ -43,6 +43,8 @@ from .scanners import ScannerSet, neutralise_suppressions, run_scanner
 from .storage import Storage, checked_id
 from .workspace_git import WorkspaceGit
 from .workspaces import ProvisionJobs, Workspaces
+
+ARTIFACT_DELETE_MIN_AGE_S = 86_400  # M7b: bytes stored (again) within a day are kept (U-16 retention)
 
 PROBLEM = "application/problem+json"
 
@@ -176,6 +178,16 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
         if path is None:
             raise NotFound("no artifact with this sha256")
         return FileResponse(path, media_type="application/octet-stream")
+
+    @adm.delete("/artifacts/{sha}")
+    async def delete_artifact(sha: str) -> Response:
+        """M7b (U-16): the retention job removes an expired artifact's bytes (its row stays in the control plane)."""
+        outcome = ArtifactStore(ctx.storage).delete(sha, min_age_s=ARTIFACT_DELETE_MIN_AGE_S)
+        if outcome == "absent":
+            raise NotFound("no artifact with this sha256")
+        if outcome == "recent":
+            raise ArtifactRecent("the artifact was stored again within a day; it is kept")
+        return Response(status_code=204)
 
     ws = APIRouter(prefix="/v1/workspaces/{workspace_id}")
 

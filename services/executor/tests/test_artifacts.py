@@ -79,3 +79,42 @@ def test_redact_is_linear_on_adversarial_output(unit: bytes) -> None:
 def test_unterminated_private_key_is_redacted_to_the_end() -> None:
     out = redact(b"before\n-----BEGIN RSA PRIVATE KEY-----\nMIIEsecretmaterial\n")
     assert out == b"before\n[REDACTED]"
+
+
+# M7b (IN-121, U-16): retention deletes an expired artifact's bytes; a sha stored again recently is kept.
+DAY = 86_400
+
+
+def _age(path, seconds: float) -> None:  # type: ignore[no-untyped-def]
+    old = time.time() - seconds
+    import os
+
+    os.utime(path, (old, old))
+
+
+def test_delete_removes_an_old_file_and_is_idempotent(storage: Storage) -> None:
+    store = ArtifactStore(storage)
+    sha = store.put(b"old bytes")
+    _age(store.path(sha), 2 * DAY)
+    assert store.delete(sha, min_age_s=DAY) == "deleted"
+    assert store.path(sha) is None
+    assert store.delete(sha, min_age_s=DAY) == "absent"
+    assert store.delete("not-a-sha", min_age_s=DAY) == "absent"
+
+
+def test_delete_refuses_a_recently_touched_file(storage: Storage) -> None:
+    store = ArtifactStore(storage)
+    sha = store.put(b"young bytes")
+    assert store.delete(sha, min_age_s=DAY) == "recent"
+    assert store.path(sha) is not None
+
+
+def test_put_of_existing_bytes_refreshes_the_mtime(storage: Storage) -> None:
+    store = ArtifactStore(storage)
+    sha = store.put(b"shared bytes")
+    path = store.path(sha)
+    assert path is not None
+    _age(path, 2 * DAY)
+    assert store.put(b"shared bytes") == sha
+    assert time.time() - path.stat().st_mtime < 60
+    assert store.delete(sha, min_age_s=DAY) == "recent"

@@ -10,9 +10,11 @@ import hashlib
 import os
 import re
 import tempfile
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from .redact import redact
 from .storage import Storage
@@ -35,7 +37,10 @@ class ArtifactStore:
     def put(self, data: bytes, *, now: datetime | None = None) -> str:
         clean = redact(data)
         sha = hashlib.sha256(clean).hexdigest()
-        if self.path(sha) is not None:
+        existing = self.path(sha)
+        if existing is not None:
+            # Stored again: refresh the mtime, so retention (delete's min_age_s) keeps bytes a new row now refers to.
+            existing.touch()
             return sha
         when = now or datetime.now(UTC)
         folder = self.root / f"{when.year:04d}" / f"{when.month:02d}"
@@ -53,6 +58,17 @@ class ArtifactStore:
         finally:
             tmp.unlink(missing_ok=True)
         return sha
+
+
+    def delete(self, sha: str, *, min_age_s: float) -> Literal["deleted", "absent", "recent"]:
+        """M7b (U-16): removes expired bytes, unless they were stored (again) within min_age_s."""
+        path = self.path(sha)
+        if path is None:
+            return "absent"
+        if time.time() - path.stat().st_mtime < min_age_s:
+            return "recent"
+        path.unlink(missing_ok=True)
+        return "deleted"
 
 
 class Capture:

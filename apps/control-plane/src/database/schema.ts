@@ -510,6 +510,9 @@ export const artifacts = pgTable('artifacts', {
   redacted: boolean('redacted').notNull().default(false),
   retentionUntil: tz('retention_until'),
   createdAt: tz('created_at').notNull().defaultNow(),
+  /** U-16 retention (IN-121): content gone by policy; the executor's bytes removed. */
+  purgedAt: tz('purged_at'),
+  contentDeletedAt: tz('content_deleted_at'),
 });
 
 export const testRuns = pgTable('test_runs', {
