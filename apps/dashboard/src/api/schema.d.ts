@@ -534,6 +534,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{id}/security-findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The project's security findings, worst first (at most 200) */
+        get: operations["QualityRead.securityFindings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{id}/tasks": {
         parameters: {
             query?: never;
@@ -595,6 +612,23 @@ export interface paths {
         };
         /** The pull request's code and security reviews with their findings (newest first) */
         get: operations["QualityRead.reviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/qa-reports/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A QA report with its bug reports */
+        get: operations["QualityRead.qaReport"];
         put?: never;
         post?: never;
         delete?: never;
@@ -895,6 +929,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{id}/qa-reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The task's QA reports with their bug counts (newest first) */
+        get: operations["QualityRead.qaReports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{id}/timeline": {
         parameters: {
             query?: never;
@@ -924,6 +975,23 @@ export interface paths {
         put?: never;
         /** Transition a task (If-Match: version) */
         post: operations["Tasks.transition"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/test-runs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A signed test run's facts and its artifacts' metadata */
+        get: operations["QualityRead.testRun"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2493,6 +2561,58 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    "QualityRead.securityFindings": {
+        parameters: {
+            query?: {
+                status?: "open" | "fixed" | "false_positive" | "accepted_risk";
+                severity?: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            reviewId: string | null;
+                            /** Format: uuid */
+                            repositoryId: string;
+                            headSha: string;
+                            /** @enum {string} */
+                            source: "scanner" | "manual";
+                            scanner: string | null;
+                            cwe: string | null;
+                            /** @enum {string} */
+                            severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+                            file: string | null;
+                            line: number | null;
+                            title: string;
+                            details: {
+                                [key: string]: unknown;
+                            };
+                            /** @enum {string} */
+                            status: "open" | "fixed" | "false_positive" | "accepted_risk";
+                            /** Format: date-time */
+                            createdAt: string;
+                            repositoryFullName: string;
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     "Tasks.board": {
         parameters: {
             query?: {
@@ -2862,6 +2982,64 @@ export interface operations {
                                 /** Format: date-time */
                                 createdAt: string;
                             }[];
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "QualityRead.qaReport": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: uuid */
+                        taskId: string;
+                        /** Format: uuid */
+                        pullRequestId: string;
+                        /** Format: uuid */
+                        runId: string;
+                        headSha: string;
+                        /** @enum {string} */
+                        verdict: "PASSED" | "FAILED";
+                        allCriteriaVerified: boolean;
+                        stale: boolean;
+                        /** Format: date-time */
+                        createdAt: string;
+                        bugs: number;
+                        report: {
+                            [key: string]: unknown;
+                        };
+                        bugReports: {
+                            /** Format: uuid */
+                            id: string;
+                            title: string;
+                            severity: string;
+                            body: {
+                                [key: string]: unknown;
+                            };
+                            testRunId: string | null;
+                            status: string;
+                            reproduced: boolean | null;
+                            reproductionTestRunId: string | null;
+                            /** Format: date-time */
+                            createdAt: string;
                         }[];
                     };
                 };
@@ -4170,6 +4348,48 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    "QualityRead.qaReports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            /** Format: uuid */
+                            taskId: string;
+                            /** Format: uuid */
+                            pullRequestId: string;
+                            /** Format: uuid */
+                            runId: string;
+                            headSha: string;
+                            /** @enum {string} */
+                            verdict: "PASSED" | "FAILED";
+                            allCriteriaVerified: boolean;
+                            stale: boolean;
+                            /** Format: date-time */
+                            createdAt: string;
+                            bugs: number;
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     "Timeline.ofTask": {
         parameters: {
             query?: never;
@@ -4315,6 +4535,65 @@ export interface operations {
                         /** Format: date-time */
                         updatedAt: string;
                         version: number;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "QualityRead.testRun": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: uuid */
+                        workspaceId: string;
+                        /** Format: uuid */
+                        runId: string;
+                        taskId: string | null;
+                        headSha: string;
+                        suite: string;
+                        argv: string[];
+                        sandboxImage: string;
+                        exitCode: number | null;
+                        passed: number | null;
+                        failed: number | null;
+                        skipped: number | null;
+                        durationMs: number;
+                        /** Format: date-time */
+                        startedAt: string;
+                        timedOut: boolean;
+                        dirty: boolean;
+                        scriptsChanged: boolean;
+                        freshInstall: boolean;
+                        /** Format: date-time */
+                        createdAt: string;
+                        artifacts: {
+                            /** Format: uuid */
+                            id: string;
+                            /** @enum {string} */
+                            role: "stdout" | "stderr" | "junit";
+                            kind: string;
+                            mediaType: string;
+                            sizeBytes: number;
+                            sha256: string;
+                            redacted: boolean;
+                        }[];
                     };
                 };
             };

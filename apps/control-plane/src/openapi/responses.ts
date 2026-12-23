@@ -222,6 +222,27 @@ export const ReviewListResponse = Items(z.strictObject({
   id, pullRequestId: id, runId: id, kind: z.enum(['code', 'security']), headSha: z.string(), outcome: ReviewOutcome, summary: z.string(),
   report: json, stale: z.boolean(), createdAt: ts, findings: z.array(ReviewFindingResponse), securityFindings: z.array(SecurityFindingResponse),
 }));
+const QaReportSummary = z.strictObject({
+  id, taskId: id, pullRequestId: id, runId: id, headSha: z.string(), verdict: z.enum(['PASSED', 'FAILED']), allCriteriaVerified: z.boolean(),
+  stale: z.boolean(), createdAt: ts, bugs: z.number().int(),
+});
+export const QaReportListResponse = Items(QaReportSummary);
+export const QaReportDetailResponse = QaReportSummary.extend({
+  report: json,
+  bugReports: z.array(z.strictObject({
+    id, title: z.string(), severity: z.string(), body: json, testRunId: id.nullable(), status: z.string(), reproduced: z.boolean().nullable(),
+    reproductionTestRunId: id.nullable(), createdAt: ts,
+  })),
+});
+export const TestRunDetailResponse = z.strictObject({
+  id, workspaceId: id, runId: id, taskId: id.nullable(), headSha: z.string(), suite: z.string(), argv: z.array(z.string()), sandboxImage: z.string(),
+  exitCode: z.number().int().nullable(), passed: z.number().int().nullable(), failed: z.number().int().nullable(), skipped: z.number().int().nullable(),
+  durationMs: z.number().int(), startedAt: ts, timedOut: z.boolean(), dirty: z.boolean(), scriptsChanged: z.boolean(), freshInstall: z.boolean(), createdAt: ts,
+  artifacts: z.array(z.strictObject({
+    id, role: z.enum(['stdout', 'stderr', 'junit']), kind: z.string(), mediaType: z.string(), sizeBytes: z.number().int(), sha256: z.string(), redacted: z.boolean(),
+  })),
+});
+export const ProjectSecurityFindingsResponse = Items(SecurityFindingResponse.extend({ repositoryFullName: z.string() }));
 
 export const ApprovalSubject = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('project_plan'), plan: json, status: z.string() }),

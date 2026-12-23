@@ -3,12 +3,14 @@ import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { problems } from '../common/problem.js';
 import { DB, type Db } from '../database/database.module.js';
 import {
-  approvals, prCheckSuites, projects, pullRequests, type PullRequestRow, qaReports, reviewFindings, type ReviewRow, reviews,
-  type SecurityFindingRow, securityFindings, tasks, testRuns, workspaces,
+  approvals, artifacts, bugReports, prCheckSuites, projects, pullRequests, type PullRequestRow, type QaReportRow, qaReports, repositories,
+  reviewFindings, type ReviewRow, reviews, type SecurityFindingRow, securityFindings, tasks, testRuns, workspaces,
 } from '../database/schema.js';
 import { publicPullRequest } from '../github/pull-requests.service.js';
 
 const PR_LIST_LIMIT = 100;
+const SECURITY_LIST_LIMIT = 200;
+export interface SecurityFindingFilters { status?: SecurityFindingRow['status']; severity?: SecurityFindingRow['severity'] }
 const APPROVING = ['APPROVED', 'APPROVED_WITH_COMMENTS'];
 const SECURITY_PASSING = ['PASS', 'PASS_WITH_FINDINGS'];
 const CI_FAILING = ['failure', 'timed_out', 'action_required', 'startup_failure'];
@@ -136,6 +138,72 @@ export class QualityReadService {
     }));
   }
 
+  async qaReports(taskId: string) {
+    const [task] = await this.db.select({ id: tasks.id }).from(tasks).where(eq(tasks.id, taskId));
+    if (!task) throw problems.notFound('Task');
+    const rows = await this.db
+      // qualified by hand: drizzle leaves columns unqualified in a single-table select, so `id` would be bug_reports.id
+      .select({ r: qaReports, bugs: sql<number>`(SELECT count(*)::int FROM bug_reports b WHERE b.qa_report_id = qa_reports.id)` })
+      .from(qaReports)
+      .where(eq(qaReports.taskId, taskId))
+      .orderBy(desc(qaReports.createdAt), desc(qaReports.id));
+    return rows.map(({ r, bugs }) => qaSummary(r, bugs));
+  }
+
+  async qaReport(id: string) {
+    const [r] = await this.db.select().from(qaReports).where(eq(qaReports.id, id));
+    if (!r) throw problems.notFound('QA report');
+    const bugs = await this.db.select().from(bugReports).where(eq(bugReports.qaReportId, id)).orderBy(bugReports.createdAt, bugReports.id);
+    return {
+      ...qaSummary(r, bugs.length),
+      report: r.report,
+      bugReports: bugs.map((b) => ({
+        id: b.id, title: b.title, severity: b.severity, body: b.body, testRunId: b.testRunId, status: b.status, reproduced: b.reproduced,
+        reproductionTestRunId: b.reproductionTestRunId, createdAt: b.createdAt.toISOString(),
+      })),
+    };
+  }
+
+  /** The signed record's facts and its artifacts' metadata; never the signature, the raw record or a storage path. */
+  async testRun(id: string) {
+    const [row] = await this.db.select({ r: testRuns, taskId: workspaces.taskId }).from(testRuns)
+      .leftJoin(workspaces, eq(workspaces.id, testRuns.workspaceId)).where(eq(testRuns.id, id));
+    if (!row) throw problems.notFound('Test run');
+    const { r } = row;
+    const roles = [['stdout', r.stdoutArtifactId], ['stderr', r.stderrArtifactId], ['junit', r.junitArtifactId]] as const;
+    const ids = roles.map(([, a]) => a).filter((a): a is string => a !== null);
+    const found = ids.length ? await this.db.select().from(artifacts).where(inArray(artifacts.id, ids)) : [];
+    return {
+      id: r.id, workspaceId: r.workspaceId, runId: r.runId, taskId: row.taskId ?? null, headSha: r.headSha, suite: r.suite, argv: r.argv,
+      sandboxImage: r.sandboxImage, exitCode: r.exitCode, passed: r.passed, failed: r.failed, skipped: r.skipped, durationMs: r.durationMs,
+      startedAt: r.startedAt.toISOString(), timedOut: r.timedOut, dirty: r.dirty, scriptsChanged: r.scriptsChanged, freshInstall: r.freshInstall,
+      createdAt: r.createdAt.toISOString(),
+      artifacts: roles.flatMap(([role, artifactId]) => {
+        const a = found.find((x) => x.id === artifactId);
+        return a ? [{ id: a.id, role, kind: a.kind, mediaType: a.mediaType, sizeBytes: a.sizeBytes, sha256: a.sha256, redacted: a.redacted }] : [];
+      }),
+    };
+  }
+
+  async securityFindings(projectId: string, filters: SecurityFindingFilters) {
+    await this.projectExists(projectId);
+    const rows = await this.db
+      .select({ f: securityFindings, fullName: repositories.fullName })
+      .from(securityFindings)
+      .innerJoin(repositories, eq(repositories.id, securityFindings.repositoryId))
+      .where(and(
+        eq(repositories.projectId, projectId),
+        filters.status ? eq(securityFindings.status, filters.status) : undefined,
+        filters.severity ? eq(securityFindings.severity, filters.severity) : undefined,
+      ))
+      .orderBy(
+        sql`CASE ${securityFindings.severity} WHEN 'CRITICAL' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 ELSE 3 END`,
+        desc(securityFindings.createdAt), desc(securityFindings.id),
+      )
+      .limit(SECURITY_LIST_LIMIT);
+    return rows.map(({ f, fullName }) => ({ ...securityFindingResponse(f), repositoryFullName: fullName }));
+  }
+
   private async pr(id: string): Promise<PullRequestRow> {
     const [pr] = await this.db.select().from(pullRequests).where(eq(pullRequests.id, id));
     if (!pr) throw problems.notFound('Pull request');
@@ -170,4 +238,8 @@ export class QualityReadService {
 
 /** IN-103 / I-3: a head marked security-sensitive needs a security review, and once a PR had one every later head does. */
 const securityRequired = (pr: PullRequestRow, hadSecurityReview: boolean) => pr.securitySha !== null || hadSecurityReview;
+const qaSummary = (r: QaReportRow, bugs: number) => ({
+  id: r.id, taskId: r.taskId, pullRequestId: r.pullRequestId, runId: r.runId, headSha: r.headSha, verdict: r.verdict,
+  allCriteriaVerified: r.allCriteriaVerified, stale: r.stale, createdAt: r.createdAt.toISOString(), bugs,
+});
 const reviewSummary = (r: ReviewRow) => ({ id: r.id, outcome: r.outcome, summary: r.summary, createdAt: r.createdAt.toISOString() });
