@@ -138,7 +138,8 @@ export const runEvents = pgTable(
     /** Insert order; the live stream's cursor (IN-40). */
     seq: bigserial('seq', { mode: 'number' }).notNull(),
   },
-  (t) => [primaryKey({ columns: [t.runId, t.id] })],
+  // Partitioned by month on occurred_at (IN-121), so the key holds it.
+  (t) => [primaryKey({ columns: [t.runId, t.id, t.occurredAt] })],
 );
 
 export const outboxEvents = pgTable('outbox_events', {
