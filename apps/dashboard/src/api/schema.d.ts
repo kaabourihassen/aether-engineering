@@ -414,6 +414,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{id}/communications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The project's agent handoffs and escalations, newest first (at most 200) */
+        get: operations["Timeline.communications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{id}/plans": {
         parameters: {
             query?: never;
@@ -819,6 +836,23 @@ export interface paths {
         };
         /** The task's latest pull request (IN-81) */
         get: operations["PullRequests.ofTask"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Merged task history: transitions, runs, handoffs, escalations, PR events, reviews, QA, approvals (oldest first) */
+        get: operations["Timeline.ofTask"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2011,6 +2045,47 @@ export interface operations {
                         /** Format: date-time */
                         updatedAt: string;
                         version: number;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Timeline.communications": {
+        parameters: {
+            query?: {
+                kind?: "handoff" | "escalation";
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            id: string;
+                            /** Format: date-time */
+                            at: string;
+                            /** @enum {string} */
+                            kind: "handoff" | "escalation";
+                            /** Format: uuid */
+                            runId: string;
+                            agentKey: string;
+                            taskId: string | null;
+                            taskKey: string | null;
+                            details: {
+                                [key: string]: unknown;
+                            };
+                        }[];
                     };
                 };
             };
@@ -3771,6 +3846,44 @@ export interface operations {
                         createdAt: string;
                         /** Format: date-time */
                         updatedAt: string;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Timeline.ofTask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            id: string;
+                            /** Format: date-time */
+                            at: string;
+                            /** @enum {string} */
+                            kind: "transition" | "run" | "handoff" | "escalation" | "pull_request" | "commit" | "review" | "qa_report" | "approval_requested" | "approval_decided";
+                            actor: {
+                                [key: string]: unknown;
+                            } | null;
+                            summary: string;
+                            details: {
+                                [key: string]: unknown;
+                            };
+                        }[];
                     };
                 };
             };

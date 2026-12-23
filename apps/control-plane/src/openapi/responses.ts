@@ -160,6 +160,18 @@ export const AgentMetricsResponse = z.strictObject({
     avgDurationMs: z.number().nullable(), costUsd: z.number(),
   })),
 });
+// M6b (IN-117): the task timeline and agent communication history.
+export const TimelineItemResponse = z.strictObject({
+  id: z.string(), at: ts,
+  kind: z.enum(['transition', 'run', 'handoff', 'escalation', 'pull_request', 'commit', 'review', 'qa_report', 'approval_requested', 'approval_decided']),
+  actor: json.nullable(), summary: z.string(), details: json,
+});
+export const TimelineResponse = Items(TimelineItemResponse);
+export const CommunicationItemResponse = z.strictObject({
+  id: z.string(), at: ts, kind: z.enum(['handoff', 'escalation']), runId: id, agentKey: z.string(), taskId: id.nullable(), taskKey: z.string().nullable(),
+  details: json,
+});
+export const CommunicationsResponse = Items(CommunicationItemResponse);
 export const DerivedStatus = z.enum(['PLANNED', 'IN_PROGRESS', 'DONE']);
 export const BoardItemResponse = TaskResponse.extend({ derivedStatus: DerivedStatus.nullable() });
 
