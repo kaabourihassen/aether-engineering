@@ -106,12 +106,17 @@ services:
       GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
       GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github_app_private_key
       GITHUB_WEBHOOK_SECRET_FILE: /run/secrets/github_webhook_secret
+      KEK_PREVIOUS_FILE: /run/secrets/kek_previous
+      TOKEN_SIGNING_KEY_PREVIOUS_FILE: /run/secrets/token_signing_key_previous
+      EVIDENCE_SIGNING_KEY_PREVIOUS_FILE: /run/secrets/evidence_signing_key_previous
+      GITHUB_WEBHOOK_SECRET_PREVIOUS_FILE: /run/secrets/github_webhook_secret_previous
       RUN_HEARTBEAT_INTERVAL_SECONDS: ${RUN_HEARTBEAT_INTERVAL_SECONDS:-5}
       RUN_LEASE_SECONDS: ${RUN_LEASE_SECONDS:-20}
       REAPER_INTERVAL_MS: ${REAPER_INTERVAL_MS:-5000}
       # IN-24: one variable for both services: searches only compare vectors of this model.
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-BAAI/bge-large-en-v1.5}
-    secrets: [db_app_password, redis_password, kek, token_signing_key, runtime_service_token, executor_service_token, evidence_signing_key, github_app_private_key, github_webhook_secret]
+    secrets: [db_app_password, redis_password, kek, token_signing_key, runtime_service_token, executor_service_token, evidence_signing_key, github_app_private_key, github_webhook_secret,
+      kek_previous, token_signing_key_previous, evidence_signing_key_previous, github_webhook_secret_previous]
     ports: ["127.0.0.1:${AETHER_HTTP_PORT:-3000}:3000"]
     networks: [edge, core]
     depends_on:
@@ -304,16 +309,21 @@ volumes:
   aether-data: { name: "${AETHER_DATA_VOLUME:-aether-data}" }
 
 secrets:
-  db_owner_password: { file: ./secrets/db_owner_password }
-  db_app_password: { file: ./secrets/db_app_password }
-  redis_password: { file: ./secrets/redis_password }
-  kek: { file: ./secrets/kek }
-  token_signing_key: { file: ./secrets/token_signing_key }
-  runtime_service_token: { file: ./secrets/runtime_service_token }
-  executor_service_token: { file: ./secrets/executor_service_token }
-  evidence_signing_key: { file: ./secrets/evidence_signing_key }
-  egress_admin_token: { file: ./secrets/egress_admin_token }
-  anthropic_api_key: { file: ./secrets/anthropic_api_key }
-  claude_code_oauth_token: { file: ./secrets/claude_code_oauth_token }
-  github_app_private_key: { file: ./secrets/github_app_private_key }
-  github_webhook_secret: { file: ./secrets/github_webhook_secret }
+  db_owner_password: { file: "${AETHER_SECRETS_DIR:-./secrets}/db_owner_password" }
+  db_app_password: { file: "${AETHER_SECRETS_DIR:-./secrets}/db_app_password" }
+  redis_password: { file: "${AETHER_SECRETS_DIR:-./secrets}/redis_password" }
+  kek: { file: "${AETHER_SECRETS_DIR:-./secrets}/kek" }
+  token_signing_key: { file: "${AETHER_SECRETS_DIR:-./secrets}/token_signing_key" }
+  runtime_service_token: { file: "${AETHER_SECRETS_DIR:-./secrets}/runtime_service_token" }
+  executor_service_token: { file: "${AETHER_SECRETS_DIR:-./secrets}/executor_service_token" }
+  evidence_signing_key: { file: "${AETHER_SECRETS_DIR:-./secrets}/evidence_signing_key" }
+  egress_admin_token: { file: "${AETHER_SECRETS_DIR:-./secrets}/egress_admin_token" }
+  anthropic_api_key: { file: "${AETHER_SECRETS_DIR:-./secrets}/anthropic_api_key" }
+  claude_code_oauth_token: { file: "${AETHER_SECRETS_DIR:-./secrets}/claude_code_oauth_token" }
+  github_app_private_key: { file: "${AETHER_SECRETS_DIR:-./secrets}/github_app_private_key" }
+  github_webhook_secret: { file: "${AETHER_SECRETS_DIR:-./secrets}/github_webhook_secret" }
+  # M7d (IN-123): during a rotation, the value being replaced (empty otherwise). docs/runbooks/secret-rotation.md.
+  kek_previous: { file: "${AETHER_SECRETS_DIR:-./secrets}/kek_previous" }
+  token_signing_key_previous: { file: "${AETHER_SECRETS_DIR:-./secrets}/token_signing_key_previous" }
+  evidence_signing_key_previous: { file: "${AETHER_SECRETS_DIR:-./secrets}/evidence_signing_key_previous" }
+  github_webhook_secret_previous: { file: "${AETHER_SECRETS_DIR:-./secrets}/github_webhook_secret_previous" }
