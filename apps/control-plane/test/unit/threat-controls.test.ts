@@ -105,6 +105,7 @@ describe('threat-control matrix (M7 AC 1)', () => {
     const open = load().threats.flatMap((t) => t.controls.filter((c) => c.status !== 'tested' && c.risk?.signoff !== undefined && c.risk.signoff === 'pending').map((c) => `${t.id}: ${c.control}`));
     const planned = load().threats.flatMap((t) => t.controls.filter((c) => c.status === 'planned').map((c) => `${t.id}: ${c.control} (${c.plan})`));
     // The PO signs these (docs/security/threat-controls.yaml); M7 AC 1 is ticked once none is pending and none is planned.
+    // eslint-disable-next-line no-console -- the open items, printed for the PO in the test output
     console.info(`accepted risks awaiting sign-off:\n  ${open.join('\n  ')}\nplanned:\n  ${planned.join('\n  ')}`);
   });
 });
