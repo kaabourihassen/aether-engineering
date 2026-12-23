@@ -150,8 +150,8 @@ drill_token_signing_key() {
   new_kid="$("${TOOLS[@]}" kid "$S/token_signing_key")"
   expect "JWKS during the rotation" "$(printf '%s\n' "$new_kid" "$old_kid" | sort | paste -sd,)" "$(curl -fsS "$API/internal/v1/.well-known/jwks.json" | jq -r '[.keys[].kid] | sort | join(",")')"
   "${TOOLS[@]}" jwt "$S/token_signing_key" > "$W/new_token"
-  # Valid signature: the control plane refuses the unknown run (not 401), the executor the missing tool (403).
-  local valid="400 403 404 409"
+  # Valid signature: the control plane refuses the request after authenticating it (not 401), the executor the missing tool (403).
+  local valid="400 403 404 409 422"
   expect_in "old-key token at the control plane during" "$valid" "$(events "$W/old_token")"
   expect "old-key token at the executor during" 403 "$(files_read "$W/old_token")"
   expect_in "new-key token at the control plane during" "$valid" "$(events "$W/new_token")"
