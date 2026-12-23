@@ -311,6 +311,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/metrics/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Runs, success rate, duration and cost per agent */
+        get: operations["Metrics.agents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/metrics/costs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Spend by day, project, agent or model */
+        get: operations["Metrics.costs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/openapi.json": {
         parameters: {
             query?: never;
@@ -320,6 +354,23 @@ export interface paths {
         };
         /** OpenAPI 3.1 document of the public API */
         get: operations["OpenApi.document"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Organisation overview */
+        get: operations["Metrics.overview"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1683,6 +1734,84 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    "Metrics.agents": {
+        parameters: {
+            query?: {
+                from?: string;
+                to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        from: string;
+                        to: string;
+                        items: {
+                            agentKey: string;
+                            runs: number;
+                            succeeded: number;
+                            failed: number;
+                            successRate: number | null;
+                            avgDurationMs: number | null;
+                            costUsd: number;
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Metrics.costs": {
+        parameters: {
+            query?: {
+                from?: string;
+                to?: string;
+                groupBy?: "day" | "project" | "agent" | "model";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        from: string;
+                        to: string;
+                        /** @enum {string} */
+                        groupBy: "day" | "project" | "agent" | "model";
+                        totalUsd: number;
+                        llmCalls: number;
+                        inputTokens: number;
+                        outputTokens: number;
+                        groups: {
+                            key: string | null;
+                            label: string;
+                            costUsd: number;
+                            llmCalls: number;
+                            inputTokens: number;
+                            outputTokens: number;
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     "OpenApi.document": {
         parameters: {
             query?: never;
@@ -1700,6 +1829,50 @@ export interface operations {
                 content: {
                     "application/json": {
                         [key: string]: unknown;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Metrics.overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        activeTasksByStatus: {
+                            [key: string]: number;
+                        };
+                        blockedTasks: {
+                            count: number;
+                            items: {
+                                /** Format: uuid */
+                                id: string;
+                                key: string;
+                                title: string;
+                                /** Format: uuid */
+                                projectId: string;
+                                blockedReason: string | null;
+                            }[];
+                        };
+                        runningAgents: {
+                            agentKey: string;
+                            runs: number;
+                        }[];
+                        pendingApprovals: number;
+                        spendMonthToDateUsd: number;
+                        projects: number;
                     };
                 };
             };

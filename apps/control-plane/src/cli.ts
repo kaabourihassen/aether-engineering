@@ -84,7 +84,7 @@ async function main(): Promise<void> {
       try {
         file = JSON.parse(await readFile(values.file, 'utf8'));
       } catch (e) {
-        throw new Error(`${values.file}: not JSON (${(e as Error).message})`);
+        throw new Error(`${values.file}: not JSON (${(e as Error).message})`, { cause: e });
       }
       const pool = createPool(loadConfig());
       try {
