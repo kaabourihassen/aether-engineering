@@ -12,6 +12,7 @@ import { repositories, type SecurityFindingRow, securityFindings } from '../data
 import { retryOnConflict } from '../database/tx-retry.js';
 import { ApiContract } from '../openapi/api-contract.decorator.js';
 import * as R from '../openapi/responses.js';
+import { securityFindingResponse } from './quality-read.service.js';
 
 const TriageBody = z.object({
   status: z.enum(['false_positive', 'accepted_risk', 'open']),
@@ -56,10 +57,6 @@ export class SecurityFindingsService {
   }
 }
 
-const toResponse = (f: SecurityFindingRow) => ({
-  id: f.id, reviewId: f.reviewId, repositoryId: f.repositoryId, headSha: f.headSha, source: f.source, scanner: f.scanner, cwe: f.cwe,
-  severity: f.severity, file: f.file, line: f.line, title: f.title, details: f.details, status: f.status, createdAt: f.createdAt.toISOString(),
-});
 
 @Auth('session')
 @Controller('api/v1/security-findings')
@@ -70,6 +67,6 @@ export class SecurityFindingsController {
   @Patch(':id')
   @ApiContract({ summary: 'Triage a security finding (owner; a note; TOTP for CRITICAL/HIGH)', body: TriageBody, response: R.SecurityFindingResponse })
   async triage(@Req() req: Request, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) {
-    return toResponse(await this.findings.triage(id, sessionUserId(req), parseBody(TriageBody, body)));
+    return securityFindingResponse(await this.findings.triage(id, sessionUserId(req), parseBody(TriageBody, body)));
   }
 }

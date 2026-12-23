@@ -1,7 +1,7 @@
 import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { boardItem, P1, project, taskDetail, transition } from './fixtures';
-import { url } from './handlers';
+import { boardItem, P1, project, taskDetail, timelineItem } from './fixtures';
+import { problem, url } from './handlers';
 import { renderApp } from './render';
 import { server } from './server';
 
@@ -52,9 +52,16 @@ describe('task board (Task 6)', () => {
           }),
         ),
       ),
-      http.get(url(`/api/v1/tasks/${task.id}/transitions`), () =>
-        HttpResponse.json({ items: [transition(task.id), transition(task.id, { fromStatus: 'PLANNING', toStatus: 'READY', actor: { type: 'agent', agent: 'tech-lead', runId: 'r' }, taskVersion: 2 })] }),
+      http.get(url(`/api/v1/tasks/${task.id}/timeline`), () =>
+        HttpResponse.json({
+          items: [
+            timelineItem(),
+            timelineItem({ id: 'transition:2', summary: 'PLANNING → READY', actor: { type: 'agent', agent: 'tech-lead', runId: 'r' }, details: { from: 'PLANNING', to: 'READY' } }),
+          ],
+        }),
       ),
+      http.get(url(`/api/v1/tasks/${task.id}/pull-request`), () => problem(404, 'NOT_FOUND', 'Pull request not found')),
+      http.get(url(`/api/v1/tasks/${task.id}/qa-reports`), () => HttpResponse.json({ items: [] })),
     );
     renderApp(`/tasks/${task.id}`);
     expect(await screen.findByRole('heading', { name: /Charge the card/ })).toBeInTheDocument();
@@ -62,9 +69,9 @@ describe('task board (Task 6)', () => {
     expect(screen.getByText('Declines show a reason')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Card vault/ })).toHaveAttribute('href', `/tasks/${dep.id}`);
     expect(screen.getByRole('heading', { name: 'Notes' })).toBeInTheDocument(); // description is Markdown
-    const history = screen.getByRole('table', { name: 'History' });
-    expect(within(history).getAllByRole('row')).toHaveLength(3);
-    expect(history).toHaveTextContent('agent tech-lead');
+    const timeline = screen.getByRole('list', { name: 'Timeline' });
+    expect(await within(timeline).findAllByRole('listitem')).toHaveLength(2);
+    expect(timeline).toHaveTextContent('agent tech-lead');
   });
 
   it('keeps the board usable with 300 tasks', async () => {

@@ -87,3 +87,15 @@ textarea.note { min-height: 5rem; font-family: var(--font); }
 .prompt { white-space: pre-wrap; overflow-wrap: anywhere; background: #f0f2f5; padding: .75rem; border-radius: var(--radius); max-height: 32rem; overflow: auto; }
 .filters { margin-bottom: 1rem; align-items: end; }
 tfoot th, tfoot td { font-weight: 700; border-top: 2px solid var(--border); }
+
+/* M6b: timeline, evidence chain, agent text, diff */
+.agent-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+ol.timeline { list-style: none; padding: 0; margin: 0; border-left: 2px solid var(--border); }
+ol.timeline > li { padding: .4rem 0 .4rem .75rem; }
+ol.timeline > li.timeline-escalation { border-left: 3px solid #b45309; margin-left: -2px; }
+ul.evidence-chain { list-style: none; padding: 0; display: grid; gap: .35rem; }
+.review { margin-bottom: 1rem; }
+pre.diff { background: #f0f2f5; padding: .75rem; border-radius: var(--radius); max-height: 40rem; overflow: auto; white-space: pre; }
+.filters { display: flex; gap: 1rem; margin-bottom: .75rem; flex-wrap: wrap; }
+ul.messages { list-style: none; padding: 0; display: grid; gap: .5rem; }
+.message-escalation { border-left: 3px solid #b45309; }

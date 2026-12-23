@@ -414,6 +414,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{id}/communications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The project's agent handoffs and escalations, newest first (at most 200) */
+        get: operations["Timeline.communications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{id}/plans": {
         parameters: {
             query?: never;
@@ -442,6 +459,23 @@ export interface paths {
         put?: never;
         /** Resume a stopped plan (IN-38) */
         post: operations["Planning.resume"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/pull-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The project's pull requests with their review, security and QA status at the head (newest first, at most 100) */
+        get: operations["QualityRead.pullRequests"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -500,6 +534,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{id}/security-findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The project's security findings, worst first (at most 200) */
+        get: operations["QualityRead.securityFindings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{id}/tasks": {
         parameters: {
             query?: never;
@@ -518,6 +569,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/pull-requests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A pull request with the evidence chain at its current head */
+        get: operations["QualityRead.pullRequest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/pull-requests/{id}/diff": {
         parameters: {
             query?: never;
@@ -527,6 +595,40 @@ export interface paths {
         };
         /** The pull request's diff from GitHub, at most 2 MiB (IN-81) */
         get: operations["PullRequests.diff"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pull-requests/{id}/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The pull request's code and security reviews with their findings (newest first) */
+        get: operations["QualityRead.reviews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/qa-reports/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A QA report with its bug reports */
+        get: operations["QualityRead.qaReport"];
         put?: never;
         post?: never;
         delete?: never;
@@ -827,6 +929,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tasks/{id}/qa-reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The task's QA reports with their bug counts (newest first) */
+        get: operations["QualityRead.qaReports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tasks/{id}/timeline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Merged task history: transitions, runs, handoffs, escalations, PR events, reviews, QA, approvals (oldest first) */
+        get: operations["Timeline.ofTask"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tasks/{id}/transitions": {
         parameters: {
             query?: never;
@@ -839,6 +975,23 @@ export interface paths {
         put?: never;
         /** Transition a task (If-Match: version) */
         post: operations["Tasks.transition"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/test-runs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A signed test run's facts and its artifacts' metadata */
+        get: operations["QualityRead.testRun"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2017,6 +2170,47 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    "Timeline.communications": {
+        parameters: {
+            query?: {
+                kind?: "handoff" | "escalation";
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            id: string;
+                            /** Format: date-time */
+                            at: string;
+                            /** @enum {string} */
+                            kind: "handoff" | "escalation";
+                            /** Format: uuid */
+                            runId: string;
+                            agentKey: string;
+                            taskId: string | null;
+                            taskKey: string | null;
+                            details: {
+                                [key: string]: unknown;
+                            };
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     "Planning.listPlans": {
         parameters: {
             query?: never;
@@ -2093,6 +2287,72 @@ export interface operations {
                         step: "architecture" | "breakdown";
                         /** Format: uuid */
                         runId: string;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "QualityRead.pullRequests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            /** Format: uuid */
+                            taskId: string;
+                            /** Format: uuid */
+                            repositoryId: string;
+                            number: number;
+                            url: string;
+                            title: string;
+                            headBranch: string;
+                            baseBranch: string;
+                            headSha: string;
+                            baseSha: string;
+                            /** @enum {string} */
+                            state: "open" | "closed" | "merged";
+                            draft: boolean;
+                            /** Format: uuid */
+                            authorAgentId: string;
+                            mergedSha: string | null;
+                            mergedByLogin: string | null;
+                            mergedAt: string | null;
+                            /** Format: date-time */
+                            lastSyncedAt: string;
+                            /** Format: date-time */
+                            createdAt: string;
+                            /** Format: date-time */
+                            updatedAt: string;
+                            task: {
+                                /** Format: uuid */
+                                id: string;
+                                key: string;
+                                title: string;
+                                /** @enum {string} */
+                                status: "CREATED" | "PLANNING" | "READY" | "ASSIGNED" | "IN_PROGRESS" | "IMPLEMENTATION_COMPLETE" | "PR_OPEN" | "IN_REVIEW" | "REVIEW_APPROVED" | "QA_IN_PROGRESS" | "QA_PASSED" | "AWAITING_HUMAN_APPROVAL" | "MERGED" | "DONE" | "BLOCKED" | "CHANGES_REQUESTED" | "QA_FAILED" | "REJECTED" | "CANCELLED" | "FAILED";
+                            };
+                            status: {
+                                review: ("APPROVED" | "APPROVED_WITH_COMMENTS" | "CHANGES_REQUESTED" | "REJECTED" | "PASS" | "PASS_WITH_FINDINGS" | "BLOCK") | null;
+                                security: (("APPROVED" | "APPROVED_WITH_COMMENTS" | "CHANGES_REQUESTED" | "REJECTED" | "PASS" | "PASS_WITH_FINDINGS" | "BLOCK") | "not_required") | null;
+                                qa: ("PASSED" | "FAILED") | null;
+                            };
+                        }[];
                     };
                 };
             };
@@ -2301,6 +2561,58 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    "QualityRead.securityFindings": {
+        parameters: {
+            query?: {
+                status?: "open" | "fixed" | "false_positive" | "accepted_risk";
+                severity?: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            reviewId: string | null;
+                            /** Format: uuid */
+                            repositoryId: string;
+                            headSha: string;
+                            /** @enum {string} */
+                            source: "scanner" | "manual";
+                            scanner: string | null;
+                            cwe: string | null;
+                            /** @enum {string} */
+                            severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+                            file: string | null;
+                            line: number | null;
+                            title: string;
+                            details: {
+                                [key: string]: unknown;
+                            };
+                            /** @enum {string} */
+                            status: "open" | "fixed" | "false_positive" | "accepted_risk";
+                            /** Format: date-time */
+                            createdAt: string;
+                            repositoryFullName: string;
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     "Tasks.board": {
         parameters: {
             query?: {
@@ -2450,6 +2762,124 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    "QualityRead.pullRequest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: uuid */
+                        taskId: string;
+                        /** Format: uuid */
+                        repositoryId: string;
+                        number: number;
+                        url: string;
+                        title: string;
+                        headBranch: string;
+                        baseBranch: string;
+                        headSha: string;
+                        baseSha: string;
+                        /** @enum {string} */
+                        state: "open" | "closed" | "merged";
+                        draft: boolean;
+                        /** Format: uuid */
+                        authorAgentId: string;
+                        mergedSha: string | null;
+                        mergedByLogin: string | null;
+                        mergedAt: string | null;
+                        /** Format: date-time */
+                        lastSyncedAt: string;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        task: {
+                            /** Format: uuid */
+                            id: string;
+                            key: string;
+                            title: string;
+                            /** @enum {string} */
+                            status: "CREATED" | "PLANNING" | "READY" | "ASSIGNED" | "IN_PROGRESS" | "IMPLEMENTATION_COMPLETE" | "PR_OPEN" | "IN_REVIEW" | "REVIEW_APPROVED" | "QA_IN_PROGRESS" | "QA_PASSED" | "AWAITING_HUMAN_APPROVAL" | "MERGED" | "DONE" | "BLOCKED" | "CHANGES_REQUESTED" | "QA_FAILED" | "REJECTED" | "CANCELLED" | "FAILED";
+                        };
+                        securityRequired: boolean;
+                        securityReasons: string[];
+                        evidence: {
+                            headSha: string;
+                            review: {
+                                /** Format: uuid */
+                                id: string;
+                                /** @enum {string} */
+                                outcome: "APPROVED" | "APPROVED_WITH_COMMENTS" | "CHANGES_REQUESTED" | "REJECTED" | "PASS" | "PASS_WITH_FINDINGS" | "BLOCK";
+                                summary: string;
+                                /** Format: date-time */
+                                createdAt: string;
+                                blockingFindings: number;
+                            } | null;
+                            security: {
+                                /** Format: uuid */
+                                id: string;
+                                /** @enum {string} */
+                                outcome: "APPROVED" | "APPROVED_WITH_COMMENTS" | "CHANGES_REQUESTED" | "REJECTED" | "PASS" | "PASS_WITH_FINDINGS" | "BLOCK";
+                                summary: string;
+                                /** Format: date-time */
+                                createdAt: string;
+                                blockingFindings: number;
+                                openBlockingFindings: number;
+                            } | null;
+                            qa: {
+                                /** Format: uuid */
+                                id: string;
+                                /** @enum {string} */
+                                verdict: "PASSED" | "FAILED";
+                                allCriteriaVerified: boolean;
+                                /** Format: date-time */
+                                createdAt: string;
+                            } | null;
+                            testRuns: {
+                                /** Format: uuid */
+                                id: string;
+                                suite: string;
+                                exitCode: number | null;
+                                passed: number | null;
+                                failed: number | null;
+                                /** Format: date-time */
+                                startedAt: string;
+                            }[];
+                            checks: {
+                                appSlug: string;
+                                status: string;
+                                conclusion: string | null;
+                            }[];
+                            approval: {
+                                /** Format: uuid */
+                                id: string;
+                                /** @enum {string} */
+                                status: "pending" | "approved" | "rejected" | "expired" | "superseded";
+                                decidedAt: string | null;
+                                mfaVerified: boolean;
+                            } | null;
+                            missing: ("review" | "security" | "qa" | "tests" | "ci" | "approval")[];
+                        };
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     "PullRequests.diff": {
         parameters: {
             query?: never;
@@ -2470,6 +2900,147 @@ export interface operations {
                     "application/json": {
                         diff: string;
                         truncated: boolean;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "QualityRead.reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            /** Format: uuid */
+                            pullRequestId: string;
+                            /** Format: uuid */
+                            runId: string;
+                            /** @enum {string} */
+                            kind: "code" | "security";
+                            headSha: string;
+                            /** @enum {string} */
+                            outcome: "APPROVED" | "APPROVED_WITH_COMMENTS" | "CHANGES_REQUESTED" | "REJECTED" | "PASS" | "PASS_WITH_FINDINGS" | "BLOCK";
+                            summary: string;
+                            report: {
+                                [key: string]: unknown;
+                            };
+                            stale: boolean;
+                            /** Format: date-time */
+                            createdAt: string;
+                            findings: {
+                                /** Format: uuid */
+                                id: string;
+                                severity: string;
+                                category: string;
+                                file: string | null;
+                                line: number | null;
+                                title: string;
+                                rationale: string;
+                                suggestion: string | null;
+                                blocking: boolean;
+                                status: string;
+                                resolvedInSha: string | null;
+                                resolutionNote: string | null;
+                            }[];
+                            securityFindings: {
+                                /** Format: uuid */
+                                id: string;
+                                reviewId: string | null;
+                                /** Format: uuid */
+                                repositoryId: string;
+                                headSha: string;
+                                /** @enum {string} */
+                                source: "scanner" | "manual";
+                                scanner: string | null;
+                                cwe: string | null;
+                                /** @enum {string} */
+                                severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+                                file: string | null;
+                                line: number | null;
+                                title: string;
+                                details: {
+                                    [key: string]: unknown;
+                                };
+                                /** @enum {string} */
+                                status: "open" | "fixed" | "false_positive" | "accepted_risk";
+                                /** Format: date-time */
+                                createdAt: string;
+                            }[];
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "QualityRead.qaReport": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: uuid */
+                        taskId: string;
+                        /** Format: uuid */
+                        pullRequestId: string;
+                        /** Format: uuid */
+                        runId: string;
+                        headSha: string;
+                        /** @enum {string} */
+                        verdict: "PASSED" | "FAILED";
+                        allCriteriaVerified: boolean;
+                        stale: boolean;
+                        /** Format: date-time */
+                        createdAt: string;
+                        bugs: number;
+                        report: {
+                            [key: string]: unknown;
+                        };
+                        bugReports: {
+                            /** Format: uuid */
+                            id: string;
+                            title: string;
+                            severity: string;
+                            body: {
+                                [key: string]: unknown;
+                            };
+                            testRunId: string | null;
+                            status: string;
+                            reproduced: boolean | null;
+                            reproductionTestRunId: string | null;
+                            /** Format: date-time */
+                            createdAt: string;
+                        }[];
                     };
                 };
             };
@@ -3777,6 +4348,86 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    "QualityRead.qaReports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            /** Format: uuid */
+                            taskId: string;
+                            /** Format: uuid */
+                            pullRequestId: string;
+                            /** Format: uuid */
+                            runId: string;
+                            headSha: string;
+                            /** @enum {string} */
+                            verdict: "PASSED" | "FAILED";
+                            allCriteriaVerified: boolean;
+                            stale: boolean;
+                            /** Format: date-time */
+                            createdAt: string;
+                            bugs: number;
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Timeline.ofTask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            id: string;
+                            /** Format: date-time */
+                            at: string;
+                            /** @enum {string} */
+                            kind: "transition" | "run" | "handoff" | "escalation" | "pull_request" | "commit" | "review" | "qa_report" | "approval_requested" | "approval_decided";
+                            actor: {
+                                [key: string]: unknown;
+                            } | null;
+                            summary: string;
+                            details: {
+                                [key: string]: unknown;
+                            };
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     "Tasks.history": {
         parameters: {
             query?: never;
@@ -3884,6 +4535,65 @@ export interface operations {
                         /** Format: date-time */
                         updatedAt: string;
                         version: number;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "QualityRead.testRun": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: uuid */
+                        workspaceId: string;
+                        /** Format: uuid */
+                        runId: string;
+                        taskId: string | null;
+                        headSha: string;
+                        suite: string;
+                        argv: string[];
+                        sandboxImage: string;
+                        exitCode: number | null;
+                        passed: number | null;
+                        failed: number | null;
+                        skipped: number | null;
+                        durationMs: number;
+                        /** Format: date-time */
+                        startedAt: string;
+                        timedOut: boolean;
+                        dirty: boolean;
+                        scriptsChanged: boolean;
+                        freshInstall: boolean;
+                        /** Format: date-time */
+                        createdAt: string;
+                        artifacts: {
+                            /** Format: uuid */
+                            id: string;
+                            /** @enum {string} */
+                            role: "stdout" | "stderr" | "junit";
+                            kind: string;
+                            mediaType: string;
+                            sizeBytes: number;
+                            sha256: string;
+                            redacted: boolean;
+                        }[];
                     };
                 };
             };

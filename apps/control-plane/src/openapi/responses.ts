@@ -160,6 +160,18 @@ export const AgentMetricsResponse = z.strictObject({
     avgDurationMs: z.number().nullable(), costUsd: z.number(),
   })),
 });
+// M6b (IN-117): the task timeline and agent communication history.
+export const TimelineItemResponse = z.strictObject({
+  id: z.string(), at: ts,
+  kind: z.enum(['transition', 'run', 'handoff', 'escalation', 'pull_request', 'commit', 'review', 'qa_report', 'approval_requested', 'approval_decided']),
+  actor: json.nullable(), summary: z.string(), details: json,
+});
+export const TimelineResponse = Items(TimelineItemResponse);
+export const CommunicationItemResponse = z.strictObject({
+  id: z.string(), at: ts, kind: z.enum(['handoff', 'escalation']), runId: id, agentKey: z.string(), taskId: id.nullable(), taskKey: z.string().nullable(),
+  details: json,
+});
+export const CommunicationsResponse = Items(CommunicationItemResponse);
 export const DerivedStatus = z.enum(['PLANNED', 'IN_PROGRESS', 'DONE']);
 export const BoardItemResponse = TaskResponse.extend({ derivedStatus: DerivedStatus.nullable() });
 
@@ -177,6 +189,60 @@ export const SecurityFindingResponse = z.strictObject({
   cwe: z.string().nullable(), severity: z.enum(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']), file: z.string().nullable(), line: z.number().int().nullable(),
   title: z.string(), details: json, status: z.enum(['open', 'fixed', 'false_positive', 'accepted_risk']), createdAt: ts,
 });
+
+// M6b (IN-117): pull requests with their evidence chain, reviews with findings.
+const TaskRef = z.strictObject({ id, key: z.string(), title: z.string(), status: TaskStatus });
+const ReviewOutcome = z.enum(['APPROVED', 'APPROVED_WITH_COMMENTS', 'CHANGES_REQUESTED', 'REJECTED', 'PASS', 'PASS_WITH_FINDINGS', 'BLOCK']);
+export const PullRequestListResponse = Items(PullRequestResponse.extend({
+  task: TaskRef,
+  status: z.strictObject({ review: ReviewOutcome.nullable(), security: z.union([ReviewOutcome, z.literal('not_required')]).nullable(), qa: z.enum(['PASSED', 'FAILED']).nullable() }),
+}));
+const EvidenceReview = z.strictObject({ id, outcome: ReviewOutcome, summary: z.string(), createdAt: ts, blockingFindings: z.number().int() });
+export const PullRequestDetailResponse = PullRequestResponse.extend({
+  task: TaskRef, securityRequired: z.boolean(), securityReasons: z.array(z.string()),
+  evidence: z.strictObject({
+    headSha: z.string(),
+    review: EvidenceReview.nullable(),
+    security: EvidenceReview.extend({ openBlockingFindings: z.number().int() }).nullable(),
+    qa: z.strictObject({ id, verdict: z.enum(['PASSED', 'FAILED']), allCriteriaVerified: z.boolean(), createdAt: ts }).nullable(),
+    testRuns: z.array(z.strictObject({
+      id, suite: z.string(), exitCode: z.number().int().nullable(), passed: z.number().int().nullable(), failed: z.number().int().nullable(), startedAt: ts,
+    })),
+    checks: z.array(z.strictObject({ appSlug: z.string(), status: z.string(), conclusion: z.string().nullable() })),
+    approval: z.strictObject({ id, status: ApprovalStatus, decidedAt: ts.nullable(), mfaVerified: z.boolean() }).nullable(),
+    missing: z.array(z.enum(['review', 'security', 'qa', 'tests', 'ci', 'approval'])),
+  }),
+});
+export const ReviewFindingResponse = z.strictObject({
+  id, severity: z.string(), category: z.string(), file: z.string().nullable(), line: z.number().int().nullable(), title: z.string(),
+  rationale: z.string(), suggestion: z.string().nullable(), blocking: z.boolean(), status: z.string(), resolvedInSha: z.string().nullable(),
+  resolutionNote: z.string().nullable(),
+});
+export const ReviewListResponse = Items(z.strictObject({
+  id, pullRequestId: id, runId: id, kind: z.enum(['code', 'security']), headSha: z.string(), outcome: ReviewOutcome, summary: z.string(),
+  report: json, stale: z.boolean(), createdAt: ts, findings: z.array(ReviewFindingResponse), securityFindings: z.array(SecurityFindingResponse),
+}));
+const QaReportSummary = z.strictObject({
+  id, taskId: id, pullRequestId: id, runId: id, headSha: z.string(), verdict: z.enum(['PASSED', 'FAILED']), allCriteriaVerified: z.boolean(),
+  stale: z.boolean(), createdAt: ts, bugs: z.number().int(),
+});
+export const QaReportListResponse = Items(QaReportSummary);
+export const QaReportDetailResponse = QaReportSummary.extend({
+  report: json,
+  bugReports: z.array(z.strictObject({
+    id, title: z.string(), severity: z.string(), body: json, testRunId: id.nullable(), status: z.string(), reproduced: z.boolean().nullable(),
+    reproductionTestRunId: id.nullable(), createdAt: ts,
+  })),
+});
+export const TestRunDetailResponse = z.strictObject({
+  id, workspaceId: id, runId: id, taskId: id.nullable(), headSha: z.string(), suite: z.string(), argv: z.array(z.string()), sandboxImage: z.string(),
+  exitCode: z.number().int().nullable(), passed: z.number().int().nullable(), failed: z.number().int().nullable(), skipped: z.number().int().nullable(),
+  durationMs: z.number().int(), startedAt: ts, timedOut: z.boolean(), dirty: z.boolean(), scriptsChanged: z.boolean(), freshInstall: z.boolean(), createdAt: ts,
+  artifacts: z.array(z.strictObject({
+    id, role: z.enum(['stdout', 'stderr', 'junit']), kind: z.string(), mediaType: z.string(), sizeBytes: z.number().int(), sha256: z.string(), redacted: z.boolean(),
+  })),
+});
+export const ProjectSecurityFindingsResponse = Items(SecurityFindingResponse.extend({ repositoryFullName: z.string() }));
 
 export const ApprovalSubject = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('project_plan'), plan: json, status: z.string() }),
