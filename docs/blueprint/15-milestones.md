@@ -87,7 +87,7 @@ Complexity scale: **S** ≈ < 1 week, **M** ≈ 1–2 weeks, **L** ≈ 2–4 wee
 - [ ] No secret or token values are present in any API response (automated scan of the OpenAPI response fixtures + e2e capture).
 - [ ] Rendering hostile Markdown (script tags, `javascript:` links) from agent output executes nothing (test). The CSP is enforced.
 - [ ] Axe reports no serious/critical accessibility violations on core screens.
-- [ ] Cost dashboard numbers reconcile with the sum of `llm_calls` (± rounding) for a test period.
+- [x] Cost dashboard numbers reconcile with the sum of `llm_calls` (± rounding) for a test period. *(M6a, 2026-12-23: `metrics.test.ts` "the cost groups reconcile with llm_calls for a period", for every grouping and with boundary calls; the Costs screen shows the API's groups and total unchanged (IN-115).)*
 
 ## M7 — Production Readiness · **M**
 **Scope:** security assessment (threat model review, internal pentest of gateway/executor/dashboard), full integration and failure-recovery suites, isolation tests, observability validation, backup and restore (pg_dump/WAL + `aether-data` volume), retention jobs, runbooks (secret rotation, restore, incident), release procedure for the platform itself, partitioning of `run_events`, performance baseline.

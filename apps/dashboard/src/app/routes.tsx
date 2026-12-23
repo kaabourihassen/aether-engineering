@@ -11,6 +11,7 @@ import { RunPage } from '../features/runs/RunPage';
 import { AgentPage } from '../features/agents/AgentPage';
 import { AgentsPage } from '../features/agents/AgentsPage';
 import { OverviewPage } from '../features/overview/OverviewPage';
+import { CostsPage } from '../features/costs/CostsPage';
 
 export const routes: RouteObject[] = [
   { path: '/login', element: <LoginPage /> },
@@ -31,6 +32,7 @@ export const routes: RouteObject[] = [
       { path: 'runs/:runId', element: <RunPage /> },
       { path: 'agents', element: <AgentsPage /> },
       { path: 'agents/:key', element: <AgentPage /> },
+      { path: 'costs', element: <CostsPage /> },
     ],
   },
   { path: '*', element: <NotFound /> },

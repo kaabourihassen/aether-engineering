@@ -20,6 +20,7 @@ export function Layout() {
           <NavLink to="/overview">Overview</NavLink>
           <NavLink to="/projects">Projects</NavLink>
           <NavLink to="/agents">Agents</NavLink>
+          <NavLink to="/costs">Costs</NavLink>
           <NavLink to="/approvals">
             Approvals
             {count ? (

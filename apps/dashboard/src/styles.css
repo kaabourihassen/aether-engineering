@@ -85,4 +85,5 @@ textarea.note { min-height: 5rem; font-family: var(--font); }
 .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; align-items: start; }
 .plain { list-style: none; padding: 0; margin: 0; display: grid; gap: .4rem; }
 .prompt { white-space: pre-wrap; overflow-wrap: anywhere; background: #f0f2f5; padding: .75rem; border-radius: var(--radius); max-height: 32rem; overflow: auto; }
-
+.filters { margin-bottom: 1rem; align-items: end; }
+tfoot th, tfoot td { font-weight: 700; border-top: 2px solid var(--border); }
