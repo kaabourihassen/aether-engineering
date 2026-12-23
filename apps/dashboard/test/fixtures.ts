@@ -2,7 +2,10 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ProjectPlan } from '@aether/contracts';
-import type { Approval, ApprovalDetail, BoardItem, PlanSummary, Project, RequirementDocument, Run, RunDetail, TaskDetail, Transition } from '../src/api/types';
+import type {
+  AgentDetail, AgentEval, AgentMetrics, AgentSummary, Approval, ApprovalDetail, BoardItem, CostMetrics, Overview, PlanSummary, Project, RequirementDocument, Run,
+  RunDetail, TaskDetail, Transition,
+} from '../src/api/types';
 
 export const P1 = '00000000-0000-4000-8000-0000000000a1';
 export const P2 = '00000000-0000-4000-8000-0000000000a2';
@@ -88,3 +91,43 @@ export const runDetail = (over: Partial<RunDetail> = {}): RunDetail => {
     ...over,
   };
 };
+
+// ---- M6a: overview, agents, costs ----
+export const overview = (over: Partial<Overview> = {}): Overview => ({
+  activeTasksByStatus: { READY: 3, IN_PROGRESS: 2, BLOCKED: 1 }, blockedTasks: { count: 1, items: [] }, runningAgents: [{ agentKey: 'backend-developer', runs: 2 }],
+  pendingApprovals: 4, spendMonthToDateUsd: 12.3456, projects: 2, ...over,
+});
+
+export const agentSummary = (over: Partial<AgentSummary> = {}): AgentSummary => ({
+  key: 'code-reviewer', displayName: 'Code Reviewer', roleClass: 'quality', enabled: true, activeVersion: '1.1.0', promptSha256: 'a'.repeat(64),
+  outputSchema: 'outputs/ReviewReport@1', modelPolicy: {}, runs7d: 12, successRate7d: 0.9167, ...over,
+});
+
+export const agentEval = (over: Partial<AgentEval> = {}): AgentEval => ({
+  id: '00000000-0000-4000-8000-0000000000e1', suite: 'code-reviewer', version: '1.1.0', promptSha256: 'a'.repeat(64), provider: 'claude-code', passed: true,
+  summary: { items: 25, seeded: 20, detected: 19, recall: 0.95, seeded_approvals: 0, clean_block_rate: 0.4, errors: 0 }, ranAt: AT, ...over,
+});
+
+export const agentDetail = (over: Partial<AgentDetail> = {}): AgentDetail => ({
+  key: 'code-reviewer', displayName: 'Code Reviewer', roleClass: 'quality', enabled: true, activeVersion: '1.1.0', promptSha256: 'a'.repeat(64),
+  definition: { outputSchema: 'outputs/ReviewReport@1', tools: ['ws.read', 'review.submit'] }, prompt: '# Code Reviewer\n\nReview the diff.',
+  versions: [
+    { version: '1.1.0', publishedAt: AT, active: true },
+    { version: '1.0.0', publishedAt: '2026-12-01T10:00:00.000Z', active: false },
+  ],
+  evals: [agentEval()], ...over,
+});
+
+export const costMetrics = (over: Partial<CostMetrics> = {}): CostMetrics => ({
+  from: '2026-11-24', to: '2026-12-24', groupBy: 'day', totalUsd: 1.5, llmCalls: 30, inputTokens: 90_000, outputTokens: 9_000,
+  groups: [
+    { key: '2026-12-01', label: '2026-12-01', costUsd: 1, llmCalls: 20, inputTokens: 60_000, outputTokens: 6_000 },
+    { key: '2026-12-02', label: '2026-12-02', costUsd: 0.5, llmCalls: 10, inputTokens: 30_000, outputTokens: 3_000 },
+  ],
+  ...over,
+});
+
+export const agentMetrics = (over: Partial<AgentMetrics> = {}): AgentMetrics => ({
+  from: '2026-11-24', to: '2026-12-24',
+  items: [{ agentKey: 'code-reviewer', runs: 4, succeeded: 3, failed: 1, successRate: 0.75, avgDurationMs: 61_000, costUsd: 0.2 }], ...over,
+});

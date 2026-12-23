@@ -6,7 +6,7 @@ import { useAuth } from './auth';
 
 export function LoginPage() {
   const auth = useAuth();
-  const from = (useLocation().state as { from?: string } | null)?.from ?? '/projects';
+  const from = (useLocation().state as { from?: string } | null)?.from ?? '/overview';
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [totp, setTotp] = useState('');
