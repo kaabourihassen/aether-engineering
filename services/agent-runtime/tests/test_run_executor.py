@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 import pytest
 import respx
+from aether_runtime import __version__
 from aether_runtime.agents.registry import AgentRegistry
 from aether_runtime.clients.control_plane import ControlPlaneClient, ControlPlaneUnavailable
 from aether_runtime.llm import LlmUnavailable
@@ -145,7 +146,7 @@ async def test_happy_path_claims_heartbeats_streams_events_and_completes(executo
     assert await executor.process(job()) == "completed"
 
     assert claim.call_count == 1
-    assert json.loads(claim.calls[0].request.content) == {"workerId": "test-worker", "runtimeVersion": "0.1.0"}
+    assert json.loads(claim.calls[0].request.content) == {"workerId": "test-worker", "runtimeVersion": __version__}
     assert hb.call_count >= 1
     assert hb.calls[0].request.headers["authorization"] == f"Bearer {TOKEN}"
     sent = [e for call in events.calls for e in json.loads(call.request.content)["events"]]

@@ -1,0 +1,44 @@
+name: release
+
+# M7e (M7 AC 6): a vX.Y.Z tag on main drafts a GitHub release: notes from docs/releases/<tag>.md, an SBOM and the
+# gated vulnerability scan of every image built from that commit. The PO reviews and publishes the draft
+# (docs/runbooks/release.md); this workflow never publishes.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: pnpm }
+      - name: The tag is on main, matches every package version, and CI passed on its commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          node scripts/release-check.mjs "$GITHUB_REF_NAME"
+          conclusion=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --event push --status completed --limit 1 --json conclusion -q '.[0].conclusion')
+          echo "CI on $GITHUB_SHA: ${conclusion:-none}"
+          test "$conclusion" = success
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/init-secrets.mjs
+      - run: docker compose -f infra/compose/docker-compose.yml --profile build build
+      - run: bash infra/release/sbom-scan.sh "$RUNNER_TEMP/sbom"
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tar -czf "$RUNNER_TEMP/sbom-and-scans-$GITHUB_REF_NAME.tar.gz" -C "$RUNNER_TEMP" sbom
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Aether Engineering $GITHUB_REF_NAME" \
+            --notes-file "docs/releases/$GITHUB_REF_NAME.md" \
+            "$RUNNER_TEMP"/sbom/*.spdx.json "$RUNNER_TEMP"/sbom/*.gate.md "$RUNNER_TEMP/sbom-and-scans-$GITHUB_REF_NAME.tar.gz"

@@ -1,6 +1,6 @@
 [project]
 name = "aether-executor"
-version = "0.1.0"
+version = "1.0.0"
 description = "Aether executor: trusted workspace and sandbox manager (no LLM). M1: health and worker registration only."
 requires-python = ">=3.12"
 dependencies = [

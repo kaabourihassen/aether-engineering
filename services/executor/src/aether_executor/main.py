@@ -41,7 +41,7 @@ from .workspaces import ProvisionJobs, Workspaces
 
 __all__ = ["Settings", "create_app", "read_secret", "run"]
 
-__version__ = "0.1.0"
+__version__ = "1.0.0"
 log = logging.getLogger("aether_executor")
 
 

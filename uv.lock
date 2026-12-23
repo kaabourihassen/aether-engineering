@@ -18,7 +18,7 @@ members = [
 
 [[package]]
 name = "aether-agent-runtime"
-version = "0.1.0"
+version = "1.0.0"
 source = { editable = "services/agent-runtime" }
 dependencies = [
     { name = "aether-contracts" },
@@ -66,12 +66,12 @@ requires-dist = [{ name = "pydantic", specifier = ">=2.14,<3" }]
 
 [[package]]
 name = "aether-egress"
-version = "0.1.0"
+version = "1.0.0"
 source = { editable = "services/egress-proxy" }
 
 [[package]]
 name = "aether-engineering-python"
-version = "0.0.0"
+version = "1.0.0"
 source = { virtual = "." }
 
 [package.dev-dependencies]
@@ -100,7 +100,7 @@ dev = [
 
 [[package]]
 name = "aether-executor"
-version = "0.1.0"
+version = "1.0.0"
 source = { editable = "services/executor" }
 dependencies = [
     { name = "aether-contracts" },
