@@ -138,7 +138,8 @@ export const runEvents = pgTable(
     /** Insert order; the live stream's cursor (IN-40). */
     seq: bigserial('seq', { mode: 'number' }).notNull(),
   },
-  (t) => [primaryKey({ columns: [t.runId, t.id] })],
+  // Partitioned by month on occurred_at (IN-121), so the key holds it.
+  (t) => [primaryKey({ columns: [t.runId, t.id, t.occurredAt] })],
 );
 
 export const outboxEvents = pgTable('outbox_events', {
@@ -509,6 +510,9 @@ export const artifacts = pgTable('artifacts', {
   redacted: boolean('redacted').notNull().default(false),
   retentionUntil: tz('retention_until'),
   createdAt: tz('created_at').notNull().defaultNow(),
+  /** U-16 retention (IN-121): content gone by policy; the executor's bytes removed. */
+  purgedAt: tz('purged_at'),
+  contentDeletedAt: tz('content_deleted_at'),
 });
 
 export const testRuns = pgTable('test_runs', {

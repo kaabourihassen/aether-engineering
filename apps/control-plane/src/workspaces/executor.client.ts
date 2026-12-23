@@ -56,6 +56,13 @@ export class ExecutorClient {
     return Buffer.from(await res.arrayBuffer());
   }
 
+  /** M7b (U-16): delete an expired artifact's bytes. 'recent': stored again within a day, kept for now. */
+  async deleteArtifact(sha256: string): Promise<'deleted' | 'absent' | 'recent'> {
+    const res = await this.call('DELETE', `/v1/admin/artifacts/${encodeURIComponent(sha256)}`, undefined, [404, 409]);
+    await res.body?.cancel();
+    return res.status === 404 ? 'absent' : res.status === 409 ? 'recent' : 'deleted';
+  }
+
   /** A workspace the executor does not know is already gone: 404 counts as done. */
   async teardown(workspaceId: string): Promise<void> {
     await this.call('DELETE', `/v1/admin/workspaces/${encodeURIComponent(workspaceId)}`, undefined, [404]);

@@ -191,7 +191,7 @@ CREATE TABLE agent_runs (
 CREATE INDEX agent_runs_active_idx ON agent_runs (status, lease_expires_at) WHERE status IN ('CLAIMED','RUNNING');
 CREATE INDEX agent_runs_task_idx ON agent_runs (task_id, queued_at);
 
-CREATE TABLE run_events (                    -- high volume; partition by month in M7
+CREATE TABLE run_events (                    -- high volume; partitioned by month on occurred_at (M7b, IN-121)
   id uuid PRIMARY KEY, run_id uuid NOT NULL REFERENCES agent_runs(id),
   step int NOT NULL, type text NOT NULL, payload jsonb NOT NULL, occurred_at timestamptz NOT NULL
 );

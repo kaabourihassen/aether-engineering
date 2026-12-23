@@ -60,6 +60,12 @@ class Conflict(ProblemError):
     status, code, title = 409, "CONFLICT", "Conflict"
 
 
+class ArtifactRecent(ProblemError):
+    """M7b (U-16): the artifact was stored or stored again recently; a new reference may be on its way."""
+
+    status, code, title = 409, "ARTIFACT_RECENT", "Conflict"
+
+
 class RunNotActive(ProblemError):
     status, code, title = 409, "RUN_NOT_ACTIVE", "Run not active"
 

@@ -28,7 +28,7 @@ export class ArtifactsController {
   @Get(':id')
   @ApiContract({ summary: 'Artifact metadata', response: R.ArtifactResponse })
   async get(@Param('id', uuid) id: string) {
-    const { storagePath: _sp, retentionUntil: _ru, ...row } = await this.row(id);
+    const { storagePath: _sp, retentionUntil: _ru, purgedAt: _pa, contentDeletedAt: _cd, ...row } = await this.row(id);
     return row;
   }
 
@@ -36,6 +36,7 @@ export class ArtifactsController {
   @ApiContract({ summary: 'Download the (redacted) artifact content as an attachment', response: null, stream: 'application/octet-stream' })
   async content(@Param('id', uuid) id: string, @Res() res: Response) {
     const row = await this.row(id);
+    if (row.purgedAt) throw new ProblemException(410, 'ARTIFACT_EXPIRED', 'Gone', 'The artifact content was removed by the retention policy (U-16)');
     let bytes: Buffer | null;
     try {
       bytes = await this.executor.artifact(row.sha256);

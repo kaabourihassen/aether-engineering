@@ -165,3 +165,54 @@ jobs:
       - run: pnpm --filter @aether/dashboard exec playwright test
       - if: failure()
         run: docker compose -f infra/compose/docker-compose.yml logs control-plane dashboard
+
+  # M7 AC 2 (IN-121): back up a stack with data on one runner, restore it on a second, fresh one, verify and time it.
+  restore-drill-backup:
+    needs: [node, python]
+    runs-on: ubuntu-latest
+    env:
+      AETHER_OWNER_EMAIL: drill-owner@aether.local
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: node scripts/init-secrets.mjs
+      - name: One-off owner password (masked in logs)
+        run: |
+          pw=$(openssl rand -hex 16)
+          echo "::add-mask::$pw"
+          echo "AETHER_OWNER_PASSWORD=$pw" >> "$GITHUB_ENV"
+          printf '%s' "$pw" > "$RUNNER_TEMP/owner_password"
+      - run: bash infra/backup/test-backup-failure.sh # a failed backup publishes nothing (M7b final review)
+      - run: bash infra/backup/drill.sh backup "$RUNNER_TEMP/drill"
+      - if: failure()
+        run: docker compose -f infra/compose/docker-compose.yml logs control-plane backup
+      # The backup holds no secrets; these throwaway CI secrets travel separately, as the runbook's secrets backup does.
+      - uses: actions/upload-artifact@v5
+        with: { name: drill-backup, path: "${{ runner.temp }}/drill", retention-days: 1 }
+      - run: cp "$RUNNER_TEMP/owner_password" infra/compose/secrets/drill_owner_password
+      - uses: actions/upload-artifact@v5
+        with: { name: drill-secrets, path: infra/compose/secrets, retention-days: 1 }
+
+  restore-drill-restore:
+    needs: [restore-drill-backup]
+    runs-on: ubuntu-latest
+    env:
+      AETHER_OWNER_EMAIL: drill-owner@aether.local
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v5
+        with: { name: drill-backup, path: "${{ runner.temp }}/drill" }
+      - uses: actions/download-artifact@v5
+        with: { name: drill-secrets, path: infra/compose/secrets }
+      # Keeps every restored secret; only recreates empty optional ones an artifact upload may have dropped.
+      - run: node scripts/init-secrets.mjs
+      - name: The owner password from the secrets backup (masked in logs)
+        run: |
+          pw=$(cat infra/compose/secrets/drill_owner_password)
+          echo "::add-mask::$pw"
+          echo "AETHER_OWNER_PASSWORD=$pw" >> "$GITHUB_ENV"
+      - run: bash infra/backup/drill.sh restore "$RUNNER_TEMP/drill"
+      - if: failure()
+        run: docker compose -f infra/compose/docker-compose.yml logs postgres migrate control-plane
+
