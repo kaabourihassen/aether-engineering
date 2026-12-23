@@ -94,3 +94,4 @@ export function assertContract<K extends keyof ContractTypes>(name: K, payload: 
   return payload as ContractTypes[K];
 }
 export { canonicalJson } from './canonical-json.js';
+export { findSecrets, findSecretsIn, SECRET_PATTERNS } from './secret-scan.js';

@@ -29,6 +29,9 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      # M6 AC 1: the production bundle carries no MSW (needs the build above).
+      - run: pnpm --filter @aether/dashboard exec vitest run test/no-mocks.test.ts
+        env: { REQUIRE_DIST: '1' }
 
   python:
     runs-on: ubuntu-latest
@@ -140,6 +143,7 @@ jobs:
     env:
       AETHER_OWNER_EMAIL: smoke-owner@aether.local
       BASE_URL: http://127.0.0.1:8080
+      CONTROL_PLANE_URL: http://127.0.0.1:3000 # the live-run timing test plays the runtime (M6 AC 2)
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -156,6 +160,7 @@ jobs:
           echo "AETHER_OWNER_PASSWORD=$pw" >> "$GITHUB_ENV"
       - name: Create the owner (password on stdin, never on the command line)
         run: printf '%s' "$AETHER_OWNER_PASSWORD" | docker compose -f infra/compose/docker-compose.yml exec -T control-plane node dist/cli.js create-owner --email "$AETHER_OWNER_EMAIL" --name "Smoke Owner"
+      - run: pnpm --filter @aether/contracts build # the e2e scans responses with its secret scanner (M6 AC 4)
       - run: pnpm --filter @aether/dashboard exec playwright install --with-deps chromium
       - run: pnpm --filter @aether/dashboard exec playwright test
       - if: failure()

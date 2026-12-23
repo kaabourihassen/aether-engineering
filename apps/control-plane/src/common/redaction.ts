@@ -3,20 +3,16 @@
  *
  * Two layers:
  *  1. Known secret values: every secret the process loads is registered here and replaced verbatim.
- *  2. Credential-shaped patterns: GitHub tokens, Anthropic/OpenAI-style keys, JWTs, PEM private keys.
+ *  2. Credential-shaped patterns (`SECRET_PATTERNS` in @aether/contracts): GitHub tokens, provider keys, JWTs, PEM
+ *     private keys, password hashes, TOTP URIs, bearer headers.
  */
+import { SECRET_PATTERNS } from '@aether/contracts';
+
 const knownSecrets = new Set<string>();
 const MIN_SECRET_LENGTH = 8;
 
-const PATTERNS: RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
-  /\bsk-ant-[A-Za-z0-9_-]{16,}\b/g,
-  /\bsk-[A-Za-z0-9]{20,}\b/g,
-  /\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA)[0-9A-Z]{16}\b/g, // AWS access key ids
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
-];
+// Shared with the API response scans (M6 AC 4): one list of credential shapes.
+const PATTERNS: RegExp[] = SECRET_PATTERNS.map((p) => new RegExp(p.source, 'g'));
 
 export const REDACTED = '[REDACTED]';
 
@@ -50,6 +46,11 @@ export const REDACT_PATHS = [
   '*.token',
   '*.secret',
 ];
+
+/** Test helper: every registered value (the response scans check none of them is served). */
+export function registeredSecrets(): string[] {
+  return [...knownSecrets];
+}
 
 /** Test helper. */
 export function _resetKnownSecrets(): void {
