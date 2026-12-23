@@ -19,6 +19,9 @@ RUN pnpm --filter @aether/contracts build \
 
 FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
 ENV NODE_ENV=production AGENTS_DIR=/app/agents
+# M7e: the service runs node only; npm (and the tar it bundles) has no use at runtime.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 WORKDIR /app
 COPY --from=build --chown=root:root /out ./
 COPY --chown=root:root agents ./agents

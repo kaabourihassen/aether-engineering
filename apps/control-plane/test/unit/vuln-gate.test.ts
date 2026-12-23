@@ -90,6 +90,17 @@ describe('vulnerability gate (M7e)', () => {
     expect(gate({ image: 'control-plane', grype: tarHigh, sbom: sbom(), triage, today }).blocking).toHaveLength(1);
   });
 
+  it('an entry may list several advisories of one package', () => {
+    const two = grype(match('High', { name: 'tar', version: '7.5.22', type: 'npm' }, 'GHSA-aaaa-bbbb-cccc'), match('High', { name: 'tar', version: '7.5.22', type: 'npm' }, 'GHSA-dddd-eeee-ffff'));
+    const { id: _id, ...rest } = entry({});
+    const r = gate({ image: 'sandbox-node', grype: two, sbom: sbom(), triage: { entries: [{ ...rest, ids: ['GHSA-aaaa-bbbb-cccc', 'GHSA-dddd-eeee-ffff'] }] }, today });
+    expect(r.blocking).toEqual([]);
+    expect(r.triaged).toHaveLength(2);
+    // Another package with the same advisory id is not covered.
+    const other = gate({ image: 'sandbox-node', grype: grype(match('High', { name: 'minizlib', version: '1', type: 'npm' }, 'GHSA-aaaa-bbbb-cccc')), sbom: sbom(), triage: { entries: [{ ...rest, ids: ['GHSA-aaaa-bbbb-cccc'] }] }, today });
+    expect(other.blocking).toHaveLength(1);
+  });
+
   it('an expired triage entry blocks', () => {
     const r = gate({ image: 'sandbox-node', grype: tarHigh, sbom: sbom(), triage: { entries: [entry({ expires: '2026-12-22' })] }, today });
     expect(r.blocking).toHaveLength(1);
@@ -121,7 +132,7 @@ describe('vulnerability gate (M7e)', () => {
     const compose = readFileSync(join(root, 'infra', 'compose', 'docker-compose.yml'), 'utf8');
     const built = [...new Set([...compose.matchAll(/image:\s*aether\/([\w-]+):/g)].map((m) => m[1]))].sort();
     expect([...SCANNED_IMAGES].sort()).toEqual(built);
-    const triage = parse(readFileSync(join(root, 'docs', 'security', 'vuln-triage.yaml'), 'utf8')) as { entries: { id: string; images: string[] }[] };
-    for (const e of triage.entries) for (const i of e.images) expect(SCANNED_IMAGES, `${e.id}: ${i}`).toContain(i);
+    const triage = parse(readFileSync(join(root, 'docs', 'security', 'vuln-triage.yaml'), 'utf8')) as { entries: { id?: string; ids?: string[]; images: string[] }[] };
+    for (const e of triage.entries) for (const i of e.images) expect(SCANNED_IMAGES, `${e.id ?? (e.ids ?? []).join(',')}: ${i}`).toContain(i);
   });
 });

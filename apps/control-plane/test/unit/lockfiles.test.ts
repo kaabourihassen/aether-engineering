@@ -51,4 +51,21 @@ describe('frozen installs (doc 13 TH11)', () => {
     expect(reqs.length).toBeGreaterThan(5);
     for (const r of reqs) expect(r, r.split('\n')[0]).toMatch(/--hash=sha256:[0-9a-f]{64}/);
   });
+
+  it('gitleaks and osv-scanner build from their locked Go modules at the versions the image names (M7e)', () => {
+    const services = readFileSync(join(root, 'services', 'Dockerfile'), 'utf8');
+    for (const [tool, mod, arg] of [
+      ['gitleaks', 'github.com/zricethezav/gitleaks/v8', 'GITLEAKS_VERSION'],
+      ['osv-scanner', 'github.com/google/osv-scanner/v2', 'OSV_SCANNER_VERSION'],
+    ] as const) {
+      const gomod = readFileSync(join(root, 'infra', 'tools', tool, 'go.mod'), 'utf8');
+      const want = new RegExp(`ARG ${arg}=(\\S+)`).exec(services)?.[1];
+      expect(gomod, tool).toContain(`${mod} v${want}`);
+      expect(readFileSync(join(root, 'infra', 'tools', tool, 'go.sum'), 'utf8'), tool).toContain(`${mod} v${want} h1:`);
+      // Built with the module's go.sum and nothing fetched beyond it; no release binary downloaded.
+      expect(services).toContain(`COPY infra/tools/${tool} /src/${tool}`);
+    }
+    expect(services).toMatch(/go build -mod=readonly/);
+    expect(services).not.toMatch(/releases\/download/);
+  });
 });

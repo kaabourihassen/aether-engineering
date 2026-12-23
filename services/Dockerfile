@@ -18,54 +18,46 @@ COPY services/executor services/executor
 COPY services/egress-proxy services/egress-proxy
 RUN uv sync --frozen --no-dev --no-editable --package "${PACKAGE}"
 
-# M3c (doc 11 §5, TH7): the secret scanner for host-side commits, pinned and checked against the release checksums.
-# Only images built with WITH_GITLEAKS=1 (the executor) install it; the stage itself is a cached download.
-FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS gitleaks
-ARG TARGETARCH
+# M3c (doc 11 §5, TH7) and M5c (IN-101): the secret scanner and osv-scanner, built from source with a current Go
+# toolchain (M7e: the release binaries carried an old Go stdlib). Each builds from its own module under infra/tools,
+# whose go.sum pins every dependency; -mod=readonly fetches nothing beyond it (checked against GOSUMDB).
+# Only images built with WITH_GITLEAKS=1 / WITH_SCANNERS=1 (the executor) install them; the stages are cached.
+FROM golang:1.27-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS gitleaks
 ARG GITLEAKS_VERSION=8.30.1
-ARG GITLEAKS_SHA256_AMD64=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-ARG GITLEAKS_SHA256_ARM64=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
-RUN set -eu; \
-    case "${TARGETARCH:-amd64}" in \
-      amd64) arch=x64; sum="$GITLEAKS_SHA256_AMD64" ;; \
-      arm64) arch=arm64; sum="$GITLEAKS_SHA256_ARM64" ;; \
-      *) echo "no gitleaks build pinned for $TARGETARCH" >&2; exit 1 ;; \
-    esac; \
-    url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${arch}.tar.gz"; \
-    python -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], '/tmp/gitleaks.tgz')" "$url"; \
-    echo "$sum  /tmp/gitleaks.tgz" | sha256sum -c -; \
-    mkdir /out && tar -xzf /tmp/gitleaks.tgz -C /out gitleaks && /out/gitleaks version
+COPY infra/tools/gitleaks /src/gitleaks
+RUN cd /src/gitleaks && mkdir /out \
+ && CGO_ENABLED=0 go build -mod=readonly -trimpath \
+      -ldflags "-s -w -X github.com/zricethezav/gitleaks/v8/version.Version=${GITLEAKS_VERSION}" \
+      -o /out/gitleaks github.com/zricethezav/gitleaks/v8 \
+ && /out/gitleaks version | grep -qx "${GITLEAKS_VERSION}"
 
-# M5c (IN-101): the security scanners for security:scan. osv-scanner is pinned and checked against the release
-# checksums; semgrep is pinned on PyPI and installed in its own venv, so its dependencies never meet the executor's.
-# Only images built with WITH_SCANNERS=1 (the executor) install them.
+FROM golang:1.27-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS osv-scanner
+ARG OSV_SCANNER_VERSION=2.8.1
+COPY infra/tools/osv-scanner /src/osv-scanner
+RUN cd /src/osv-scanner && mkdir /out \
+ && CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags "-s -w" -o /out/osv-scanner github.com/google/osv-scanner/v2/cmd/osv-scanner \
+ && /out/osv-scanner --version | grep -q "osv-scanner version: ${OSV_SCANNER_VERSION}"
+
+# M5c (IN-101): semgrep and its dependencies install from a hashed lockfile (infra/tools/semgrep, M7e) into their own
+# venv, so they never meet the executor's.
 FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS scanners
 COPY --from=ghcr.io/astral-sh/uv:0.11.16@sha256:440fd6477af86a2f1b38080c539f1672cd22acb1b1a47e321dba5158ab08864d /uv /bin/uv
-ARG TARGETARCH
-ARG OSV_SCANNER_VERSION=2.8.1
-ARG OSV_SCANNER_SHA256_AMD64=57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f
-ARG OSV_SCANNER_SHA256_ARM64=883a9bd165b837e92a745ec87d7a307d663420009f553d1a78415a399a7d63fc
+COPY --from=osv-scanner /out/osv-scanner /out/osv-scanner
 ARG SEMGREP_VERSION=1.190.0
-RUN set -eu; \
-    case "${TARGETARCH:-amd64}" in \
-      amd64) arch=amd64; sum="$OSV_SCANNER_SHA256_AMD64" ;; \
-      arm64) arch=arm64; sum="$OSV_SCANNER_SHA256_ARM64" ;; \
-      *) echo "no osv-scanner build pinned for $TARGETARCH" >&2; exit 1 ;; \
-    esac; \
-    url="https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_${arch}"; \
-    python -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], '/tmp/osv-scanner')" "$url"; \
-    echo "$sum  /tmp/osv-scanner" | sha256sum -c -; \
-    mkdir -p /out && install -m 0755 /tmp/osv-scanner /out/osv-scanner && /out/osv-scanner --version
-RUN UV_PYTHON_DOWNLOADS=never uv venv /opt/semgrep --python /usr/local/bin/python3.12 \
- && UV_PYTHON_DOWNLOADS=never uv pip install --python /opt/semgrep/bin/python "semgrep==${SEMGREP_VERSION}" \
+COPY infra/tools/semgrep/requirements.txt /tmp/semgrep-requirements.txt
+RUN grep -qx "semgrep==${SEMGREP_VERSION} \\\\" /tmp/semgrep-requirements.txt \
+ && UV_PYTHON_DOWNLOADS=never uv venv /opt/semgrep --python /usr/local/bin/python3.12 \
+ && UV_PYTHON_DOWNLOADS=never uv pip install --python /opt/semgrep/bin/python --require-hashes -r /tmp/semgrep-requirements.txt \
  && /opt/semgrep/bin/semgrep --version
 
-# D-15 (IN-68): the Claude Code CLI for LLM_PROVIDER=claude-code, pinned. Only images built with WITH_CLAUDE_CODE=1
-# (the agent runtime) install it; the package ships a native executable, so no Node in the final image.
+# D-15 (IN-68): the Claude Code CLI for LLM_PROVIDER=claude-code, from its lockfile (infra/tools/claude-code, M7e).
+# Only images built with WITH_CLAUDE_CODE=1 (the agent runtime) install it; the package ships a native executable, so no Node in the final image.
 FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS claude-code
 ARG CLAUDE_CODE_VERSION=2.1.355
-RUN npm install --global --prefix /opt/claude-code "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
- && /opt/claude-code/bin/claude --version
+COPY infra/tools/claude-code /opt/claude-code
+RUN grep -q "\"@anthropic-ai/claude-code\": \"${CLAUDE_CODE_VERSION}\"" /opt/claude-code/package.json \
+ && npm ci --prefix /opt/claude-code --no-audit --no-fund && mkdir -p /opt/claude-code/bin \
+ && ln -s ../node_modules/.bin/claude /opt/claude-code/bin/claude && /opt/claude-code/bin/claude --version
 
 FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2
 ARG ENTRYPOINT

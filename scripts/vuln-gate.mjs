@@ -51,7 +51,7 @@ export function gate({ image, grype, sbom, triage, today }) {
       out.duplicates.push(f);
       continue;
     }
-    const e = entries.find((t) => t.id === f.id && t.package === f.name && (t.images ?? []).includes(image));
+    const e = entries.find((t) => (t.ids ?? [t.id]).includes(f.id) && t.package === f.name && (t.images ?? []).includes(image));
     if (!e) {
       out.blocking.push({ ...f, why: 'no triage entry' });
       continue;

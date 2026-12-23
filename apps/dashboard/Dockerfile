@@ -15,6 +15,9 @@ COPY apps/dashboard apps/dashboard
 RUN pnpm --filter @aether/contracts build && pnpm --filter @aether/dashboard build
 
 FROM nginxinc/nginx-unprivileged:1.31.7-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e
+# M7e: the base digest is pinned; its alpine packages are brought up to date at build time (security fixes).
+USER root
+RUN apk upgrade --no-cache
 COPY apps/dashboard/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /repo/apps/dashboard/dist /usr/share/nginx/html
 USER nginx
