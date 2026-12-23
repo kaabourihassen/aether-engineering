@@ -1,0 +1,57 @@
+# M7 AC 3 (IN-122): the resilience suite. Each injected failure of doc 14 §4, in order, with the tests that prove the
+# expected behaviour (file, test name, CI job). CI runs every job on each PR and every night (ci.yml `schedule`);
+# `node scripts/nightly-streak.mjs` reports the run of consecutive green nightly runs (AC 3 needs 3).
+# Kept honest by apps/control-plane/test/unit/resilience-suite.test.ts.
+failures:
+  - id: R1
+    failure: Kill runtime worker mid-run
+    expected: Lease expires → reaper → new attempt resumes from checkpoint; no duplicate push/PR/comment (idempotency)
+    tests:
+      - { file: apps/control-plane/test/integration/python-runtime.test.ts, name: "killing the worker mid-run → attempt LOST → new attempt completes on another worker", job: integration }
+      - { file: apps/control-plane/test/integration/runs.test.ts, name: "reaper: an expired lease → LOST + new attempt; the old attempt is fenced off; exhausted attempts escalate", job: integration }
+      - { file: apps/control-plane/test/integration/pull-requests.test.ts, name: "ensure run twice (outbox retry) creates one PR and one row", job: integration }
+  - id: R2
+    failure: Redis restart
+    expected: BullMQ reconnects; outbox re-dispatches undelivered events; no lost runs
+    tests:
+      - { file: apps/control-plane/test/integration/resilience.test.ts, name: "redis restart: BullMQ reconnects, the job Redis lost is dispatched again, and every run is claimed once", job: integration }
+      - { file: apps/control-plane/test/integration/runs.test.ts, name: "a queued run whose job was lost is redispatched once and audited run.redispatched", job: integration }
+      - { file: apps/control-plane/test/integration/runs.test.ts, name: "a queued run whose job still exists is not redispatched", job: integration }
+  - id: R3
+    failure: Postgres restart
+    expected: Services retry; no partial transitions (tx atomicity)
+    tests:
+      - { file: apps/control-plane/test/integration/resilience.test.ts, name: "postgres restart: requests in flight fail whole or succeed, the app serves again, and nothing is half-written", job: integration }
+  - id: R4
+    failure: Executor restart during `exec`
+    expected: Tool error retryable; reconciliation finds no orphans
+    tests:
+      - { file: services/executor/tests/test_docker_live.py, name: test_executor_restart_sweeps_orphans_live, job: executor-docker }
+      - { file: services/executor/tests/test_reconcile.py, name: test_startup_removes_all_managed_containers, job: python }
+      - { file: services/agent-runtime/tests/test_workspace_tools.py, name: test_executor_down_is_transient, job: python }
+  - id: R5
+    failure: GitHub 502 / secondary rate limit
+    expected: Backoff; circuit opens; tasks don't change state wrongly
+    tests:
+      - { file: apps/control-plane/test/unit/github-client.test.ts, name: "502 twice then 200 succeeds after 3 requests", job: node }
+      - { file: apps/control-plane/test/unit/github-client.test.ts, name: "429 with retry-after 1 waits and retries", job: node }
+      - { file: apps/control-plane/test/unit/github-client.test.ts, name: "a rate limit longer than 60 s fails RATE_LIMITED without waiting", job: node }
+      - { file: apps/control-plane/test/unit/github-client.test.ts, name: "5 consecutive failures open the circuit: the 6th call fails CIRCUIT_OPEN without a request", job: node }
+      - { file: apps/control-plane/test/integration/pull-requests.test.ts, name: "GitHub 502 on PR creation → the effect throws (retried); a later retry succeeds without a second push of a new SHA", job: integration }
+  - id: R6
+    failure: Webhook dropped
+    expected: Reconciler detects PR change within 2 poll intervals
+    tests:
+      - { file: apps/control-plane/test/integration/github-sync.test.ts, name: "a PR merged on GitHub with webhooks off is reflected after one poll tick (M4 AC 5)", job: integration }
+  - id: R7
+    failure: Duplicate webhook delivery
+    expected: Processed once
+    tests:
+      - { file: apps/control-plane/test/integration/github.test.ts, name: "the same delivery id twice (also concurrently) → one row, one job", job: integration }
+  - id: R8
+    failure: LLM returns invalid JSON repeatedly
+    expected: Repair attempts → `OUTPUT_SCHEMA_VIOLATION` → escalation after threshold
+    tests:
+      - { file: services/agent-runtime/tests/test_llm.py, name: test_structured_complete_repairs_invalid_output_once, job: python }
+      - { file: services/agent-runtime/tests/test_llm.py, name: test_structured_complete_gives_up_after_two_repairs, job: python }
+      - { file: apps/control-plane/test/integration/development.test.ts, name: "an invalid report fails the run OUTPUT_SCHEMA_VIOLATION", job: integration }
