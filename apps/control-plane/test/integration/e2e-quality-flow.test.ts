@@ -1,10 +1,16 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { ArchitectureProposal, ProjectPlan, TaskBreakdown } from '@aether/contracts';
+import request from 'supertest';
+import { registeredSecrets } from '../../src/common/redaction.js';
 import { SchedulerService } from '../../src/scheduler/scheduler.service.js';
 import { drainGithubSync } from '../support/drain-queue.js';
-import { login } from './harness.js';
+import { login, OWNER } from './harness.js';
 import { fixture, Po, SAMPLE_REQUIREMENTS } from './planning-sim.js';
 import { claim, complete, runToCompletion } from './runtime-sim.js';
 import { H, usePrHarness } from './pr-harness.js';
+import { type OpenApiDoc, sweepGetRoutes } from './secret-sweep.js';
 
 /**
  * M5 AC 1 (IN-111): one fixture repository from a requirement to a pending merge approval. The platform is the real
@@ -103,4 +109,69 @@ describe('the quality flow end to end on a fixture repository (M5 AC 1)', () => 
     expect(decisions.length).toBeGreaterThan(0);
     expect(decisions.filter((e) => !e.action.startsWith('approval.'))).toEqual([]);
   });
+
+  // M6 AC 4 (IN-119): with the database the flow above left behind, every public GET route answers without a secret.
+  it('no API response carries a secret or token value (M6 AC 4)', async () => {
+    const openapi = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'openapi.json'), 'utf8')) as OpenApiDoc;
+    const one = async (sql: string) => {
+      const [row] = await q<{ v: string }>(sql);
+      expect(row, sql).toBeDefined();
+      return row!.v;
+    };
+    const projectId = await one('SELECT id::text AS v FROM projects ORDER BY created_at DESC LIMIT 1');
+    const runId = await one("SELECT id::text AS v FROM agent_runs WHERE purpose = 'qa' ORDER BY queued_at DESC LIMIT 1");
+    const runtimeToken = h.t.config.serviceTokens.agentRuntime;
+    // Rows the flow does not make, each holding a secret where the API must not serve it: a dead letter whose job
+    // payload carries the runtime token, a tool call, and an artifact whose bytes are served.
+    await q("INSERT INTO dead_letters (id, queue, job_id, payload, error, attempts) VALUES ($1, 'agent-runs', $2, $3, 'boom', 3)",
+      [randomUUID(), runId, JSON.stringify({ runId, token: runtimeToken })]);
+    const toolCallId = randomUUID();
+    await q("INSERT INTO run_events (run_id, id, step, type, payload, occurred_at) VALUES ($1, $2, 9, 'tool_call_started', $3, now())",
+      [runId, randomUUID(), JSON.stringify({ toolCallId, tool: 'fs.read', inputDigest: `sha256:${'a'.repeat(64)}` })]);
+    const bytes = Buffer.from('suite passed\n');
+    const sha = createHash('sha256').update(bytes).digest('hex');
+    h.artifacts[sha] = bytes;
+    const artifactId = randomUUID();
+    await q("INSERT INTO artifacts (id, project_id, run_id, kind, media_type, size_bytes, sha256, storage_path) VALUES ($1, $2, $3, 'test_log', 'text/plain', $4, $5, $6)",
+      [artifactId, projectId, runId, bytes.length, sha, `artifacts/${sha}`]);
+
+    const sample = (table: string, order = 'created_at') => one(`SELECT id::text AS v FROM ${table} ORDER BY ${order} DESC LIMIT 1`);
+    const samples: Record<string, string> = {
+      'projects.id': projectId,
+      'runs.id': runId,
+      'tasks.id': await one('SELECT task_id::text AS v FROM pull_requests ORDER BY created_at DESC LIMIT 1'), // the task with the PR
+      'pull-requests.id': await sample('pull_requests'),
+      'approvals.id': await sample('approvals'),
+      'qa-reports.id': await sample('qa_reports'),
+      'test-runs.id': await sample('test_runs'),
+      'repositories.id': await sample('repositories'),
+      'artifacts.id': artifactId,
+      key: 'qa-engineer',
+      installationId: '301',
+      toolCallId,
+    };
+
+    // Known values: every secret the app loaded, the owner's password, and the credentials the database holds.
+    const agent = request.agent(h.t.app.getHttpServer());
+    const loggedIn = await agent.post('/api/v1/auth/login').send({ email: OWNER.email, password: OWNER.password });
+    expect(loggedIn.status).toBe(200);
+    const cookies = ([] as string[]).concat(loggedIn.headers['set-cookie'] ?? []).map((c) => c.split(';')[0]!.split('=').slice(1).join('='));
+    const stored = await q<{ v: string }>(
+      "SELECT password_hash AS v FROM users UNION ALL SELECT encode(token_hash, 'hex') FROM user_sessions UNION ALL SELECT encode(totp_secret_enc, 'base64') FROM users WHERE totp_secret_enc IS NOT NULL");
+    const known = [...registeredSecrets(), OWNER.password, ...cookies, ...stored.map((r) => r.v)];
+    expect(known.length).toBeGreaterThan(5);
+
+    const { checked, hits } = await sweepGetRoutes({ http: agent, openapi, samples, known, skip: [/^\/api\/v1\/stream\//] });
+    const gets = Object.keys(openapi.paths).filter((p) => openapi.paths[p]!.get && p.startsWith('/api/v1/') && !p.startsWith('/api/v1/stream/'));
+    expect(checked).toEqual(gets.sort());
+    // A failing route's server-side error, for the assertion message.
+    const errors = h.t.logs.text().split('\n').filter((l) => /"level":(50|60)/.test(l)).map((l) => l.slice(0, 600));
+    expect(hits, errors.join('\n')).toEqual([]);
+  });
+
+  it('the sweep fails closed on a path parameter it has no sample for', async () => {
+    const http = request.agent(h.t.app.getHttpServer());
+    await expect(sweepGetRoutes({ http, openapi: { paths: { '/api/v1/x/{nope}': { get: {} } } }, samples: {}, known: [] })).rejects.toThrow(/no sample for nope/);
+  });
 });
+

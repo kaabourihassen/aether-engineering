@@ -31,6 +31,8 @@ export const githubEnv = (f: FakeGithub) => ({
 export function usePrHarness() {
 const seen: Seen[] = [];
 const heads: Record<string, string> = {};
+/** Artifact bytes the fake executor serves at GET /v1/admin/artifacts/{sha} (M6c download route). */
+const artifacts: Record<string, Buffer> = {};
 /** The next push answers with this (status, problem code) instead of succeeding. */
 let pushAnswer: { status: number; code: string; detail: string } | null = null;
 /** Runs once while the next push is in flight (after GitHub has the commit, before the executor answers). */
@@ -59,6 +61,13 @@ beforeAll(async () => {
         res.writeHead(status, { 'content-type': status < 300 ? 'application/json' : 'application/problem+json' });
         res.end(b === undefined ? undefined : JSON.stringify(b));
       };
+      const artifact = /^\/v1\/admin\/artifacts\/([0-9a-f]{64})$/.exec(req.url!);
+      if (req.method === 'GET' && artifact) {
+        const bytes = artifacts[artifact[1]!];
+        if (!bytes) return json(404, { type: 'about:blank', title: 'Not found', status: 404, code: 'NOT_FOUND' });
+        res.writeHead(200, { 'content-type': 'application/octet-stream' });
+        return res.end(bytes);
+      }
       const git = /^\/v1\/admin\/workspaces\/([^/]+)\/git$/.exec(req.url!);
       if (req.method === 'GET' && git) {
         return json(200, { branch: branchOf[git[1]!]?.branch ?? 'x', headSha: heads[git[1]!] ?? BASE, baseSha: BASE, ahead: 1, dirty: false, files: [], truncated: false });
@@ -181,7 +190,7 @@ async function testRun(workspaceId: string, suite: string, headSha: string, exit
     get fake() { return fake; },
     get infra() { return infra; },
     get po() { return po; },
-    seen, heads, q, relay, deliver, taskRow, pushes, completedTask, testRun, githubRepo,
+    seen, heads, artifacts, q, relay, deliver, taskRow, pushes, completedTask, testRun, githubRepo,
     repoIdOf: (full: string) => fake.repos.find((r) => r.full_name === full)!.id,
     nextSeq: () => ++seq,
     answerNextPush: (a: { status: number; code: string; detail: string }) => { pushAnswer = a; },
