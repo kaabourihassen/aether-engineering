@@ -132,3 +132,12 @@ async def test_a_scripted_run_of_a_committed_item_is_graded_detected() -> None:
     result = grade(item, out)
     assert result.error is None, result.error
     assert result.detected == [True]
+
+
+def test_the_agents_dir_follows_agents_dir_like_the_worker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from aether_runtime.evals.reviewer_eval import agents_dir
+
+    monkeypatch.setenv("AGENTS_DIR", str(tmp_path))
+    assert agents_dir() == tmp_path
+    monkeypatch.delenv("AGENTS_DIR")
+    assert agents_dir() == EVALS_DIR.parents[1]

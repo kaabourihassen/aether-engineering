@@ -36,6 +36,12 @@ from aether_runtime.agents.base import RunContext
 from aether_runtime.agents.registry import DEFAULT_AGENTS_DIR, AgentRegistry
 from aether_runtime.llm.client import ModelClient
 
+
+def agents_dir() -> Path:
+    """The agents directory the worker uses: ``AGENTS_DIR`` (the image sets it), else the source checkout's."""
+    return Path(os.environ["AGENTS_DIR"]) if os.environ.get("AGENTS_DIR") else DEFAULT_AGENTS_DIR
+
+
 EVALS_DIR = DEFAULT_AGENTS_DIR / "evals" / "code-reviewer"
 AGENT = "code-reviewer"
 LINE_WINDOW = 8
@@ -349,8 +355,8 @@ def build_model() -> ModelClient:
 
 async def _main(argv: list[str]) -> int:
     p = argparse.ArgumentParser(prog="reviewer_eval", description=__doc__.split("\n\n")[0])
-    p.add_argument("--items", type=Path, default=EVALS_DIR)
-    p.add_argument("--agents", type=Path, default=DEFAULT_AGENTS_DIR)
+    p.add_argument("--items", type=Path, default=agents_dir() / "evals" / "code-reviewer")
+    p.add_argument("--agents", type=Path, default=agents_dir())
     p.add_argument("--check", action="store_true", help="validate the items only")
     p.add_argument("--only", action="append", default=[], help="run only this item id (repeatable)")
     p.add_argument("--out", type=Path)
