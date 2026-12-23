@@ -45,6 +45,8 @@ const EnvSchema = z.object({
   DB_NAME: z.string().default('aether'),
   DB_USER: z.string().default('aether_app'),
   DB_POOL_MAX: z.coerce.number().int().default(20),
+  /** M7d: a connection attempt the database never answers fails after this, instead of holding its request forever. */
+  DB_CONNECT_TIMEOUT_MS: z.coerce.number().int().min(1000).default(10_000),
   REDIS_HOST: z.string().default('localhost'),
   REDIS_PORT: z.coerce.number().int().default(6379),
   SESSION_COOKIE_SECURE: bool.default(false),
