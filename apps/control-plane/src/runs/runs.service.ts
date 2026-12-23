@@ -24,6 +24,8 @@ import { isUniqueViolation } from '../database/pg-errors.js';
 import { retryOnConflict } from '../database/tx-retry.js';
 import { type AgentRunRow, agentRuns, agents, deadLetters, llmCalls, outboxEvents, type ProjectRow, projects, type RunStatus, runEvents, tasks, workspaces } from '../database/schema.js';
 import { WorkersService } from '../health/health.module.js';
+import type { Queue } from 'bullmq';
+import { AGENT_RUNS_QUEUE } from '../queue/queue.module.js';
 import { currentTraceparent, OutboxService } from '../outbox/outbox.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
 import { BudgetService, type BudgetState } from '../budgets/budget.service.js';
@@ -63,6 +65,7 @@ export class RunsService {
     private readonly workers: WorkersService,
     private readonly budgets: BudgetService,
     private readonly workflow: WorkflowService,
+    @Inject(AGENT_RUNS_QUEUE) private readonly queue: Queue,
   ) {}
 
   // ───────────────────────── Public (Product Owner) ─────────────────────────
@@ -823,6 +826,45 @@ export class RunsService {
     });
     await this.enqueueRun(tx, id, idempotencyKey);
     return id;
+  }
+
+  /**
+   * M7c (doc 14 §4, Redis restart: no lost runs). A QUEUED run idle for RUN_REDISPATCH_AFTER_MS whose newest dispatched
+   * job is no longer waiting in BullMQ (gone, or finished without the run starting) is dispatched again, audited
+   * `run.redispatched`. A run with an undispatched outbox row is the relay's; a job still waiting or active is left.
+   * A second job for one run is harmless: the claim of a run no longer QUEUED is refused RUN_NOT_CLAIMABLE.
+   */
+  async redispatchLost(): Promise<string[]> {
+    const secs = this.config.RUN_REDISPATCH_AFTER_MS / 1000;
+    const { rows } = await this.db.execute<{ run_id: string; job_id: string | null; pending: boolean }>(sql`
+      SELECT r.id AS run_id, last.id AS job_id,
+             EXISTS (SELECT 1 FROM outbox_events o WHERE o.type = 'run.dispatch' AND o.payload->>'runId' = r.id::text AND o.dispatched_at IS NULL) AS pending
+      FROM agent_runs r
+      LEFT JOIN LATERAL (
+        SELECT o.id, o.dispatched_at FROM outbox_events o
+        WHERE o.type = 'run.dispatch' AND o.payload->>'runId' = r.id::text AND o.dispatched_at IS NOT NULL
+        ORDER BY o.dispatched_at DESC, o.created_at DESC LIMIT 1) last ON true
+      WHERE r.status = 'QUEUED' AND r.updated_at < now() - make_interval(secs => ${secs})
+        AND (last.dispatched_at IS NULL OR last.dispatched_at < now() - make_interval(secs => ${secs}))
+      ORDER BY r.updated_at LIMIT 50`);
+    const redispatched: string[] = [];
+    for (const row of rows) {
+      if (row.pending) continue;
+      const job = row.job_id ? await this.queue.getJob(row.job_id) : undefined;
+      if (job && !['completed', 'failed'].includes(await job.getState())) continue;
+      await this.db.transaction(async (tx) => {
+        const run = await this.lock(tx, row.run_id);
+        if (run.status !== 'QUEUED') return;
+        await this.enqueueRun(tx, run.id, `${run.id}:redispatch:${Date.now()}`);
+        await tx.update(agentRuns).set({ updatedAt: new Date() }).where(eq(agentRuns.id, run.id));
+        await this.audit.append(tx, {
+          actor: { type: 'system', component: 'reaper' }, action: 'run.redispatched', projectId: run.projectId ?? undefined,
+          subject: { type: 'agent_run', id: run.id }, data: { lostJobId: row.job_id },
+        });
+        redispatched.push(run.id);
+      });
+    }
+    return redispatched;
   }
 
   async enqueueRun(tx: Tx, runId: string, idempotencyKey: string, availableAt?: Date): Promise<void> {

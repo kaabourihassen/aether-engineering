@@ -78,6 +78,8 @@ const EnvSchema = z.object({
   GITHUB_APP_ID: z.preprocess(emptyAsUnset, z.coerce.number().int().positive().optional()),
   GITHUB_APP_SLUG: z.preprocess(emptyAsUnset, z.string().min(1).optional()),
   GITHUB_API_URL: z.string().url().default('https://api.github.com'),
+  // M7c: a QUEUED run whose BullMQ job is gone (Redis lost it) is dispatched again after this long.
+  RUN_REDISPATCH_AFTER_MS: z.coerce.number().int().min(10_000).default(300_000),
   // U-15 budgets (M7c, TH10): a project's null budget columns mean these. There is no unlimited budget.
   BUDGET_TASK_USD_DEFAULT: z.coerce.number().positive().default(25),
   BUDGET_PROJECT_MONTHLY_USD_DEFAULT: z.coerce.number().positive().default(300),

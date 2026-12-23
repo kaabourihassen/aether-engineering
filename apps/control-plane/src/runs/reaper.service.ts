@@ -34,7 +34,9 @@ export class ReaperService implements OnApplicationBootstrap, OnApplicationShutd
   onApplicationBootstrap(): void {
     if (!this.config.BACKGROUND_JOBS) return;
     this.timer = setInterval(() => {
-      this.reap().catch((err: Error) => this.logger.error(`reaper failed: ${err.message}`));
+      this.reap()
+        .then(() => this.runs.redispatchLost()) // M7c: runs whose job Redis lost
+        .catch((err: Error) => this.logger.error(`reaper failed: ${err.message}`));
     }, this.config.REAPER_INTERVAL_MS);
   }
 
