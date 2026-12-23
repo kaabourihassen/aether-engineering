@@ -68,6 +68,16 @@ describe('the task timeline (M6b)', () => {
     await po.agent.get(`/api/v1/projects/${projectId}/communications?kind=nope`).expect(400);
   });
 
+  it('final review: a run whose handoffs are not an array does not break the communications', async () => {
+    const f = await h.completedTask();
+    await q(`UPDATE agent_runs SET handoffs = '{}'::jsonb, escalations = '"x"'::jsonb WHERE id = $1`, [f.runId]);
+    po ??= await login(h.t);
+    const res = await po.agent.get(`/api/v1/projects/${f.task.projectId}/communications`);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body.items).toEqual([]);
+    expect((await timeline(f.task.id)).filter((i) => i.kind === 'handoff' || i.kind === 'escalation')).toEqual([]);
+  });
+
   it('same-instant events keep a stable order', async () => {
     const f = await h.completedTask();
     const when = '2020-01-01T00:00:00.000Z';

@@ -154,7 +154,9 @@ export class TimelineService {
   async communications(projectId: string, kind?: 'handoff' | 'escalation'): Promise<CommunicationItem[]> {
     const [project] = await this.db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId));
     if (!project) throw problems.notFound('Project');
-    const has = (col: typeof agentRuns.handoffs | typeof agentRuns.escalations) => sql`jsonb_array_length(${col}) > 0`;
+    // jsonb_array_length raises on a non-array (a legacy {} or a string): such a value counts as empty.
+    const has = (col: typeof agentRuns.handoffs | typeof agentRuns.escalations) =>
+      sql`(CASE WHEN jsonb_typeof(${col}) = 'array' THEN jsonb_array_length(${col}) > 0 ELSE false END)`;
     const runs = await this.db
       .select({
         id: agentRuns.id, agentKey: agentRuns.agentKey, handoffs: agentRuns.handoffs, escalations: agentRuns.escalations,

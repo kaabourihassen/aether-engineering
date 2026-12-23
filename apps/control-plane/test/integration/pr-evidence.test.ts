@@ -70,6 +70,41 @@ describe('the pull request evidence chain (M6b)', () => {
     expect(pr.evidence.missing).toEqual(expect.arrayContaining(['security', 'ci']));
   });
 
+  it('final review I-1: each link follows the merge guards, not only the outcome', async () => {
+    const f = await awaitingApproval(h);
+    const missing = async () => (await get(`/api/v1/pull-requests/${f.pr.id}`)).evidence.missing as string[];
+    expect(await missing()).toEqual(['approval']);
+    // tests: a dirty run is not green evidence (testRunsGreenOnHead)
+    await q('UPDATE test_runs SET dirty = true WHERE workspace_id = $1', [f.workspace.id]);
+    expect(await missing()).toContain('tests');
+    await q('UPDATE test_runs SET dirty = false WHERE workspace_id = $1', [f.workspace.id]);
+    // ci: a cancelled suite fails ciNotFailing
+    await q(
+      `INSERT INTO pr_check_suites (id, pull_request_id, head_sha, github_suite_id, app_slug, status, conclusion) VALUES (gen_random_uuid(), $1, $2, 992, 'github-actions', 'completed', 'cancelled')`,
+      [f.pr.id, H],
+    );
+    expect(await missing()).toContain('ci');
+    await q('DELETE FROM pr_check_suites WHERE pull_request_id = $1', [f.pr.id]);
+    // review: an approving review with an open blocking finding
+    const code = await codeReview(f.pr.id);
+    await q(
+      `INSERT INTO review_findings (id, review_id, severity, category, title, rationale, blocking) VALUES (gen_random_uuid(), $1, 'HIGH', 'correctness', 'Loses rows', 'x', true)`,
+      [code.id],
+    );
+    expect(await missing()).toContain('review');
+    await q("UPDATE review_findings SET status = 'fixed' WHERE review_id = $1", [code.id]);
+    // qa: PASSED without every criterion verified
+    await q('UPDATE qa_reports SET all_criteria_verified = false WHERE task_id = $1', [f.task.id]);
+    expect(await missing()).toContain('qa');
+    await q('UPDATE qa_reports SET all_criteria_verified = true WHERE task_id = $1', [f.task.id]);
+    // approval: approved by the owner but without a fresh TOTP does not count; with it, it does
+    const [owner] = await q<{ id: string }>("SELECT id FROM users WHERE role = 'owner' LIMIT 1");
+    await q("UPDATE approvals SET status = 'approved', decided_by = $2, decided_at = now(), mfa_verified = false WHERE id = $1", [f.approval.id, owner!.id]);
+    expect(await missing()).toEqual(['approval']);
+    await q('UPDATE approvals SET mfa_verified = true WHERE id = $1', [f.approval.id]);
+    expect(await missing()).toEqual([]);
+  });
+
   it("the project's pull requests list each PR with its status at the head; another project's are absent", async () => {
     const a = await qaPassed(h);
     await qaPassed(h);

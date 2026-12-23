@@ -60,6 +60,15 @@ describe('the pull request page (M6b Task 4)', () => {
     expect(screen.getByText('An injection')).toBeInTheDocument();
   });
 
+  it('final review: a triaged HIGH is not shown as blocking', async () => {
+    prRoutes(pullRequestDetail(), [review({ kind: 'security', outcome: 'PASS', securityFindings: [securityFinding({ status: 'false_positive' })] })]);
+    renderApp(`/pull-requests/${PR1}`);
+    const [table] = await screen.findAllByRole('table', { name: /Findings of review/ });
+    const row = within(table!).getAllByRole('row')[1]!;
+    expect(row).toHaveTextContent('False positive');
+    expect(within(row).getAllByRole('cell')[3]).toHaveTextContent('No');
+  });
+
   it('show diff fetches and shows the diff', async () => {
     prRoutes();
     const { user, container } = renderApp(`/pull-requests/${PR1}`);

@@ -4,16 +4,19 @@ import { problems } from '../common/problem.js';
 import { DB, type Db } from '../database/database.module.js';
 import {
   approvals, artifacts, bugReports, prCheckSuites, projects, pullRequests, type PullRequestRow, type QaReportRow, qaReports, repositories,
-  reviewFindings, type ReviewRow, reviews, type SecurityFindingRow, securityFindings, tasks, testRuns, workspaces,
+  reviewFindings, type ReviewRow, reviews, type SecurityFindingRow, securityFindings, tasks, testRuns, users, workspaces,
 } from '../database/schema.js';
 import { publicPullRequest } from '../github/pull-requests.service.js';
+import { CI_FAILING as GATE_CI_FAILING } from '../workflow/facts-loader.js';
 
 const PR_LIST_LIMIT = 100;
 const SECURITY_LIST_LIMIT = 200;
 export interface SecurityFindingFilters { status?: SecurityFindingRow['status']; severity?: SecurityFindingRow['severity'] }
 const APPROVING = ['APPROVED', 'APPROVED_WITH_COMMENTS'];
 const SECURITY_PASSING = ['PASS', 'PASS_WITH_FINDINGS'];
-const CI_FAILING = ['failure', 'timed_out', 'action_required', 'startup_failure'];
+/** The gate's failing conclusions (facts-loader, ciNotFailing) plus the merge request's `startup_failure` risk flag. */
+const CI_FAILING = [...GATE_CI_FAILING, 'startup_failure'];
+const TEST_RUNS_SHOWN = 50;
 const BLOCKING_SEVERITIES = ['CRITICAL', 'HIGH'] as const;
 
 export type EvidenceLink = 'review' | 'security' | 'qa' | 'tests' | 'ci' | 'approval';
@@ -67,7 +70,7 @@ export class QualityReadService {
     const pr = await this.pr(id);
     const head = pr.headSha;
     const [task] = await this.db.select({ id: tasks.id, key: tasks.key, title: tasks.title, status: tasks.status }).from(tasks).where(eq(tasks.id, pr.taskId));
-    const [codeRow, securityRow, [qa], runs, checks, [approval], [securityEver]] = await Promise.all([
+    const [codeRow, securityRow, [qa], runs, checks, [approvalRow], [securityEver], testsGreen] = await Promise.all([
       this.latestReviewAt(pr.id, 'code', head),
       this.latestReviewAt(pr.id, 'security', head),
       this.db.select().from(qaReports)
@@ -75,15 +78,17 @@ export class QualityReadService {
         .orderBy(desc(qaReports.createdAt)).limit(1),
       this.db.select({ r: testRuns }).from(testRuns).innerJoin(workspaces, eq(workspaces.id, testRuns.workspaceId))
         .where(and(eq(workspaces.taskId, pr.taskId), eq(testRuns.headSha, head)))
-        .orderBy(desc(testRuns.startedAt)),
+        .orderBy(desc(testRuns.startedAt)).limit(TEST_RUNS_SHOWN),
       this.db.select({ appSlug: prCheckSuites.appSlug, status: prCheckSuites.status, conclusion: prCheckSuites.conclusion }).from(prCheckSuites)
         .where(and(eq(prCheckSuites.pullRequestId, pr.id), eq(prCheckSuites.headSha, head)))
         .orderBy(prCheckSuites.appSlug, prCheckSuites.githubSuiteId),
-      this.db.select().from(approvals)
+      this.db.select({ a: approvals, deciderRole: users.role }).from(approvals).leftJoin(users, eq(users.id, approvals.decidedBy))
         .where(and(eq(approvals.subjectType, 'task'), eq(approvals.subjectId, pr.taskId), eq(approvals.kind, 'merge'), eq(approvals.boundSha, head)))
         .orderBy(desc(approvals.createdAt)).limit(1),
       this.db.select({ id: reviews.id }).from(reviews).where(and(eq(reviews.pullRequestId, pr.id), eq(reviews.kind, 'security'))).limit(1),
+      this.suitesGreenAt(pr.taskId, head),
     ]);
+    const approval = approvalRow?.a;
     const required = securityRequired(pr, Boolean(securityEver));
     const review = codeRow ? { ...reviewSummary(codeRow), blockingFindings: await this.blockingReviewFindings(codeRow.id) } : null;
     const openBlocking = securityRow ? await this.openBlockingSecurity(securityRow.id) : 0;
@@ -91,12 +96,14 @@ export class QualityReadService {
       id: r.id, suite: r.suite, exitCode: r.exitCode, passed: r.passed, failed: r.failed, startedAt: r.startedAt.toISOString(),
     }));
     const missing: EvidenceLink[] = [];
-    if (!review || !APPROVING.includes(review.outcome)) missing.push('review');
+    // Final review I-1: each link mirrors its guard in the task state machine (workflow/facts-loader.ts), not only the outcome.
+    if (!review || !APPROVING.includes(review.outcome) || review.blockingFindings > 0) missing.push('review');
     if (required && !(securityRow && SECURITY_PASSING.includes(securityRow.outcome) && openBlocking === 0)) missing.push('security');
-    if (qa?.verdict !== 'PASSED') missing.push('qa');
-    if (!testRunsAtHead.some((r) => r.exitCode === 0)) missing.push('tests');
+    if (qa?.verdict !== 'PASSED' || !qa.allCriteriaVerified) missing.push('qa');
+    if (!testsGreen) missing.push('tests');
     if (checks.some((c) => c.status !== 'completed' || (c.conclusion !== null && CI_FAILING.includes(c.conclusion)))) missing.push('ci');
-    if (approval?.status !== 'approved') missing.push('approval');
+    // approvedByHuman: decided by the owner with a fresh TOTP code (doc 10 §3)
+    if (approval?.status !== 'approved' || approvalRow?.deciderRole !== 'owner' || !approval.mfaVerified) missing.push('approval');
     return {
       ...publicPullRequest(pr),
       task: task!,
@@ -202,6 +209,26 @@ export class QualityReadService {
       )
       .limit(SECURITY_LIST_LIMIT);
     return rows.map(({ f, fullName }) => ({ ...securityFindingResponse(f), repositoryFullName: fullName }));
+  }
+
+  /**
+   * testRunsGreenOnHead (facts-loader): every suite of the repository's execution profile has a clean, green run at
+   * `head` in the task's write workspace (not timed out, not dirty, scripts unchanged, fresh install).
+   */
+  private async suitesGreenAt(taskId: string, head: string): Promise<boolean> {
+    const [ws] = await this.db.select({ id: workspaces.id, profile: repositories.executionProfile }).from(workspaces)
+      .innerJoin(repositories, eq(repositories.id, workspaces.repositoryId))
+      .where(and(eq(workspaces.taskId, taskId), eq(workspaces.mode, 'write')))
+      .orderBy(desc(workspaces.createdAt)).limit(1);
+    if (!ws) return false;
+    const suites = Object.keys(((ws.profile as { suites?: Record<string, unknown> }).suites) ?? {});
+    if (!suites.length) return false;
+    const rows = await this.db.selectDistinct({ suite: testRuns.suite }).from(testRuns)
+      .where(and(
+        eq(testRuns.workspaceId, ws.id), eq(testRuns.headSha, head), inArray(testRuns.suite, suites), eq(testRuns.exitCode, 0),
+        eq(testRuns.timedOut, false), eq(testRuns.dirty, false), eq(testRuns.scriptsChanged, false), eq(testRuns.freshInstall, true),
+      ));
+    return rows.length === suites.length;
   }
 
   private async pr(id: string): Promise<PullRequestRow> {

@@ -87,7 +87,7 @@ export function PullRequestPage() {
 
 function ReviewCard({ review: r }: { review: ReviewWithFindings }) {
   const rows = [
-    ...r.securityFindings.map((f) => ({ id: f.id, severity: f.severity, title: f.title, file: f.file, line: f.line, blocking: f.severity === 'CRITICAL' || f.severity === 'HIGH', status: f.status })),
+    ...r.securityFindings.map((f) => ({ id: f.id, severity: f.severity, title: f.title, file: f.file, line: f.line, blocking: (f.severity === 'CRITICAL' || f.severity === 'HIGH') && f.status === 'open', status: f.status })),
     ...r.findings.map((f) => ({ id: f.id, severity: f.severity, title: f.title, file: f.file, line: f.line, blocking: f.blocking, status: f.status })),
   ];
   return (

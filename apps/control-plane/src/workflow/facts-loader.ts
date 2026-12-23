@@ -127,7 +127,7 @@ export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Pro
 
 /** Statuses whose code under review is the pull request's head (IN-83): a push to the PR makes their evidence stale. */
 const ON_PULL_REQUEST: ReadonlySet<string> = new Set(['PR_OPEN', 'IN_REVIEW', ...REVIEWED, 'MERGED']);
-const CI_FAILING = ['failure', 'timed_out', 'cancelled', 'action_required'];
+export const CI_FAILING = ['failure', 'timed_out', 'cancelled', 'action_required'];
 
 /** IN-63: the evidence of the task's write workspace (see `loadFacts`); IN-83 adds the pull request's head, CI and merge. */
 async function loadEvidence(tx: Tx, task: TaskRow): Promise<EvidenceFacts | null> {
