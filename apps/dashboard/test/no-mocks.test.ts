@@ -22,7 +22,9 @@ describe('no mocks in the production build (M6 AC 1)', () => {
     expect(offenders).toEqual([]);
   });
 
-  it.skipIf(!existsSync(join(root, 'dist', 'assets')))('the built bundle carries no MSW', () => {
+  // CI runs this after `pnpm build` with REQUIRE_DIST=1 (ci.yml, node job), where a missing bundle is a failure.
+  it.skipIf(!process.env.REQUIRE_DIST && !existsSync(join(root, 'dist', 'assets')))('the built bundle carries no MSW', () => {
+    expect(existsSync(join(root, 'dist', 'assets')), 'dist/assets: run pnpm build first').toBe(true);
     const assets = walk(join(root, 'dist'));
     expect(assets.filter((f) => f.endsWith('mockServiceWorker.js'))).toEqual([]);
     for (const f of assets.filter((a) => a.endsWith('.js'))) expect(readFileSync(f, 'utf8'), relative(root, f)).not.toMatch(/\bmsw\b|setupWorker|mockServiceWorker/);

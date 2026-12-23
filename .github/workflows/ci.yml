@@ -29,6 +29,9 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      # M6 AC 1: the production bundle carries no MSW (needs the build above).
+      - run: pnpm --filter @aether/dashboard exec vitest run test/no-mocks.test.ts
+        env: { REQUIRE_DIST: '1' }
 
   python:
     runs-on: ubuntu-latest

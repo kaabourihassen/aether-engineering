@@ -57,6 +57,15 @@ describe('log redaction', () => {
     for (const s of samples) expect(scrub(`token=${s} end`)).toBe('token=[REDACTED] end');
   });
 
+  it('scrubs a whole TOTP URI, password hash and bearer header, not just their prefix (M6d review)', () => {
+    const samples = [
+      'otp' + 'auth://totp/Aether:po%40aether.test?secret=JBSWY3DPEHPK3PXP&issuer=Aether',
+      '$argon' + '2id$v=19$m=65536,t=3,p=4$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaA',
+      'Bear' + 'er abcdefghijklmnopqrstuvwxyz0123',
+    ];
+    for (const s of samples) expect(scrub(`token=${s} end`)).toBe('token=[REDACTED] end');
+  });
+
   it('ignores very short values to avoid redacting common substrings', () => {
     registerSecret('abc');
     expect(scrub('abcdef')).toBe('abcdef');

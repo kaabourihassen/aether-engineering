@@ -11,8 +11,8 @@ export const SECRET_PATTERNS: readonly { name: string; source: string }[] = [
   { name: 'openai-style-key', source: String.raw`\bsk-[A-Za-z0-9]{20,}\b` },
   { name: 'aws-access-key-id', source: String.raw`\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA)[0-9A-Z]{16}\b` },
   { name: 'jwt', source: String.raw`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b` },
-  { name: 'argon2-hash', source: String.raw`\$argon2(?:id|i|d)\$` },
-  { name: 'otpauth-uri', source: String.raw`otpauth://` },
+  { name: 'argon2-hash', source: String.raw`\$argon2(?:id|i|d)\$[^\s"'<>]+` }, // the whole hash: the redactor replaces the match
+  { name: 'otpauth-uri', source: String.raw`otpauth://[^\s"'<>]+` },
   { name: 'bearer-header', source: String.raw`\bBearer\s+[A-Za-z0-9._~+/-]{20,}` },
 ];
 
