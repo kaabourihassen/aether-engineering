@@ -103,6 +103,17 @@ describe('metrics (M6a Task 2)', () => {
     await agent.get('/api/v1/metrics/costs').query({ groupBy: 'nonsense' }).expect(400);
   });
 
+  it('final review: an impossible date is refused, naming its field', async () => {
+    const bad = await agent.get('/api/v1/metrics/costs').query({ from: '2026-02-01', to: '2026-02-30' }).expect(400);
+    expect(JSON.stringify(bad.body.errors)).toContain('"to"');
+    await agent.get('/api/v1/metrics/costs').query({ from: '2026-13-01' }).expect(400);
+  });
+
+  it('final review: a lone from gets a 30-day window, not the default end', async () => {
+    const res = await agent.get('/api/v1/metrics/costs').query({ from: '2025-06-01' }).expect(200);
+    expect(res.body).toMatchObject({ from: '2025-06-01', to: '2025-07-01' });
+  });
+
   it('defaults to the last 30 days', async () => {
     const res = await agent.get('/api/v1/metrics/costs').expect(200);
     const span = (Date.parse(res.body.to) - Date.parse(res.body.from)) / 86_400_000;

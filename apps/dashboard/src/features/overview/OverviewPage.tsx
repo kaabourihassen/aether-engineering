@@ -22,7 +22,7 @@ export function OverviewPage() {
             <Kpi label="Projects" value={formatInt(o.projects)} />
             <Kpi label="Active tasks" value={formatInt(active)} />
             <Kpi label="Blocked" value={formatInt(o.blockedTasks.count)} />
-            <Kpi label="Running agents" value={formatInt(running)} />
+            <Kpi label="Active runs" value={formatInt(running)} />
             <Kpi label="Pending approvals" value={<Link to="/approvals">{formatInt(o.pendingApprovals)}</Link>} />
             <Kpi label="Spend this month" value={<Money usd={o.spendMonthToDateUsd} estimate />} />
           </section>

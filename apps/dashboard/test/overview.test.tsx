@@ -23,7 +23,7 @@ describe('overview (M6a Task 3)', () => {
     expect(router.state.location.pathname).toBe('/overview');
     expect(within(kpis).getByText('Active tasks').closest('div')).toHaveTextContent('6');
     expect(within(kpis).getByText('Blocked').closest('div')).toHaveTextContent('1');
-    expect(within(kpis).getByText('Running agents').closest('div')).toHaveTextContent('2');
+    expect(within(kpis).getByText('Active runs').closest('div')).toHaveTextContent('2');
     expect(within(kpis).getByText('Pending approvals').closest('div')).toHaveTextContent('4');
     expect(within(kpis).getByText('Spend this month').closest('div')).toHaveTextContent('$12.3456');
   });

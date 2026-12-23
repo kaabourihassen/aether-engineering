@@ -9,7 +9,11 @@ const DAY_MS = 86_400_000;
 const MAX_SPAN_DAYS = 366;
 const DEFAULT_SPAN_DAYS = 30;
 const BLOCKED_LIMIT = 20;
-const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+/** A real calendar day: 2026-02-30 is refused, not rolled over to March. */
+const date = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((s) => { const d = new Date(`${s}T00:00:00Z`); return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s; }, 'not a calendar day');
 
 export const RangeQuery = z.object({ from: date.optional(), to: date.optional() });
 export const CostsQuery = RangeQuery.extend({ groupBy: z.enum(['day', 'project', 'agent', 'model']).default('day') });
@@ -39,8 +43,13 @@ export class MetricsService {
   range(query: unknown): Range {
     const q = parseBody(RangeQuery, query);
     const tomorrow = new Date(Date.parse(day(new Date())) + DAY_MS);
-    const to = q.to ? new Date(`${q.to}T00:00:00Z`) : tomorrow;
-    const from = q.from ? new Date(`${q.from}T00:00:00Z`) : new Date(to.getTime() - DEFAULT_SPAN_DAYS * DAY_MS);
+    const given = (s: string | undefined) => (s ? new Date(`${s}T00:00:00Z`) : undefined);
+    let from = given(q.from);
+    let to = given(q.to);
+    // One bound alone gets the default span from it, never more than up to tomorrow.
+    if (from && !to) to = new Date(Math.min(from.getTime() + DEFAULT_SPAN_DAYS * DAY_MS, tomorrow.getTime()));
+    to ??= tomorrow;
+    from ??= new Date(to.getTime() - DEFAULT_SPAN_DAYS * DAY_MS);
     const span = (to.getTime() - from.getTime()) / DAY_MS;
     if (Number.isNaN(span) || span <= 0 || span > MAX_SPAN_DAYS) {
       throw problems.validation([{ path: 'from', message: `the range must be 1 to ${MAX_SPAN_DAYS} days, from before to` }]);
@@ -65,14 +74,12 @@ export class MetricsService {
     }));
     if (groupBy === 'day') groups.sort((a, b) => (a.key ?? '').localeCompare(b.key ?? ''));
     else groups.sort((a, b) => b.costUsd - a.costUsd || (a.label < b.label ? -1 : 1));
-    const [total] = (
-      await this.db.execute<{ cost: string | null; calls: string; input: string | null; output: string | null }>(sql`
-        SELECT sum(cost_usd) AS cost, count(*) AS calls, sum(input_tokens) AS input, sum(output_tokens) AS output
-        FROM llm_calls WHERE occurred_at >= ${r.from} AND occurred_at < ${r.to}`)
-    ).rows;
+    // Totals from the same rows as the groups (one statement, one snapshot), summed exactly in micro-dollars.
+    const micro = rows.rows.reduce((a, g) => a + BigInt(Math.round(Number(g.cost) * 1e6)), 0n);
+    const add = (k: 'llmCalls' | 'inputTokens' | 'outputTokens') => groups.reduce((a, g) => a + g[k], 0);
     return {
-      from: day(r.from), to: day(r.to), groupBy, totalUsd: usd(total?.cost), llmCalls: Number(total?.calls ?? 0),
-      inputTokens: Number(total?.input ?? 0), outputTokens: Number(total?.output ?? 0), groups,
+      from: day(r.from), to: day(r.to), groupBy, totalUsd: Number(micro) / 1e6, llmCalls: add('llmCalls'),
+      inputTokens: add('inputTokens'), outputTokens: add('outputTokens'), groups,
     };
   }
 

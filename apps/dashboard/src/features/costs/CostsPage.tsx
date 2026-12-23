@@ -34,15 +34,20 @@ export function CostsPage() {
     queryFn: () => unwrap(api.GET('/api/v1/metrics/agents', { params: { query: range } })),
     placeholderData: keepPreviousData,
   });
+  const c = costs.data;
   const set = (k: string, v: string) =>
     setParams((p) => {
       const n = new URLSearchParams(p);
+      // Editing one bound pins the other as shown, so the range never jumps to a span the user did not see.
+      if ((k === 'from' || k === 'to') && c) {
+        if (!n.get('from')) n.set('from', c.from);
+        if (!n.get('to')) n.set('to', c.to);
+      }
       if (v) n.set(k, v);
       else n.delete(k);
       return n;
     });
 
-  const c = costs.data;
   return (
     <>
       <h1>Costs</h1>

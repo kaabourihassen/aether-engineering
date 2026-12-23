@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { axeViolations } from './axe';
 import { agentMetrics, costMetrics, P1 } from './fixtures';
@@ -49,6 +49,16 @@ describe('costs (M6a Task 4)', () => {
     await screen.findByRole('table', { name: 'Spend' });
     expect(seen.at(-1)?.searchParams.get('from')).toBe('2026-03-01');
     expect(seen.at(-1)?.searchParams.get('to')).toBe('2026-03-04');
+  });
+
+  it('final review: editing one date sends both bounds', async () => {
+    const seen = serve();
+    renderApp('/costs');
+    await screen.findByRole('table', { name: 'Spend' });
+    fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-12-01' } }); // jsdom cannot type into a date input
+    await waitFor(() => expect(seen.at(-1)?.searchParams.get('from')).toBe('2026-12-01'));
+    expect(seen.at(-1)?.searchParams.get('to')).toBe('2026-12-24');
+    expect(screen.getByLabelText('To')).toHaveValue('2026-12-24');
   });
 
   it('an empty period says so', async () => {
