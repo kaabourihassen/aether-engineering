@@ -48,9 +48,12 @@ const script = (job: Job) => job.steps.map((s) => s.run ?? '').join('\n');
 
 describe('SBOM and vulnerability scan (M7e, M7 AC 6)', () => {
   it('the supply-chain job builds every platform image, writes an SBOM and gates its scan', () => {
-    const job = ci().jobs['supply-chain'];
-    expect(job, 'job supply-chain').toBeDefined();
-    expect(job!.needs).toEqual(expect.arrayContaining(['node', 'python']));
+    // Its own workflow: a new advisory must not fail the nightly CI run (the AC 3 resilience streak).
+    expect(ci().jobs['supply-chain'], 'not in ci.yml').toBeUndefined();
+    const wf = parse(readFileSync(join(root, '.github', 'workflows', 'supply-chain.yml'), 'utf8')) as { on: Record<string, unknown>; jobs: Record<string, Job> };
+    expect(Object.keys(wf.on)).toEqual(expect.arrayContaining(['pull_request', 'push', 'schedule']));
+    const job = wf.jobs['scan'];
+    expect(job, 'job scan').toBeDefined();
     expect(job!['timeout-minutes']).toBeGreaterThan(0);
     // The job runs the shared script (the release workflow runs it too).
     expect(script(job!)).toMatch(/--profile build build[\s\S]*bash infra\/release\/sbom-scan\.sh/);
@@ -76,20 +79,29 @@ describe('SBOM and vulnerability scan (M7e, M7 AC 6)', () => {
 
 describe('release workflow (M7e, M7 AC 6)', () => {
   it('the release workflow only drafts, from a tag on main, with SBOMs and the gated scan', () => {
+    type RJob = Job & { permissions?: Record<string, string>; needs?: string | string[]; steps: (Step & { with?: Record<string, unknown> })[] };
     const wf = parse(readFileSync(join(root, '.github', 'workflows', 'release.yml'), 'utf8')) as {
-      on: Record<string, unknown>; permissions: Record<string, string>; jobs: Record<string, Job>;
+      on: Record<string, unknown>; permissions: Record<string, string>; jobs: Record<string, RJob>;
     };
     expect(Object.keys(wf.on)).toEqual(['push']);
     expect(wf.on.push).toEqual({ tags: ['v*'] });
-    expect(wf.permissions).toEqual({ contents: 'write', actions: 'read' });
-    const run = Object.values(wf.jobs).map(script).join('\n');
-    expect(run).toMatch(/git merge-base --is-ancestor "\$GITHUB_SHA" origin\/main/);
-    expect(run).toMatch(/gh run list --workflow ci\.yml --commit "\$GITHUB_SHA"/); // CI passed on that commit
-    expect(run).toMatch(/scripts\/release-check\.mjs/); // tag = every package version, notes exist
-    expect(run).toMatch(/--profile build build[\s\S]*bash infra\/release\/sbom-scan\.sh/);
-    expect(run).toMatch(/gh release create "\$GITHUB_REF_NAME"[^\n]*--draft/);
-    expect(run).toMatch(/--notes-file "docs\/releases\/\$GITHUB_REF_NAME\.md"/);
-    expect(run).not.toMatch(/gh release edit|--draft=false|gh release upload/); // the PO publishes the draft
+    // Nothing gets write access by default; build code never runs with a write token.
+    expect(wf.permissions).toEqual({ contents: 'read' });
+    const { build, draft } = wf.jobs;
+    expect(build?.permissions).toEqual({ contents: 'read', actions: 'read' });
+    expect(draft?.permissions).toEqual({ contents: 'write' });
+    expect(draft?.needs).toBe('build');
+    for (const j of [build!, draft!]) for (const st of j.steps.filter((x) => x.uses?.startsWith('actions/checkout'))) expect(st.with?.['persist-credentials']).toBe(false);
+    const b = script(build!);
+    expect(b).toMatch(/git merge-base --is-ancestor "\$GITHUB_SHA" origin\/main/);
+    expect(b).toMatch(/gh run list --workflow ci\.yml --commit "\$GITHUB_SHA"/); // CI passed on that commit
+    expect(b).toMatch(/scripts\/release-check\.mjs/); // tag = every package version, notes exist
+    expect(b).toMatch(/--profile build build[\s\S]*bash infra\/release\/sbom-scan\.sh/);
+    const d = script(draft!);
+    expect(d).not.toMatch(/pnpm|npm |docker|node /); // the job with write access runs no project or third-party code
+    expect(d).toMatch(/gh release create "\$GITHUB_REF_NAME"[^\n]*--draft/);
+    expect(d).toMatch(/--notes-file "docs\/releases\/\$GITHUB_REF_NAME\.md"/);
+    expect(b + d).not.toMatch(/gh release edit|--draft=false|gh release upload/); // the PO publishes the draft
   });
 
   it('v1.0.0 is ready to tag: every package at 1.0.0 and its notes written', () => {

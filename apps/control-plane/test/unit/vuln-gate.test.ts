@@ -38,7 +38,7 @@ describe('vulnerability gate (M7e)', () => {
     const patched = sbom({ name: 'libkrb5-3', version: '1.20.1-2+deb12u5', source: 'krb5' }, { name: 'openssl', version: '3.0.22-1~deb12u2' }, { name: 'util-linux', version: '1:2.38.1-5+deb12u4' });
     const r = gate({
       image: 'agent-runtime',
-      grype: grype(match('Critical', krb5), match('High', { name: 'openssl', version: '3.0.22', type: 'binary' }), match('High', { name: 'util-linux', version: '2.38.1', type: 'binary' })),
+      grype: grype(match('Critical', krb5), match('High', { name: 'openssl', version: '3.0.22', type: 'binary', path: '/usr/bin/openssl' }), match('High', { name: 'util-linux', version: '2.38.1', type: 'binary', path: '/usr/bin/getopt' })),
       sbom: patched,
       triage: none,
       today,
@@ -80,7 +80,7 @@ describe('vulnerability gate (M7e)', () => {
     }
   });
 
-  const entry = (over: object) => ({ id: 'GHSA-aaaa-bbbb-cccc', images: ['sandbox-node'], package: 'tar', kind: 'not-affected', reason: 'The vulnerable code path is never executed in this image by any platform command.', expires: '2027-03-31', ...over });
+  const entry = (over: object) => ({ id: 'GHSA-aaaa-bbbb-cccc', images: ['sandbox-node'], package: 'tar', kind: 'not-affected', reason: 'The vulnerable code path is never executed in this image by any platform command.', expires: '2027-03-20', ...over });
   const tarHigh = grype(match('High', { name: 'tar', version: '7.5.22', type: 'npm' }, 'GHSA-aaaa-bbbb-cccc'));
 
   it('a triage entry resolves its finding only for the images it names', () => {
@@ -99,6 +99,21 @@ describe('vulnerability gate (M7e)', () => {
     // Another package with the same advisory id is not covered.
     const other = gate({ image: 'sandbox-node', grype: grype(match('High', { name: 'minizlib', version: '1', type: 'npm' }, 'GHSA-aaaa-bbbb-cccc')), sbom: sbom(), triage: { entries: [{ ...rest, ids: ['GHSA-aaaa-bbbb-cccc'] }] }, today });
     expect(other.blocking).toHaveLength(1);
+  });
+
+  it('a vendored copy in a non-system path is never a Debian duplicate, even at the same version', () => {
+    const patched = sbom({ name: 'libkrb5-3', version: '1.20.1-2+deb12u5', source: 'krb5' });
+    for (const path of ['/opt/vendor/lib/libkrb5.so.3', '/usr/local/lib/libkrb5.so.3', '/venv/lib/python3.12/site-packages/x/libkrb5.so.3', '/app/node_modules/x/libkrb5.so.3']) {
+      const r = gate({ image: 'agent-runtime', grype: grype(match('Critical', { ...krb5, path })), sbom: patched, triage: none, today });
+      expect(r.blocking, path).toHaveLength(1);
+    }
+  });
+
+  it('a triage entry expiring more than 92 days ahead blocks', () => {
+    const r = gate({ image: 'sandbox-node', grype: tarHigh, sbom: sbom(), triage: { entries: [entry({ expires: '2027-03-31' })] }, today });
+    expect(r.blocking).toHaveLength(1);
+    expect(r.blocking[0].why).toMatch(/92 days/);
+    expect(gate({ image: 'sandbox-node', grype: tarHigh, sbom: sbom(), triage: { entries: [entry({ expires: '2027-03-25' })] }, today }).blocking).toEqual([]);
   });
 
   it('an expired triage entry blocks', () => {

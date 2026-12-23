@@ -2,22 +2,25 @@ name: release
 
 # M7e (M7 AC 6): a vX.Y.Z tag on main drafts a GitHub release: notes from docs/releases/<tag>.md, an SBOM and the
 # gated vulnerability scan of every image built from that commit. The PO reviews and publishes the draft
-# (docs/runbooks/release.md); this workflow never publishes.
+# (docs/runbooks/release.md); this workflow never publishes. The images are built and scanned with a read-only token;
+# only the last job, which runs no project or third-party code, may write.
 on:
   push:
     tags: ['v*']
 
 permissions:
-  contents: write
-  actions: read
+  contents: read
 
 jobs:
-  draft:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
-        with: { fetch-depth: 0 }
+        with: { fetch-depth: 0, persist-credentials: false }
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with: { node-version: 24, cache: pnpm }
@@ -34,11 +37,32 @@ jobs:
       - run: node scripts/init-secrets.mjs
       - run: docker compose -f infra/compose/docker-compose.yml --profile build build
       - run: bash infra/release/sbom-scan.sh "$RUNNER_TEMP/sbom"
+      - name: Release assets (one flat directory)
+        run: |
+          mkdir -p "$RUNNER_TEMP/assets"
+          cp "$RUNNER_TEMP"/sbom/*.spdx.json "$RUNNER_TEMP"/sbom/*.gate.md "$RUNNER_TEMP/assets/"
+          tar -czf "$RUNNER_TEMP/assets/sbom-and-scans-$GITHUB_REF_NAME.tar.gz" -C "$RUNNER_TEMP" sbom
+      - uses: actions/upload-artifact@v5
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/assets
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false, sparse-checkout: docs/releases }
+      - uses: actions/download-artifact@v5
+        with: { name: release-assets, path: assets }
       - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          tar -czf "$RUNNER_TEMP/sbom-and-scans-$GITHUB_REF_NAME.tar.gz" -C "$RUNNER_TEMP" sbom
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Aether Engineering $GITHUB_REF_NAME" \
-            --notes-file "docs/releases/$GITHUB_REF_NAME.md" \
-            "$RUNNER_TEMP"/sbom/*.spdx.json "$RUNNER_TEMP"/sbom/*.gate.md "$RUNNER_TEMP/sbom-and-scans-$GITHUB_REF_NAME.tar.gz"
+            --notes-file "docs/releases/$GITHUB_REF_NAME.md" assets/*

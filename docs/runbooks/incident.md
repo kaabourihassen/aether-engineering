@@ -1,6 +1,6 @@
 # Incident response
 
-How to respond when something goes wrong with a running Aether deployment: an agent doing something it shouldn't, a suspected leaked secret, a broken audit chain, data loss, or the platform being down. Commands assume the compose project `aether`:
+How to respond when something goes wrong with a running Aether deployment: an agent doing something it shouldn't, a suspected leaked secret, a broken audit chain, data loss, or the platform being down. Run the commands from the repository root; they assume the compose project `aether`:
 
 ```sh
 C="docker compose -p aether -f infra/compose/docker-compose.yml"
@@ -23,8 +23,8 @@ C="docker compose -p aether -f infra/compose/docker-compose.yml"
 2. **Keep the evidence.** Don't delete containers, volumes or the database. Save the logs before any restart:
 
    ```sh
-   mkdir -p incident-$(date -u +%Y%m%dT%H%M%SZ) && cd "$_"
-   for s in control-plane agent-runtime executor egress-proxy postgres redis backup; do $C logs --no-color --timestamps "$s" > "$s.log" 2>&1; done
+   d="incident-$(date -u +%Y%m%dT%H%M%SZ)" && mkdir -p "$d"
+   for s in control-plane agent-runtime executor egress-proxy postgres redis backup; do $C logs --no-color --timestamps "$s" > "$d/$s.log" 2>&1; done
    ```
 
    The traces are in Jaeger (http://127.0.0.1:16686), but kept in memory only: export what you need before restarting it.

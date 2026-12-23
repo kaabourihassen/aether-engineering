@@ -11,12 +11,12 @@ A release is a `vX.Y.Z` tag on `main`. The `release` workflow (`.github/workflow
 
    Then run `uv lock`.
 2. Write the notes in `docs/releases/vX.Y.Z.md`: what changed, what the user must do (migrations, new secrets, changed configuration), and the known limitations.
-3. Check the scan. In the pull request's CI, job `supply-chain` must pass. Its summary shows each image's gate table.
+3. Check the scan. In the pull request, the `supply-chain` workflow must pass. Its summary shows each image's gate table.
    - A blocking finding that has a fix: update the image (base digest, package, tool lockfile).
    - A finding that can't be fixed: add an entry to `docs/security/vuln-triage.yaml`.
      - `kind: not-affected`, with the reason the vulnerable code is not reachable; or
      - `kind: accepted-risk`, which needs the PO's `signoff`.
-     - Every entry has an `expires` date of at most three months.
+     - Every entry has an `expires` date at most 92 days ahead; the gate refuses a later one.
 4. Merge the pull request once CI is green and it has been reviewed.
 
 ## 2. Tag

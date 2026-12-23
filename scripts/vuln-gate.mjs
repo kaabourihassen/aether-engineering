@@ -20,6 +20,10 @@ const BLOCKING = new Set(['Critical', 'High']);
 const OS_PACKAGES = new Set(['deb', 'apk']);
 const NO_DISTRO_FIX = new Set(['not-fixed', 'wont-fix']);
 const SIGNOFF = /^.+, \d{4}-\d{2}-\d{2}$/;
+const MAX_TRIAGE_DAYS = 92;
+// A Debian duplicate must sit where dpkg installs: a copy under /usr/local, /opt, a venv or node_modules is vendored.
+const SYSTEM_PATH = /^\/(usr\/)?(lib|lib64|libexec|bin|sbin)\//;
+const VENDORED = /^\/usr\/local\/|\/site-packages\/|\/node_modules\//;
 
 /** "1:2.38.1-5+deb12u4" → "2.38.1": drop the epoch and the Debian revision. */
 const upstream = (v) => v.replace(/^\d+:/, '').replace(/-[^-]*$/, '');
@@ -27,6 +31,8 @@ const upstream = (v) => v.replace(/^\d+:/, '').replace(/-[^-]*$/, '');
 function triageProblem(e, today) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(e.expires ?? ''))) return 'triage entry has no expires date';
   if (String(e.expires) < today) return `triage entry expired on ${e.expires}`;
+  const days = (Date.parse(String(e.expires)) - Date.parse(today)) / 86_400_000;
+  if (days > MAX_TRIAGE_DAYS) return `triage entry expires ${e.expires}, more than ${MAX_TRIAGE_DAYS} days ahead`;
   if (e.kind === 'not-affected') return String(e.reason ?? '').trim().length >= 40 ? null : 'not-affected needs a reason (40+ characters)';
   if (e.kind === 'accepted-risk') return SIGNOFF.test(String(e.signoff ?? '')) ? null : 'accepted-risk needs the PO signoff ("<name>, <YYYY-MM-DD>")';
   return `unknown triage kind ${e.kind}`;
@@ -47,7 +53,7 @@ export function gate({ image, grype, sbom, triage, today }) {
       out.unfixed.push({ ...f, why: `the distribution has no fix (${m.vulnerability.fix.state})` });
       continue;
     }
-    if (f.type === 'binary' && debs.some((d) => (d.metadata?.source || d.name) === f.name && upstream(d.version) === f.version)) {
+    if (f.type === 'binary' && SYSTEM_PATH.test(f.path) && !VENDORED.test(f.path) && debs.some((d) => (d.metadata?.source || d.name) === f.name && upstream(d.version) === f.version)) {
       out.duplicates.push(f);
       continue;
     }

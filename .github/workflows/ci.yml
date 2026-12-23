@@ -170,33 +170,6 @@ jobs:
       - if: failure()
         run: docker compose -f infra/compose/docker-compose.yml logs control-plane dashboard
 
-  # M7 AC 5 (IN-123): every platform secret rotated with infra/rotate/rotate.sh on a live stack (control plane, agent
-  # runtime, executor), as docs/runbooks/secret-rotation.md says; throwaway secrets, outside the repository.
-  # M7e (M7 AC 6, doc 13 TH11): an SBOM of every image the platform builds, and a vulnerability scan whose HIGH and
-  # CRITICAL findings block unless fixed, triaged (docs/security/vuln-triage.yaml) or verified Debian duplicates
-  # (scripts/vuln-gate.mjs). The SBOMs, full reports and gate tables are kept as the run's artifact.
-  supply-chain:
-    needs: [node, python]
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v7
-        with: { node-version: 24, cache: pnpm }
-      - run: pnpm install --frozen-lockfile # the gate reads its triage file with the control plane's yaml package
-      - run: node scripts/init-secrets.mjs
-      - run: docker compose -f infra/compose/docker-compose.yml --profile build build
-      - run: bash infra/release/sbom-scan.sh "$RUNNER_TEMP/sbom"
-      - if: always()
-        uses: actions/upload-artifact@v5
-        with:
-          name: sbom-and-scans
-          path: ${{ runner.temp }}/sbom
-          if-no-files-found: error
-
-  # M7e (M7 scope "performance baseline"): read-route latency and echo-run turnaround on a live stack, the echo agent
-  # only (no LLM). Each figure must stay under 10x its first measured p95 (docs/testing/performance-baseline.json).
   performance-baseline:
     needs: [node, python]
     runs-on: ubuntu-latest
@@ -228,6 +201,10 @@ jobs:
       - if: failure()
         run: docker compose -f infra/compose/docker-compose.yml logs --tail 200 control-plane agent-runtime
 
+  # M7 AC 5 (IN-123): every platform secret rotated with infra/rotate/rotate.sh on a live stack (control plane, agent
+  # runtime, executor), as docs/runbooks/secret-rotation.md says; throwaway secrets, outside the repository.
+  # M7e (M7 scope "performance baseline"): read-route latency and echo-run turnaround on a live stack, the echo agent
+  # only (no LLM). Each figure must stay under 10x its first measured p95 (docs/testing/performance-baseline.json).
   rotation-drill:
     needs: [node, python]
     runs-on: ubuntu-latest

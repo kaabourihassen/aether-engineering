@@ -1,7 +1,7 @@
 # M7e (M7 AC 6): HIGH and CRITICAL findings the vulnerability gate (scripts/vuln-gate.mjs) accepts, per image.
 # kind: not-affected (the vulnerable code is not reachable; reason required) or accepted-risk (the PO signs it:
-# signoff "<name>, <YYYY-MM-DD>", or "pending" until then, which still blocks). Every entry expires (at most three
-# months): re-check it then. An entry covers its ids for its package in its images only.
+# signoff "<name>, <YYYY-MM-DD>", or "pending" until then, which still blocks). Every entry expires at most 92 days
+# ahead (the gate refuses a later date): re-check it then. An entry covers its ids for its package in its images only.
 # Binary-classifier matches that duplicate a patched Debian package need no entry; the gate checks those itself.
 entries:
   - ids: [GHSA-qx49-fqc8-xw99]
@@ -12,17 +12,20 @@ entries:
       The advisory is in the MCP Python SDK's OAuth client. mcp 1.29.0 is pinned exactly by semgrep 1.190.0 (its venv,
       /opt/semgrep, isolated from the executor's) and used only by `semgrep mcp`. The executor runs `semgrep scan` only
       (services/executor/src/aether_executor/scanners.py), so no MCP client or OAuth flow ever runs.
-    expires: 2027-03-31
+    expires: 2027-03-23
 
   - ids: [GHSA-fc4x-77cm-c82f]
     package: promzard
     images: [sandbox-node, sandbox-polyglot]
-    kind: not-affected
+    kind: accepted-risk
     reason: >-
-      promzard is bundled with npm and only runs for `npm init` prompt files. The sandbox command policy
-      (services/executor/src/aether_executor/command_policy.py) lets npm run only `npm ci` (install), `npm run
-      <package.json script>` and `npm test`, so `npm init` can never run in a sandbox.
-    expires: 2027-03-31
+      promzard is bundled with npm and runs for `npm init` prompt files. The command policy does not allow `npm init`
+      directly, but code in the sandbox can still reach it (`node` takes any arguments, and package.json scripts are
+      written in the sandbox), so this is accepted, not "not affected": the injection runs code with the sandbox's
+      own powers (read-only root filesystem, no capabilities, only the task's worktree writable, network limited to the
+      registries), which any test or script run there already has.
+    signoff: pending
+    expires: 2027-03-23
 
   - ids: [GHSA-25mm-r35j-6hgm, GHSA-343g-5v7x-x325, GHSA-3wwj-8j6r-q339, GHSA-4pf9-5fpx-xmr6, GHSA-5qxq-cgm8-6j7r,
           GHSA-6wwr-g865-f46r, GHSA-72fp-85cc-g945, GHSA-7c32-79xj-j3jp, GHSA-9239-v992-p74f, GHSA-98v3-7xjr-fg83,
@@ -40,4 +43,4 @@ entries:
       tested before any merge. So these add no capability an install does not already have. Re-check when npm ships tar
       8 (Renovate bumps the node base image).
     signoff: pending
-    expires: 2027-03-31
+    expires: 2027-03-23
