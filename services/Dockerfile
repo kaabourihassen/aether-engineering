@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 # Shared image recipe for the Python services. Build context: repository root.
 #   docker build -f services/Dockerfile --build-arg PACKAGE=aether-agent-runtime --build-arg ENTRYPOINT=aether-runtime \
 #                --build-arg WITH_CLAUDE_CODE=1 .
@@ -6,7 +6,7 @@
 #                --build-arg APT_PACKAGES=git --build-arg WITH_GITLEAKS=1 --build-arg WITH_SCANNERS=1 .
 #   docker build -f services/Dockerfile --build-arg PACKAGE=aether-egress        --build-arg ENTRYPOINT=aether-egress .
 FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS build
-COPY --from=ghcr.io/astral-sh/uv:0.11.16 /uv /bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.11.16@sha256:440fd6477af86a2f1b38080c539f1672cd22acb1b1a47e321dba5158ab08864d /uv /bin/uv
 ARG PACKAGE
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 # The venv must live at the same path in both stages (console-script shebangs are absolute).
@@ -40,7 +40,7 @@ RUN set -eu; \
 # checksums; semgrep is pinned on PyPI and installed in its own venv, so its dependencies never meet the executor's.
 # Only images built with WITH_SCANNERS=1 (the executor) install them.
 FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS scanners
-COPY --from=ghcr.io/astral-sh/uv:0.11.16 /uv /bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.11.16@sha256:440fd6477af86a2f1b38080c539f1672cd22acb1b1a47e321dba5158ab08864d /uv /bin/uv
 ARG TARGETARCH
 ARG OSV_SCANNER_VERSION=2.8.1
 ARG OSV_SCANNER_SHA256_AMD64=57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f

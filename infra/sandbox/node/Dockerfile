@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 # Sandbox image "node" (IN-46): Node.js 24 for JavaScript/TypeScript repositories. Runs as uid 10001 with a
 # read-only root filesystem; /workspace is the task worktree (a subpath of the aether-data volume).
 FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202

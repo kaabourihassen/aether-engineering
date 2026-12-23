@@ -12,7 +12,7 @@ const dockerfiles = (dir: string): string[] =>
   });
 
 describe('image pins (doc 13 TH11)', () => {
-  it('every platform and sandbox image is pinned by digest', () => {
+  it('every platform and sandbox image is pinned by digest (FROM, COPY --from, mounts and the syntax frontend)', () => {
     const files = dockerfiles(root);
     expect(files.length).toBeGreaterThan(3);
     const unpinned: string[] = [];
@@ -22,6 +22,16 @@ describe('image pins (doc 13 TH11)', () => {
       for (const m of text.matchAll(/^FROM\s+(?:--platform=\S+\s+)?(\S+)/gim)) {
         const image = m[1]!;
         if (stages.has(image.toLowerCase())) continue; // a reference to an earlier stage
+        if (!/@sha256:[0-9a-f]{64}$/.test(image)) unpinned.push(`${relative(root, file)}: ${image}`);
+      }
+      // Images pulled outside FROM: `COPY --from=<image>`, `--mount=...from=<image>` and the BuildKit `# syntax=` frontend.
+      const pulled = [
+        ...[...text.matchAll(/--from=(\S+)/g)].map((m) => m[1]!),
+        ...[...text.matchAll(/--mount=\S*\bfrom=([^,\s]+)/g)].map((m) => m[1]!),
+        ...[...text.matchAll(/^#\s*syntax=(\S+)/gm)].map((m) => m[1]!),
+      ];
+      for (const image of pulled) {
+        if (stages.has(image.toLowerCase())) continue;
         if (!/@sha256:[0-9a-f]{64}$/.test(image)) unpinned.push(`${relative(root, file)}: ${image}`);
       }
     }

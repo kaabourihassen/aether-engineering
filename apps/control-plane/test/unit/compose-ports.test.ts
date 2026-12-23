@@ -41,4 +41,17 @@ describe('published ports (doc 13 TH9: localhost binding)', () => {
     expect(seen).toBeGreaterThan(0);
     expect(offenders).toEqual([]);
   });
+
+  // The Docker-facing services: no host port, no host networking (pentest-2026-12: no live probe can see them in CI).
+  it('the executor, egress proxy and Docker socket proxy publish no port and none uses host networking', () => {
+    const found: string[] = [];
+    for (const f of files) {
+      const doc = parse(readFileSync(join(dir, f), 'utf8')) as { services?: Record<string, { ports?: Port[]; network_mode?: string }> } | null;
+      for (const [name, svc] of Object.entries(doc?.services ?? {})) {
+        if (svc.network_mode === 'host') found.push(`${f} ${name}: network_mode host`);
+        if (['executor', 'egress-proxy', 'docker-socket-proxy'].includes(name) && svc.ports?.length) found.push(`${f} ${name}: ports ${JSON.stringify(svc.ports)}`);
+      }
+    }
+    expect(found).toEqual([]);
+  });
 });

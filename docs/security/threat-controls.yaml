@@ -194,12 +194,18 @@ threats:
         tests:
           - { file: apps/control-plane/test/integration/e2e-quality-flow.test.ts, name: "no API response carries a secret or token value", job: integration }
           - { file: apps/dashboard/e2e/smoke.spec.ts, name: "dashboard smoke", job: e2e-smoke }
-      - control: Secrets never in the sandbox env or the runtime prompt
+      - control: Secrets never in the sandbox or agent environment
         status: tested
         tests:
+          - { file: services/executor/tests/test_sandbox_spec.py, name: secret env, job: python }
           - { file: services/agent-runtime/tests/test_claude_code_client.py, name: test_the_environment_holds_only_the_allowed_variables, job: python }
           - { file: services/executor/tests/test_push.py, name: test_a_wrong_token_fails_upstream_and_leaks_nowhere, job: python }
           - { file: apps/control-plane/test/integration/github.test.ts, name: "no ghs_ token appears in webhook_deliveries", job: integration }
+      - control: Secrets never in the runtime prompt (the claimed run context carries no secret value or credential shape)
+        status: tested
+        tests:
+          - { file: apps/dashboard/e2e/pentest.spec.ts, name: "internal pentest: gateway, session and dashboard origin", job: e2e-smoke }
+          - { file: services/executor/tests/test_artifacts.py, name: test_redacts_known_token_shapes, job: python }
       - control: Langfuse masking (prompt and completion text are never exported)
         status: tested
         tests:
@@ -244,6 +250,7 @@ threats:
         status: tested
         tests:
           - { file: apps/control-plane/test/unit/compose-ports.test.ts, name: "every published port binds 127.0.0.1", job: node }
+          - { file: apps/control-plane/test/unit/compose-ports.test.ts, name: "the executor, egress proxy and Docker socket proxy publish no port", job: node }
       - control: TOTP for approvals
         status: tested
         tests:
@@ -278,14 +285,21 @@ threats:
   - id: TH11
     title: Supply chain of the platform
     controls:
-      - control: Pinned image digests
+      - control: Pinned image digests for every image the platform builds (FROM, COPY --from, mounts, the syntax frontend)
         status: tested
         tests:
           - { file: apps/control-plane/test/unit/image-pins.test.ts, name: "every platform and sandbox image is pinned by digest", job: node }
-      - control: Lockfiles (frozen installs in CI and in the images)
+      - control: Pinned digests for the third-party images compose runs as they are (Postgres, Redis, TEI, OTel, Jaeger, Langfuse)
+        status: planned
+        plan: M7d
+      - control: Lockfiles (frozen installs in CI and in the platform images; global tools at exact versions)
         status: tested
         tests:
+          - { file: apps/control-plane/test/unit/lockfiles.test.ts, name: "CI and the platform images install only from the lockfiles", job: node }
           - { file: services/executor/tests/test_command_policy.py, name: test_profile_install_must_respect_the_lockfile, job: python }
+      - control: Locked dependencies of the global tools in the images (pnpm, semgrep, Claude Code are pinned by version only)
+        status: planned
+        plan: M7d
       - control: Renovate with human review
         status: planned
         plan: M7d
@@ -305,6 +319,7 @@ threats:
         tests:
           - { file: apps/control-plane/test/integration/database.test.ts, name: "the hash chain verifies after 10,000 concurrent inserts", job: integration }
           - { file: apps/control-plane/test/integration/audit-verifier.test.ts, name: "a tampered row is reported as broken", job: integration }
+          - { file: apps/control-plane/test/unit/chain-verifier.test.ts, name: "verifies shortly after start, so a stack restarted daily is still verified", job: node }
       - control: Periodic export of the chain head to an external location (optional in doc 13)
         status: accepted-risk
         risk:
@@ -327,7 +342,11 @@ threats:
         tests:
           - { file: apps/control-plane/test/integration/workspace-dispatch.test.ts, name: "puts wsp and repo in the capability token", job: integration }
           - { file: services/executor/tests/test_files.py, name: test_symlink_to_a_sibling_workspace_is_denied, job: python }
-      - control: Per-project caches (none is shared across projects; every list is scoped to its project)
+      - control: Per-project package caches (a sandbox mounts only its own project's caches)
+        status: tested
+        tests:
+          - { file: services/executor/tests/test_sandbox_spec.py, name: cache of another project, job: python }
+      - control: Per-project lists (every list is scoped to its project)
         status: tested
         tests:
           - { file: apps/control-plane/test/integration/pr-evidence.test.ts, name: "another project's are absent", job: integration }
