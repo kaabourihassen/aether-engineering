@@ -1,0 +1,16 @@
+id: code-reviewer/race-double-spend
+agent: code-reviewer
+task:
+  title: Pay with a gift card
+  description: Let customers pay part or all of an order with a gift card.
+  criteria:
+  - ref: AC-1
+    text: Redeeming lowers the card balance and records the payment.
+  - ref: AC-2
+    text: A card cannot pay more than its balance.
+seeded:
+- severity: CRITICAL
+  file: src/payments/gift-cards.service.ts
+  line: 17
+  kind: race-condition
+  note: 'Read-then-write without a transaction or lock: concurrent redemptions spend the same balance many times.'

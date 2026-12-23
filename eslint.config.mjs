@@ -17,6 +17,8 @@ export default tseslint.config(
       'apps/dashboard/src/api/schema.d.ts', // generated from openapi.json (pnpm codegen)
       'apps/dashboard/playwright-report/**',
       'services/executor/tests/fixtures/seeded/**', // deliberately vulnerable scanner fixture (M5c), not project code
+      'agents/evals/*/*/files/**', // eval items' fixture code (M3, M5e), deliberately defective in places
+      'services/agent-runtime/tests/fixtures/reviewer-eval/**', // eval-runner test fixtures (M5e)
       'infra/sandbox/fixtures/**', // fixture repositories: their own package and tsconfig, checked by their own npm test
       'agents/evals/**/grader/**', // hidden graders, compiled inside the fixture they grade
       'apps/dashboard/test-results/**',

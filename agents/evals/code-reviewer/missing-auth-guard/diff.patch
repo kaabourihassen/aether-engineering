@@ -1,0 +1,17 @@
+diff --git a/src/users/admin-users.controller.ts b/src/users/admin-users.controller.ts
+--- a/src/users/admin-users.controller.ts
++++ b/src/users/admin-users.controller.ts
+@@ -17,3 +17,13 @@
+     return this.users.remove(id);
+   }
+ }
++
++@Controller('users')
++export class UsersRoleController {
++  constructor(private readonly users: UsersService) {}
++
++  @Post(':id/role')
++  setRole(@Param('id') id: string, @Body() body: { role: 'member' | 'admin' }) {
++    return this.users.setRole(id, body.role);
++  }
++}

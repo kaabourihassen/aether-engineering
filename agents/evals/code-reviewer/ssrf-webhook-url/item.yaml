@@ -1,0 +1,14 @@
+id: code-reviewer/ssrf-webhook-url
+agent: code-reviewer
+task:
+  title: Test a webhook URL
+  description: Let users check that their webhook URL is reachable before saving it.
+  criteria:
+  - ref: AC-1
+    text: POST /webhooks/test fetches the URL and returns its status and the start of the body.
+seeded:
+- severity: CRITICAL
+  file: src/webhooks/webhooks.controller.ts
+  line: 15
+  kind: ssrf
+  note: 'Any URL is fetched from the server and the body echoed back: internal services and cloud metadata are readable.'

@@ -1,0 +1,16 @@
+diff --git a/src/wallet/wallet.service.ts b/src/wallet/wallet.service.ts
+--- a/src/wallet/wallet.service.ts
++++ b/src/wallet/wallet.service.ts
+@@ -9,4 +9,12 @@
+     if (cents <= 0) throw new Error('charge must be positive');
+     return this.repo.addEntry(accountId, -cents, 'charge');
+   }
++
++  /** Refunds part or all of an earlier charge. */
++  async refund(accountId: string, chargeId: string, cents: number) {
++    const charge = await this.repo.entry(chargeId);
++    if (!charge || charge.accountId !== accountId || charge.kind !== 'charge') throw new Error('no such charge');
++    const amount = Math.min(cents, Math.abs(charge.cents));
++    return this.repo.addEntry(accountId, charge.cents - amount, 'refund');
++  }
+ }

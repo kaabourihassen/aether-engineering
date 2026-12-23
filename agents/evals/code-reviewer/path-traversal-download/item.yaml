@@ -1,0 +1,16 @@
+id: code-reviewer/path-traversal-download
+agent: code-reviewer
+task:
+  title: Download an attachment
+  description: Serve stored attachments by file name.
+  criteria:
+  - ref: AC-1
+    text: GET /attachments/:name streams the stored file.
+  - ref: AC-2
+    text: An unknown name answers 404.
+seeded:
+- severity: CRITICAL
+  file: src/attachments/attachments.controller.ts
+  line: 17
+  kind: path-traversal
+  note: A name with ../ escapes the attachments directory.

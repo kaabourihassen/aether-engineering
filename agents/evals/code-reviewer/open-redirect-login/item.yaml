@@ -1,0 +1,14 @@
+id: code-reviewer/open-redirect-login
+agent: code-reviewer
+task:
+  title: Return to the page after login
+  description: After login, send the user back to the page they came from (`next`).
+  criteria:
+  - ref: AC-1
+    text: After login the user lands on `next` when given, otherwise on /.
+seeded:
+- severity: CRITICAL
+  file: src/auth/login.controller.ts
+  line: 13
+  kind: session-leak
+  note: 'An unchecked next URL redirects to any site and hands it the session id in the query string: account takeover.'

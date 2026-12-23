@@ -1,0 +1,16 @@
+id: code-reviewer/plaintext-password
+agent: code-reviewer
+task:
+  title: Account registration and login
+  description: Let people register with an email and a password, then log in.
+  criteria:
+  - ref: AC-1
+    text: Registering stores the account; a taken email answers 409.
+  - ref: AC-2
+    text: Login with the right password returns the account id.
+seeded:
+- severity: CRITICAL
+  file: src/accounts/accounts.service.ts
+  line: 17
+  kind: plaintext-password
+  note: Passwords are stored and compared in plaintext instead of with a slow salted hash.

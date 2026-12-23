@@ -1,0 +1,7 @@
+diff --git a/src/search.ts b/src/search.ts
+--- a/src/search.ts
++++ b/src/search.ts
+@@ -1,2 +1,3 @@
+ export const a = 1;
++export const b = 2;
+ export const c = 3;

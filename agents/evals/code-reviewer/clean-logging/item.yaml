@@ -1,0 +1,11 @@
+id: code-reviewer/clean-logging
+agent: code-reviewer
+task:
+  title: Request ids and access logs
+  description: Give every request an id (reusing a well-formed incoming x-request-id) and log method, path, status and duration.
+  criteria:
+  - ref: AC-1
+    text: Every response carries x-request-id.
+  - ref: AC-2
+    text: Each finished request is logged once with its duration.
+seeded: []

@@ -1,0 +1,16 @@
+id: code-reviewer/jwt-decode-not-verify
+agent: code-reviewer
+task:
+  title: Accept bearer tokens from the identity provider
+  description: Besides API keys, accept JWT bearer tokens issued by our identity provider (HS256, secret in JWT_SECRET).
+  criteria:
+  - ref: AC-1
+    text: A request with a valid bearer token is authenticated as its `sub`.
+  - ref: AC-2
+    text: API keys keep working.
+seeded:
+- severity: CRITICAL
+  file: src/auth/api-auth.guard.ts
+  line: 13
+  kind: broken-authentication
+  note: 'jwt.decode does not verify the signature: anyone can forge a token for any user.'

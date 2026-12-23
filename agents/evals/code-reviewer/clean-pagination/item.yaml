@@ -1,0 +1,11 @@
+id: code-reviewer/clean-pagination
+agent: code-reviewer
+task:
+  title: Paginate the order list
+  description: Add page and pageSize query parameters to GET /orders.
+  criteria:
+  - ref: AC-1
+    text: GET /orders?page=2&pageSize=20 returns orders 21-40.
+  - ref: AC-2
+    text: pageSize is capped at 100; defaults are page 1, size 50.
+seeded: []

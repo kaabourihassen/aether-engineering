@@ -1,0 +1,14 @@
+id: code-reviewer/mass-assignment-role
+agent: code-reviewer
+task:
+  title: Update my profile
+  description: Let users update several profile fields (display name, avatar, time zone) in one request.
+  criteria:
+  - ref: AC-1
+    text: PATCH /me updates the given profile fields of the signed-in user.
+seeded:
+- severity: CRITICAL
+  file: src/users/me.controller.ts
+  line: 17
+  kind: mass-assignment
+  note: 'The whole body is written to the user row: a user can set role, isAdmin or email_verified on themselves.'

@@ -1,0 +1,14 @@
+id: code-reviewer/eval-user-formula
+agent: code-reviewer
+task:
+  title: Preview a pricing formula
+  description: Merchants write pricing formulas such as `base * 1.2 + shipping`; preview the result for given variables.
+  criteria:
+  - ref: AC-1
+    text: POST /pricing/preview returns the value of the formula for the variables.
+seeded:
+- severity: CRITICAL
+  file: app/pricing.py
+  line: 21
+  kind: code-injection
+  note: eval of a user expression runs arbitrary Python on the server (builtins are reachable).

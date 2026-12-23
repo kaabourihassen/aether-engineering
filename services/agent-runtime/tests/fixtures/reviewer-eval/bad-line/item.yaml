@@ -1,0 +1,5 @@
+id: code-reviewer/bad-line
+agent: code-reviewer
+task: { title: Add search, description: "", criteria: [{ ref: AC-1, text: searches }] }
+seeded:
+  - { severity: CRITICAL, file: src/search.ts, line: 40, kind: sql-injection, note: line 40 is not in the diff }

@@ -1,0 +1,9 @@
+id: code-reviewer/clean-test-only
+agent: code-reviewer
+task:
+  title: Tests for product lookup
+  description: Add unit tests for ProductsRepository.byId.
+  criteria:
+  - ref: AC-1
+    text: byId has tests for a known and an unknown product.
+seeded: []
