@@ -1,0 +1,5 @@
+# M7e (M7 AC 6): HIGH and CRITICAL findings the vulnerability gate (scripts/vuln-gate.mjs) accepts, per image.
+# kind: not-affected (the vulnerable code is not reachable; reason required) or accepted-risk (the PO signs it:
+# signoff "<name>, <YYYY-MM-DD>", or "pending" until then, which still blocks). Every entry expires: re-check it then.
+# Binary-classifier matches that duplicate a patched Debian package need no entry; the gate checks those itself.
+entries: []
