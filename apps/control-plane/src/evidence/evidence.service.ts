@@ -12,19 +12,20 @@ import { verifyEvidenceSignature } from './signature.js';
 /** Stores executor-signed test runs (doc 11 §8, TH6): verified, bound to the workspace's task, kept with the signed record. */
 @Injectable()
 export class EvidenceService {
-  private readonly key: Buffer;
+  /** The current key and, during a rotation (M7d), the previous one: records signed before the executor restarted. */
+  private readonly keys: Buffer[];
 
   constructor(
     @Inject(DB) private readonly db: Db,
     @Inject(APP_CONFIG) config: AppConfig,
     private readonly audit: AuditService,
   ) {
-    this.key = Buffer.from(config.evidenceSigningKey, 'utf8');
+    this.keys = [config.evidenceSigningKey, config.evidenceSigningKeyPrevious].filter((k): k is string => Boolean(k)).map((k) => Buffer.from(k, 'utf8'));
   }
 
   /** Returns whether the record was newly stored (false: an identical replay). */
   async recordTestRun(record: TestRunRecord): Promise<{ id: string; created: boolean }> {
-    if (!verifyEvidenceSignature(this.key, record)) {
+    if (!this.keys.some((k) => verifyEvidenceSignature(k, record))) {
       throw new ProblemException(401, 'EVIDENCE_SIGNATURE_INVALID', 'Evidence signature invalid', 'the record does not match its executor signature');
     }
     return this.db.transaction(async (tx) => {
@@ -72,7 +73,7 @@ export class EvidenceService {
 
   /** M5c (IN-102): a signed scanner run, bound to the workspace's task like a test run, with its report artifact. */
   async recordScannerRun(record: ScannerRunRecord): Promise<{ id: string; created: boolean }> {
-    if (!verifyEvidenceSignature(this.key, record)) {
+    if (!this.keys.some((k) => verifyEvidenceSignature(k, record))) {
       throw new ProblemException(401, 'EVIDENCE_SIGNATURE_INVALID', 'Evidence signature invalid', 'the record does not match its executor signature');
     }
     return this.db.transaction(async (tx) => {

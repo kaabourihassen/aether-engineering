@@ -23,6 +23,7 @@ export function createPool(config: AppConfig): Pool {
     user: config.DB_USER,
     password: config.dbPassword,
     max: config.DB_POOL_MAX,
+    connectionTimeoutMillis: config.DB_CONNECT_TIMEOUT_MS,
     application_name: 'aether-control-plane',
   });
   // An idle client can be terminated by the server (restart, failover: 57P01). pg reports it as a Pool 'error' event,

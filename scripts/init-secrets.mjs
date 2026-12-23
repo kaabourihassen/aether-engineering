@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Generates the local secrets used by docker compose (infra/compose/secrets/*). Idempotent: existing files are kept
- * unless --force is given (rotating a DB password requires a migration re-run; see docs/runbooks).
+ * unless --force is given (never use --force to rotate: docs/runbooks/secret-rotation.md, `infra/rotate/rotate.sh`).
+ * `AETHER_SECRETS_DIR` writes them elsewhere (the rotation drill's throwaway secrets).
  *
  * Directory mode 0700 protects the files from other host users; files are 0644 because Compose bind-mounts them with
  * host permissions and the containers run as non-root users.
@@ -11,7 +12,9 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const dir = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'infra', 'compose', 'secrets');
+const dir = process.env.AETHER_SECRETS_DIR
+  ? resolve(process.env.AETHER_SECRETS_DIR)
+  : resolve(dirname(fileURLToPath(import.meta.url)), '..', 'infra', 'compose', 'secrets');
 const force = process.argv.includes('--force');
 
 const generators = {
@@ -47,6 +50,9 @@ const placeholders = {
   github_app_private_key: 'save your GitHub App private key (.pem) as this file and set GITHUB_APP_ID (docs/github-app.md)',
 };
 
+// M7d (IN-123): the value being replaced while a rotation is under way; empty otherwise. Only rotate.sh writes them.
+const previous = ['kek_previous', 'token_signing_key_previous', 'evidence_signing_key_previous', 'github_webhook_secret_previous'];
+
 mkdirSync(dir, { recursive: true });
 if (process.platform !== 'win32') chmodSync(dir, 0o700);
 for (const [name, gen] of Object.entries(generators)) {
@@ -66,6 +72,13 @@ for (const [name, hint] of Object.entries(placeholders)) {
   }
   writeFileSync(file, '', { mode: 0o644 });
   console.log(`created   ${name} (empty: ${hint}: ${file})`);
+}
+
+for (const name of previous) {
+  const file = join(dir, name);
+  if (existsSync(file)) continue;
+  writeFileSync(file, '', { mode: 0o644 });
+  console.log(`created   ${name} (empty: no rotation under way)`);
 }
 
 // Langfuse and its stores read settings from the environment only: env files derived from the secrets above,

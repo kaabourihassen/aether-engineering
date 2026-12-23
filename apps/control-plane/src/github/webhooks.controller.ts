@@ -35,7 +35,9 @@ export class WebhooksController {
     if (!deliveryId || !/^[\w-]{1,100}$/.test(deliveryId) || !event || !/^[a-z_]{1,64}$/.test(event)) {
       throw problems.validation([{ path: 'headers', message: 'X-GitHub-Delivery and X-GitHub-Event are required' }]);
     }
-    if (!verifySignature(config.webhookSecret, raw, signature)) {
+    // M7d: during a rotation, deliveries signed with the previous secret (before GitHub's setting changed) still verify.
+    const secrets = [config.webhookSecret, config.webhookSecretPrevious].filter((s): s is string => Boolean(s));
+    if (!secrets.some((s) => verifySignature(s, raw, signature))) {
       // The attempt is logged without its payload (doc 10 §4).
       this.logger.warn(`webhook delivery ${deliveryId} (${event}) rejected: missing or invalid signature`);
       throw problems.unauthenticated('Invalid webhook signature');

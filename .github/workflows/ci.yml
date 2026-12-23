@@ -170,6 +170,31 @@ jobs:
       - if: failure()
         run: docker compose -f infra/compose/docker-compose.yml logs control-plane dashboard
 
+  # M7 AC 5 (IN-123): every platform secret rotated with infra/rotate/rotate.sh on a live stack (control plane, agent
+  # runtime, executor), as docs/runbooks/secret-rotation.md says; throwaway secrets, outside the repository.
+  rotation-drill:
+    needs: [node, python]
+    runs-on: ubuntu-latest
+    env:
+      AETHER_OWNER_EMAIL: drill-owner@aether.local
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @aether/contracts build # drill-tools.mjs signs evidence with its canonical JSON
+      - name: Throwaway secrets and owner password (masked in logs)
+        run: |
+          echo "AETHER_SECRETS_DIR=$RUNNER_TEMP/secrets" >> "$GITHUB_ENV"
+          AETHER_SECRETS_DIR="$RUNNER_TEMP/secrets" node scripts/init-secrets.mjs
+          pw=$(openssl rand -hex 16)
+          echo "::add-mask::$pw"
+          echo "AETHER_OWNER_PASSWORD=$pw" >> "$GITHUB_ENV"
+      - run: bash infra/rotate/drill.sh
+      - if: failure()
+        run: docker compose -f infra/compose/docker-compose.yml logs --tail 200 control-plane executor agent-runtime egress-proxy redis migrate
+
   # M7 AC 2 (IN-121): back up a stack with data on one runner, restore it on a second, fresh one, verify and time it.
   restore-drill-backup:
     needs: [node, python]

@@ -29,7 +29,7 @@ To keep backups off the machine, point `AETHER_BACKUP_DIR` at a mounted external
 
 ## Secrets: a separate backup
 
-`infra/compose/secrets/` is never part of a backup. Copy it, encrypted (for example `tar c infra/compose/secrets | age -p > secrets.tar.age`), to a place other than the backups. Do it once, and again after every rotation.
+`infra/compose/secrets/` is never part of a backup. Copy it, encrypted (for example `tar c infra/compose/secrets | age -p > secrets.tar.age`), to a place other than the backups. Do it once, and again after every rotation. Keep the copy from before a rotation until no backup taken before it is left: those backups restore only with those secrets (docs/runbooks/secret-rotation.md).
 
 A restore without these secrets, or with secrets other than the ones the backup was made with, is refused (`restore.sh` exits 2, before any database is touched). The control plane records a check value per secret (`platform_secret_checks`: a sha256 of the labelled secret, never the secret), and every backup carries them. Without them:
 - the KEK can't decrypt stored credentials;

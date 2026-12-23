@@ -1,6 +1,6 @@
 import { createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { exportJWK, type JWK, jwtVerify, SignJWT } from 'jose';
+import { exportJWK, type JWK, type JWTHeaderParameters, jwtVerify, SignJWT } from 'jose';
 import { newId, sha256Hex } from '../common/ids.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 
@@ -30,12 +30,19 @@ export class CapabilityTokensService {
   private readonly privateKey: KeyObject;
   private readonly publicKey: KeyObject;
   readonly kid: string;
+  /** M7d (IN-123): the verifying keys by kid: the current one and, during a rotation, the previous one. */
+  private readonly verifyingKeys = new Map<string, KeyObject>();
 
   constructor(@Inject(APP_CONFIG) private readonly config: AppConfig) {
     this.privateKey = createPrivateKey(config.tokenSigningKeyPem);
     if (this.privateKey.asymmetricKeyType !== 'ed25519') throw new Error('TOKEN_SIGNING_KEY must be an Ed25519 private key');
     this.publicKey = createPublicKey(this.privateKey);
-    this.kid = sha256Hex(this.publicKey.export({ type: 'spki', format: 'der' })).slice(0, 16);
+    this.kid = kidOf(this.publicKey);
+    this.verifyingKeys.set(this.kid, this.publicKey);
+    if (config.tokenSigningKeyPreviousPem) {
+      const previous = createPublicKey(createPrivateKey(config.tokenSigningKeyPreviousPem));
+      this.verifyingKeys.set(kidOf(previous), previous);
+    }
   }
 
   async issue(claims: CapabilityClaims): Promise<{ token: string; expiresAt: Date }> {
@@ -54,7 +61,12 @@ export class CapabilityTokensService {
 
   /** Verifies signature, issuer, audience and expiry. Run-status checks happen in the services. */
   async verify(token: string): Promise<VerifiedCapability> {
-    const { payload } = await jwtVerify(token, this.publicKey, {
+    const keyFor = (header: JWTHeaderParameters): KeyObject => {
+      const key = this.verifyingKeys.get(String(header.kid ?? this.kid));
+      if (!key) throw new Error('Capability token signed with an unknown key');
+      return key;
+    };
+    const { payload } = await jwtVerify(token, keyFor, {
       issuer: TOKEN_ISSUER,
       audience: 'aether-control-plane',
       algorithms: ['EdDSA'],
@@ -77,7 +89,10 @@ export class CapabilityTokensService {
   }
 
   async jwks(): Promise<{ keys: JWK[] }> {
-    const jwk = await exportJWK(this.publicKey);
-    return { keys: [{ ...jwk, kid: this.kid, alg: 'EdDSA', use: 'sig' }] };
+    const keys: JWK[] = [];
+    for (const [kid, key] of this.verifyingKeys) keys.push({ ...(await exportJWK(key)), kid, alg: 'EdDSA', use: 'sig' });
+    return { keys };
   }
 }
+
+const kidOf = (key: KeyObject): string => sha256Hex(key.export({ type: 'spki', format: 'der' })).slice(0, 16);
