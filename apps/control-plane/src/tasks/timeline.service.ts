@@ -107,7 +107,7 @@ export class TimelineService {
           finishedAt: r.finishedAt ? iso(r.finishedAt) : null,
         },
       });
-      for (const m of messagesOf(r)) items.push({ ...m, actor: { type: 'agent', agentKey: r.agentKey } });
+      for (const m of messagesOf(r)) items.push({ ...m, actor: { type: 'agent', agent: r.agentKey, runId: r.id } });
     }
     const numberOf = new Map(prs.map((p) => [p.id, p.number]));
     for (const p of prs) {

@@ -1,21 +1,22 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useParams } from 'react-router';
 import { api, unwrap } from '../../api/client';
-import { actorLabel } from '../../components/actor';
+import { ApiError } from '../../api/errors';
+import { shortSha } from '../../components/AgentText';
 import { ErrorAlert } from '../../components/ErrorAlert';
 import { formatDateTime } from '../../components/format';
 import { Markdown } from '../../components/Markdown';
 import { humanize, StatusBadge } from '../../components/StatusBadge';
+import { Timeline } from './Timeline';
 
 export function TaskPage() {
   const { taskId = '' } = useParams();
   const path = { params: { path: { id: taskId } } };
   const detail = useQuery({ queryKey: ['task', taskId], queryFn: () => unwrap(api.GET('/api/v1/tasks/{id}', path)), refetchInterval: 5000 });
-  const history = useQuery({ queryKey: ['task', taskId, 'transitions'], queryFn: () => unwrap(api.GET('/api/v1/tasks/{id}/transitions', path)) });
   const t = detail.data?.task;
   return (
     <>
-      <ErrorAlert error={detail.error ?? history.error} />
+      <ErrorAlert error={detail.error} />
       {t ? (
         <>
           <p className="muted">
@@ -58,29 +59,11 @@ export function TaskPage() {
             <TaskLinks title="Depends on" tasks={detail.data?.dependsOn ?? []} />
             <TaskLinks title="Blocks" tasks={detail.data?.dependents ?? []} />
           </div>
-          <h2 id="history">History</h2>
-          <table aria-labelledby="history">
-            <thead>
-              <tr>
-                <th>When</th>
-                <th>Change</th>
-                <th>By</th>
-                <th>Reason</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(history.data?.items ?? []).map((h) => (
-                <tr key={h.id}>
-                  <td>{formatDateTime(h.occurredAt)}</td>
-                  <td>
-                    {humanize(h.fromStatus)} → {humanize(h.toStatus)}
-                  </td>
-                  <td>{actorLabel(h.actor)}</td>
-                  <td>{h.reason ?? ''}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="grid-2">
+            <TaskPullRequest taskId={taskId} />
+            <TaskQaReports taskId={taskId} />
+          </div>
+          <Timeline taskId={taskId} />
         </>
       ) : null}
     </>
@@ -105,6 +88,82 @@ function TaskLinks({ title, tasks }: { title: string; tasks: { id: string; key: 
       ) : (
         <p className="muted">None.</p>
       )}
+    </section>
+  );
+}
+
+/** The task's latest pull request; a task without one answers 404, which is "None.", not an error. */
+function TaskPullRequest({ taskId }: { taskId: string }) {
+  const pr = useQuery({
+    queryKey: ['task', taskId, 'pull-request'],
+    queryFn: async () => {
+      try {
+        return await unwrap(api.GET('/api/v1/tasks/{id}/pull-request', { params: { path: { id: taskId } } }));
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) return null;
+        throw e;
+      }
+    },
+  });
+  return (
+    <section aria-labelledby="task-pr">
+      <h2 id="task-pr">Pull request</h2>
+      <ErrorAlert error={pr.error} />
+      {pr.data ? (
+        <p>
+          <Link to={`/pull-requests/${pr.data.id}`}>PR #{pr.data.number}</Link> <StatusBadge status={pr.data.state} />{' '}
+          <span className="muted">
+            {pr.data.headBranch} at <code>{shortSha(pr.data.headSha)}</code>
+          </span>
+        </p>
+      ) : pr.isSuccess ? (
+        <p className="muted">None.</p>
+      ) : null}
+    </section>
+  );
+}
+
+function TaskQaReports({ taskId }: { taskId: string }) {
+  const qa = useQuery({
+    queryKey: ['task', taskId, 'qa-reports'],
+    queryFn: () => unwrap(api.GET('/api/v1/tasks/{id}/qa-reports', { params: { path: { id: taskId } } })),
+  });
+  const items = qa.data?.items ?? [];
+  return (
+    <section aria-labelledby="task-qa">
+      <h2 id="task-qa">QA reports</h2>
+      <ErrorAlert error={qa.error} />
+      {items.length ? (
+        <table aria-labelledby="task-qa">
+          <thead>
+            <tr>
+              <th>Verdict</th>
+              <th>Head</th>
+              <th>Bugs</th>
+              <th>When</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((r) => (
+              <tr key={r.id}>
+                <td>
+                  <Link to={`/qa-reports/${r.id}`}>
+                    <StatusBadge status={r.verdict} />
+                  </Link>
+                  {r.stale ? <span className="muted"> stale</span> : null}
+                </td>
+                <td>
+                  <code>{shortSha(r.headSha)}</code>
+                </td>
+                <td>{r.bugs}</td>
+                <td>{formatDateTime(r.createdAt)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : qa.isSuccess ? (
+        <p className="muted">None.</p>
+      ) : null}
     </section>
   );
 }

@@ -54,7 +54,7 @@ describe('the task timeline (M6b)', () => {
     const handoffs = items.filter((i) => i.kind === 'handoff');
     const escalations = items.filter((i) => i.kind === 'escalation');
     expect(handoffs).toHaveLength(1);
-    expect(handoffs[0]).toMatchObject({ summary: 'ready for QA', actor: { type: 'agent', agentKey: expect.any(String) }, details: { runId: f.runId, toRole: 'qa', details: 'run npm test' } });
+    expect(handoffs[0]).toMatchObject({ summary: 'ready for QA', actor: { type: 'agent', agent: expect.any(String), runId: f.runId }, details: { runId: f.runId, toRole: 'qa', details: 'run npm test' } });
     expect(escalations).toHaveLength(1);
     expect(escalations[0]).toMatchObject({ summary: 'Which currency?', details: { severity: 'blocking', audience: 'product-owner', options: ['EUR', 'USD'] } });
 

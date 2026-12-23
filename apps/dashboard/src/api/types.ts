@@ -26,3 +26,14 @@ export type AgentDetail = ApiResponse<'/api/v1/agents/{key}'>;
 export type AgentEval = AgentDetail['evals'][number];
 export type CostMetrics = ApiResponse<'/api/v1/metrics/costs'>;
 export type AgentMetrics = ApiResponse<'/api/v1/metrics/agents'>;
+// M6b: task timeline, communication history, pull request evidence, reviews, QA, test runs, security findings.
+export type TimelineItem = ApiItem<'/api/v1/tasks/{id}/timeline'>;
+export type CommunicationItem = ApiItem<'/api/v1/projects/{id}/communications'>;
+export type PullRequest = ApiResponse<'/api/v1/tasks/{id}/pull-request'>;
+export type PullRequestListItem = ApiItem<'/api/v1/projects/{id}/pull-requests'>;
+export type PullRequestDetail = ApiResponse<'/api/v1/pull-requests/{id}'>;
+export type ReviewWithFindings = ApiItem<'/api/v1/pull-requests/{id}/reviews'>;
+export type QaReportSummary = ApiItem<'/api/v1/tasks/{id}/qa-reports'>;
+export type QaReportDetail = ApiResponse<'/api/v1/qa-reports/{id}'>;
+export type TestRunDetail = ApiResponse<'/api/v1/test-runs/{id}'>;
+export type ProjectSecurityFinding = ApiItem<'/api/v1/projects/{id}/security-findings'>;

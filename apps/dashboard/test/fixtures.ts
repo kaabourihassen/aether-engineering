@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ProjectPlan } from '@aether/contracts';
 import type {
-  AgentDetail, AgentEval, AgentMetrics, AgentSummary, Approval, ApprovalDetail, BoardItem, CostMetrics, Overview, PlanSummary, Project, RequirementDocument, Run,
-  RunDetail, TaskDetail, Transition,
+  AgentDetail, AgentEval, AgentMetrics, AgentSummary, Approval, ApprovalDetail, BoardItem, CommunicationItem, CostMetrics, Overview, PlanSummary, Project,
+  ProjectSecurityFinding, PullRequest, PullRequestDetail, PullRequestListItem, QaReportDetail, QaReportSummary, RequirementDocument, ReviewWithFindings, Run,
+  RunDetail, TaskDetail, TestRunDetail, TimelineItem, Transition,
 } from '../src/api/types';
 
 export const P1 = '00000000-0000-4000-8000-0000000000a1';
@@ -130,4 +131,79 @@ export const costMetrics = (over: Partial<CostMetrics> = {}): CostMetrics => ({
 export const agentMetrics = (over: Partial<AgentMetrics> = {}): AgentMetrics => ({
   from: '2026-11-24', to: '2026-12-24',
   items: [{ agentKey: 'code-reviewer', runs: 4, succeeded: 3, failed: 1, successRate: 0.75, avgDurationMs: 61_000, costUsd: 0.2 }], ...over,
+});
+
+// ---- M6b: timeline, pull requests, reviews, QA, test runs, security, communication ----
+export const T1 = '00000000-0000-4000-8000-000000000101';
+export const PR1 = '00000000-0000-4000-8000-000000000201';
+export const RV1 = '00000000-0000-4000-8000-000000000301';
+export const QA1 = '00000000-0000-4000-8000-000000000401';
+export const TR1 = '00000000-0000-4000-8000-000000000501';
+export const AP1 = '00000000-0000-4000-8000-000000000601';
+export const REPO1 = '00000000-0000-4000-8000-000000000701';
+export const HEAD = 'c'.repeat(40);
+
+export const timelineItem = (over: Partial<TimelineItem> = {}): TimelineItem => ({
+  id: `transition:${T1}`, at: AT, kind: 'transition', actor: { type: 'system', component: 'planning' }, summary: 'CREATED → PLANNING',
+  details: { from: 'CREATED', to: 'PLANNING', reason: null, evidence: [], runId: null }, ...over,
+});
+
+export const pullRequest = (over: Partial<PullRequest> = {}): PullRequest => ({
+  id: PR1, taskId: T1, repositoryId: REPO1, number: 7, url: 'https://github.com/acme/shop/pull/7', title: 'SHOP-1 Add invoice CSV export',
+  headBranch: 'aether/shop-1', baseBranch: 'main', headSha: HEAD, baseSha: 'b'.repeat(40), state: 'open', draft: false,
+  authorAgentId: '00000000-0000-4000-8000-000000000801', mergedSha: null, mergedByLogin: null, mergedAt: null, lastSyncedAt: AT, createdAt: AT,
+  updatedAt: AT, ...over,
+});
+
+export const pullRequestDetail = (over: Partial<PullRequestDetail> = {}): PullRequestDetail => ({
+  ...pullRequest(),
+  task: { id: T1, key: 'SHOP-1', title: 'Add invoice CSV export', status: 'AWAITING_HUMAN_APPROVAL' }, securityRequired: false, securityReasons: [],
+  evidence: {
+    headSha: HEAD,
+    review: { id: RV1, outcome: 'APPROVED', summary: 'Looks right', createdAt: AT, blockingFindings: 0 },
+    security: null,
+    qa: { id: QA1, verdict: 'PASSED', allCriteriaVerified: true, createdAt: AT },
+    testRuns: [{ id: TR1, suite: 'unit', exitCode: 0, passed: 12, failed: 0, startedAt: AT }],
+    checks: [],
+    approval: { id: AP1, status: 'pending', decidedAt: null, mfaVerified: false },
+    missing: ['approval'],
+  },
+  ...over,
+});
+
+export const pullRequestListItem = (over: Partial<PullRequestListItem> = {}): PullRequestListItem => ({
+  ...pullRequest(), task: { id: T1, key: 'SHOP-1', title: 'Add invoice CSV export', status: 'PR_OPEN' },
+  status: { review: 'APPROVED', security: 'not_required', qa: null }, ...over,
+});
+
+export const review = (over: Partial<ReviewWithFindings> = {}): ReviewWithFindings => ({
+  id: RV1, pullRequestId: PR1, runId: R1, kind: 'code', headSha: HEAD, outcome: 'APPROVED_WITH_COMMENTS', summary: 'Fine, one nit', report: {}, stale: false,
+  createdAt: AT, findings: [], securityFindings: [], ...over,
+});
+
+export const securityFinding = (over: Partial<ProjectSecurityFinding> = {}): ProjectSecurityFinding => ({
+  id: '00000000-0000-4000-8000-000000000901', reviewId: null, repositoryId: REPO1, headSha: HEAD, source: 'scanner', scanner: 'semgrep', cwe: 'CWE-89',
+  severity: 'HIGH', file: 'src/db.ts', line: 12, title: 'SQL injection', details: {}, status: 'open', createdAt: AT, repositoryFullName: 'acme/shop', ...over,
+});
+
+export const qaReportSummary = (over: Partial<QaReportSummary> = {}): QaReportSummary => ({
+  id: QA1, taskId: T1, pullRequestId: PR1, runId: R1, headSha: HEAD, verdict: 'PASSED', allCriteriaVerified: true, stale: false, createdAt: AT, bugs: 0, ...over,
+});
+
+export const qaReportDetail = (over: Partial<QaReportDetail> = {}): QaReportDetail => ({
+  ...qaReportSummary(), report: { scenarios: [{ name: 'header row', status: 'pass', expected: 'a header', actual: 'a header', testRunId: TR1 }] },
+  bugReports: [], ...over,
+});
+
+export const testRunDetail = (over: Partial<TestRunDetail> = {}): TestRunDetail => ({
+  id: TR1, workspaceId: '00000000-0000-4000-8000-000000000a01', runId: R1, taskId: T1, headSha: HEAD, suite: 'unit', argv: ['npm', 'test'],
+  sandboxImage: 'aether/sandbox-node:0.1.0', exitCode: 0, passed: 12, failed: 0, skipped: 1, durationMs: 4200, startedAt: AT, timedOut: false, dirty: false,
+  scriptsChanged: false, freshInstall: true, createdAt: AT,
+  artifacts: [{ id: '00000000-0000-4000-8000-000000000b01', role: 'stdout', kind: 'log', mediaType: 'text/plain', sizeBytes: 2048, sha256: 'e'.repeat(64), redacted: true }],
+  ...over,
+});
+
+export const communication = (over: Partial<CommunicationItem> = {}): CommunicationItem => ({
+  id: `handoff:${R1}:0`, at: AT, kind: 'handoff', runId: R1, agentKey: 'backend-developer', taskId: T1, taskKey: 'SHOP-1',
+  details: { runId: R1, toRole: 'qa', summary: 'Ready for QA', details: 'Run npm test' }, ...over,
 });
