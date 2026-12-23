@@ -63,7 +63,19 @@ put() {
   cat "$2" > "$file"
 }
 
-running() { "${COMPOSE[@]}" ps --services --status running 2>/dev/null; }
+# The running services; dies when docker compose cannot answer (an unknown state is never "not running").
+running() {
+  local out
+  out="$("${COMPOSE[@]}" ps --services --status running)" || die "docker compose ps failed: cannot tell which services run"
+  printf '%s\n' "$out"
+}
+
+# Two-phase rotations need the control plane: it must load the new value before the old one may go.
+require_control_plane() {
+  local up
+  up="$(running)"
+  grep -qx control-plane <<< "$up" || die "the control plane is not running (COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-aether}): start the stack first; nothing was changed"
+}
 
 # Recreates those of the services given that are running, in order, waiting for each to be healthy.
 restart() {
@@ -133,6 +145,7 @@ two_phase() {
   case "$PHASE" in
     begin)
       [[ ! -s "$SECRETS/$prev" ]] || die "a rotation of $NAME is under way: run 'rotate.sh $NAME finish' first"
+      require_control_plane
       new_value "$TMP/new"
       cp "$SECRETS/$NAME" "$TMP/old"
       put "$prev" "$TMP/old"
@@ -143,7 +156,7 @@ two_phase() {
       esac
       case "$NAME" in
         kek|token_signing_key|evidence_signing_key)
-          if grep -qx control-plane <<< "$(running)"; then loaded "$NAME" || die "the control plane did not load the new $NAME"; fi ;;
+          loaded "$NAME" || die "the control plane did not load the new $NAME (the old value is still accepted)" ;;
       esac
       case "$NAME" in
         github_webhook_secret) say "now paste the new secret (the file $SECRETS/github_webhook_secret) into the GitHub App's webhook settings, then run: rotate.sh $NAME finish" ;;
@@ -152,13 +165,14 @@ two_phase() {
       esac ;;
     finish)
       [[ -s "$SECRETS/$prev" ]] || die "no rotation of $NAME is under way"
+      require_control_plane
       if [[ "$NAME" == token_signing_key ]]; then
         local age=$(( $(date +%s) - $(stat -c %Y "$SECRETS/$prev") ))
         (( age >= ${ROTATE_TOKEN_GRACE_SECONDS:-960} )) || die "tokens signed with the old key may still be in use: wait $(( ${ROTATE_TOKEN_GRACE_SECONDS:-960} - age )) s more"
       fi
       case "$NAME" in
         kek|token_signing_key|evidence_signing_key)
-          if grep -qx control-plane <<< "$(running)"; then loaded "$NAME" || die "the control plane is not running with the new $NAME: restart it before finishing"; fi ;;
+          loaded "$NAME" || die "the control plane is not running with the new $NAME: restart it before finishing (the old value is kept)" ;;
       esac
       : > "$TMP/empty"
       put "$prev" "$TMP/empty"

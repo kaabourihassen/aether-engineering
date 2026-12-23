@@ -31,6 +31,9 @@ fail() { echo "drill: $*" >&2; exit 1; }
 expect() { # expect <what> <want> <got>
   if [[ "$3" != "$2" ]]; then fail "$1: expected $2, got $3"; fi
 }
+expect_in() { # expect_in <what> "<codes>" <got>: a validly signed token reaches the service, which refuses the unknown run
+  if [[ " $2 " != *" $3 "* ]]; then fail "$1: expected one of $2, got $3"; fi
+}
 expect_not() {
   if [[ "$3" == "$2" ]]; then fail "$1: expected anything but $2"; fi
 }
@@ -70,6 +73,8 @@ try:
     print(urllib.request.urlopen(req, timeout=10).status)
 except urllib.error.HTTPError as e:
     print(e.code)
+except (urllib.error.URLError, OSError):
+    print("000")
 ' "$@"
 }
 
@@ -144,16 +149,20 @@ drill_token_signing_key() {
   "${ROTATE[@]}" token_signing_key begin
   new_kid="$("${TOOLS[@]}" kid "$S/token_signing_key")"
   expect "JWKS during the rotation" "$(printf '%s\n' "$new_kid" "$old_kid" | sort | paste -sd,)" "$(curl -fsS "$API/internal/v1/.well-known/jwks.json" | jq -r '[.keys[].kid] | sort | join(",")')"
-  expect_not "old-key token at the control plane during" 401 "$(events "$W/old_token")"
-  expect_not "old-key token at the executor during" 401 "$(files_read "$W/old_token")"
-  "${ROTATE[@]}" token_signing_key finish
   "${TOOLS[@]}" jwt "$S/token_signing_key" > "$W/new_token"
+  # Valid signature: the control plane refuses the unknown run (not 401), the executor the missing tool (403).
+  local valid="400 403 404 409"
+  expect_in "old-key token at the control plane during" "$valid" "$(events "$W/old_token")"
+  expect "old-key token at the executor during" 403 "$(files_read "$W/old_token")"
+  expect_in "new-key token at the control plane during" "$valid" "$(events "$W/new_token")"
+  expect "new-key token at the executor during (JWKS refetched for the new kid)" 403 "$(files_read "$W/new_token")"
+  "${ROTATE[@]}" token_signing_key finish
   expect "JWKS after" "$new_kid" "$(curl -fsS "$API/internal/v1/.well-known/jwks.json" | jq -r '[.keys[].kid] | join(",")')"
   expect "old-key token at the control plane after" 401 "$(events "$W/old_token")"
   expect "old-key token at the executor after" 401 "$(files_read "$W/old_token")"
-  expect_not "new-key token at the control plane" 401 "$(events "$W/new_token")"
-  expect_not "new-key token at the executor" 401 "$(files_read "$W/new_token")"
-  NOTE="old-key tokens verified during the rotation and refused after it (control plane and executor)"
+  expect_in "new-key token at the control plane after" "$valid" "$(events "$W/new_token")"
+  expect "new-key token at the executor after" 403 "$(files_read "$W/new_token")"
+  NOTE="old- and new-key tokens verified during the rotation, old-key ones refused after it (control plane and executor)"
 }
 
 drill_runtime_service_token() {

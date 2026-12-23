@@ -2,7 +2,7 @@
 
 Every platform secret is a file in `infra/compose/secrets/`, mounted only into the services that read it (doc 13 §6). Rotate a secret on a schedule, when someone who knew it leaves, or as soon as you suspect it leaked. Use `infra/rotate/rotate.sh`, never `init-secrets.mjs --force`: the script changes the value where it must change (database roles, GitHub), restarts the services that read it, and checks that the new value is in use.
 
-CI runs every procedure below on a live stack in the `rotation-drill` job (`infra/rotate/drill.sh`). Each run checks that the new value works and the old one is refused.
+CI runs every procedure below on a live stack in the `rotation-drill` job (`infra/rotate/drill.sh`). Each run checks that the new value works and the old one is refused. For the secrets a provider issues (the GitHub App key, the Anthropic key, the Claude Code token), the drill installs stand-in values: it exercises the platform's side only. The provider-side steps were not drilled: generating and deleting the key on GitHub, creating and revoking keys in the Console, `claude setup-token`, and pasting the webhook secret into GitHub.
 
 ## Before you start
 
@@ -22,7 +22,7 @@ CI runs every procedure below on a live stack in the `rotation-drill` job (`infr
 
 `finish` refuses to run until the control plane has loaded the new value.
 
-After any rotation, make a new encrypted copy of the secrets. A backup restores only with the secrets it was taken with: `restore.sh` compares their check values.
+After any rotation, make a new encrypted copy of the secrets, and **keep the copy from before the rotation**. A backup restores only with the secrets it was taken with: `restore.sh` compares their check values, and a backup's TOTP seeds are sealed with the KEK of its day. Delete the old copy only once the last backup taken before the rotation has been pruned (`BACKUP_KEEP`, 24 hours by default).
 
 ## The secrets
 
