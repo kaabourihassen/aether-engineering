@@ -279,8 +279,13 @@ threats:
         tests:
           - { file: apps/control-plane/test/unit/github-client.test.ts, name: "5 consecutive failures open the circuit", job: node }
       - control: Per-task and per-project budgets enforced
-        status: planned
-        plan: M7c
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/integration/budgets.test.ts, name: "claim of a run whose task budget is spent", job: integration }
+          - { file: apps/control-plane/test/integration/budgets.test.ts, name: "claim of a run whose project's month budget is spent is refused the same way", job: integration }
+          - { file: apps/control-plane/test/integration/budgets.test.ts, name: "claim lowers maxCostUsd to what the task budget has left", job: integration }
+          - { file: apps/control-plane/test/integration/budgets.test.ts, name: "the scheduler leaves a READY task of a project over budget READY", job: integration }
+          - { file: apps/control-plane/test/unit/task-state-machine.test.ts, name: "a BUDGET_EXCEEDED block is lifted by the PO only", job: node }
 
   - id: TH11
     title: Supply chain of the platform
