@@ -120,6 +120,9 @@ export const AgentDetailResponse = z.strictObject({
   key: z.string(), displayName: z.string(), roleClass: z.string(), enabled: z.boolean(), activeVersion: z.string(), promptSha256: z.string(),
   definition: json, prompt: z.string(),
   versions: z.array(z.strictObject({ version: z.string(), publishedAt: ts, active: z.boolean() })),
+  evals: z.array(z.strictObject({
+    id, suite: z.string(), version: z.string(), promptSha256: z.string(), provider: z.string(), passed: z.boolean(), summary: json, ranAt: ts,
+  })),
 });
 export const ModelPriceResponse = z.strictObject({
   provider: z.string(), model: z.string(), effectiveFrom: z.string(), inputPerMtok: z.number(), outputPerMtok: z.number(),
@@ -133,6 +136,30 @@ export const AuditListResponse = z.strictObject({ items: z.array(AuditEventRespo
 export const AuditVerifyResponse = z.strictObject({ ok: z.boolean(), checked: z.number().int(), firstBrokenSeq: z.number().int().optional() });
 
 // ---- Read models for the dashboard (IN-43) ----
+// M6a (IN-115): the org overview, spend and agent metrics.
+export const OverviewResponse = z.strictObject({
+  activeTasksByStatus: z.record(z.string(), z.number().int()),
+  blockedTasks: z.strictObject({
+    count: z.number().int(),
+    items: z.array(z.strictObject({ id, key: z.string(), title: z.string(), projectId: id, blockedReason: z.string().nullable() })),
+  }),
+  runningAgents: z.array(z.strictObject({ agentKey: z.string(), runs: z.number().int() })),
+  pendingApprovals: z.number().int(), spendMonthToDateUsd: z.number(), projects: z.number().int(),
+});
+const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const Usage = { costUsd: z.number(), llmCalls: z.number().int(), inputTokens: z.number().int(), outputTokens: z.number().int() };
+export const CostMetricsResponse = z.strictObject({
+  from: day, to: day, groupBy: z.enum(['day', 'project', 'agent', 'model']), totalUsd: z.number(), llmCalls: z.number().int(),
+  inputTokens: z.number().int(), outputTokens: z.number().int(),
+  groups: z.array(z.strictObject({ key: z.string().nullable(), label: z.string(), ...Usage })),
+});
+export const AgentMetricsResponse = z.strictObject({
+  from: day, to: day,
+  items: z.array(z.strictObject({
+    agentKey: z.string(), runs: z.number().int(), succeeded: z.number().int(), failed: z.number().int(), successRate: z.number().nullable(),
+    avgDurationMs: z.number().nullable(), costUsd: z.number(),
+  })),
+});
 export const DerivedStatus = z.enum(['PLANNED', 'IN_PROGRESS', 'DONE']);
 export const BoardItemResponse = TaskResponse.extend({ derivedStatus: DerivedStatus.nullable() });
 

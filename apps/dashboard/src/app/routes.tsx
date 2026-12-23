@@ -8,6 +8,10 @@ import { TaskPage } from '../features/tasks/TaskPage';
 import { ApprovalPage } from '../features/approvals/ApprovalPage';
 import { ApprovalsPage } from '../features/approvals/ApprovalsPage';
 import { RunPage } from '../features/runs/RunPage';
+import { AgentPage } from '../features/agents/AgentPage';
+import { AgentsPage } from '../features/agents/AgentsPage';
+import { OverviewPage } from '../features/overview/OverviewPage';
+import { CostsPage } from '../features/costs/CostsPage';
 
 export const routes: RouteObject[] = [
   { path: '/login', element: <LoginPage /> },
@@ -18,13 +22,17 @@ export const routes: RouteObject[] = [
       </RequireAuth>
     ),
     children: [
-      { index: true, element: <Navigate to="/projects" replace /> },
+      { index: true, element: <Navigate to="/overview" replace /> },
+      { path: 'overview', element: <OverviewPage /> },
       { path: 'projects', element: <ProjectsPage /> },
       { path: 'projects/:projectId/:tab?', element: <ProjectPage /> },
       { path: 'tasks/:taskId', element: <TaskPage /> },
       { path: 'approvals', element: <ApprovalsPage /> },
       { path: 'approvals/:approvalId', element: <ApprovalPage /> },
       { path: 'runs/:runId', element: <RunPage /> },
+      { path: 'agents', element: <AgentsPage /> },
+      { path: 'agents/:key', element: <AgentPage /> },
+      { path: 'costs', element: <CostsPage /> },
     ],
   },
   { path: '*', element: <NotFound /> },

@@ -734,3 +734,18 @@ export const schema = {
   agents, promptVersions, agentVersions, assignments, llmCalls, modelPrices, memoryDocuments, memoryChunks, workspaces,
   artifacts, testRuns, githubInstallations, webhookDeliveries, pullRequests, prCommits, prCheckSuites, reviews, reviewFindings, qaReports, bugReports, scannerRuns, securityFindings,
 };
+
+// ---- M6a: imported eval results (0018_agent_evals.sql) ----
+export const agentEvalResults = pgTable('agent_eval_results', {
+  id: uuid('id').primaryKey(),
+  agentKey: text('agent_key').notNull(),
+  agentVersion: text('agent_version').notNull(),
+  promptSha256: text('prompt_sha256').notNull(),
+  provider: text('provider').notNull(),
+  suite: text('suite').notNull(),
+  passed: boolean('passed').notNull(),
+  summary: jsonb('summary').$type<Record<string, unknown>>().notNull(),
+  results: jsonb('results').$type<unknown[]>().notNull(),
+  ranAt: timestamp('ran_at', { withTimezone: true }).notNull(),
+  importedAt: timestamp('imported_at', { withTimezone: true }).notNull().defaultNow(),
+});

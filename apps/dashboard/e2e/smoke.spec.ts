@@ -35,6 +35,10 @@ test('dashboard smoke: login, project, requirements, runs, approvals, strict CSP
   await page.getByLabel('Email').fill(email!);
   await page.getByLabel('Password').fill(password!);
   await page.getByRole('button', { name: 'Log in' }).click();
+  // The landing page is the overview, backed by the real API (M6a).
+  await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Key figures' })).toBeVisible();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Projects' }).click();
   await expect(page.getByRole('heading', { name: 'Projects' })).toBeVisible();
 
   const key = `S${Date.now().toString(36).toUpperCase().slice(-6)}`;
