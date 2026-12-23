@@ -5,8 +5,7 @@ import type { ProjectPlan } from '@aether/contracts';
 import type {
   AgentDetail, AgentEval, AgentMetrics, AgentSummary, Approval, ApprovalDetail, BoardItem, CommunicationItem, CostMetrics, Overview, PlanSummary, Project,
   ProjectSecurityFinding, PullRequest, PullRequestDetail, PullRequestListItem, QaReportDetail, QaReportSummary, RequirementDocument, ReviewWithFindings, Run,
-  RunDetail, TaskDetail, TestRunDetail, TimelineItem, Transition,
-} from '../src/api/types';
+  RunDetail, TaskDetail, TestRunDetail, TimelineItem, Transition, DeadLetter, ModelPrice, Repository, Settings } from '../src/api/types';
 
 export const P1 = '00000000-0000-4000-8000-0000000000a1';
 export const P2 = '00000000-0000-4000-8000-0000000000a2';
@@ -206,4 +205,27 @@ export const testRunDetail = (over: Partial<TestRunDetail> = {}): TestRunDetail 
 export const communication = (over: Partial<CommunicationItem> = {}): CommunicationItem => ({
   id: `handoff:${R1}:0`, at: AT, kind: 'handoff', runId: R1, agentKey: 'backend-developer', taskId: T1, taskKey: 'SHOP-1',
   details: { runId: R1, toRole: 'qa', summary: 'Ready for QA', details: 'Run npm test' }, ...over,
+});
+
+// ---- M6c: repositories, dead letters, settings ----
+export const DL1 = '00000000-0000-4000-8000-000000000d01';
+export const repository = (over: Partial<Repository> = {}): Repository => ({
+  id: REPO1, projectId: P1, installationId: null, githubRepoId: 9001, fullName: 'acme/shop', defaultBranch: 'main', enabled: false, protectedBranches: ['main'],
+  branchProtectionVerifiedAt: null, executionProfile: {}, sensitivePaths: [], cloneUrl: null, createdAt: AT, updatedAt: AT, version: 1, source: 'github',
+  protection: { protected: false, findings: ['main is not protected'], checkedAt: AT }, protectionOverrideApprovalId: null, ...over,
+});
+export const deadLetter = (over: Partial<DeadLetter> = {}): DeadLetter => ({
+  id: DL1, queue: 'agent-runs', jobId: R1, error: 'LLM_DOWN: llm 503', attempts: 3, createdAt: AT, resolvedAt: null, resolution: null,
+  run: { id: R1, agentKey: 'backend-developer', projectId: P1, taskId: null, status: 'FAILED' }, ...over,
+});
+export const settings = (over: Partial<Settings> = {}): Settings => ({
+  modelAliases: { coding: { provider: 'anthropic', model: 'claude-sonnet-5-5' } },
+  runLimits: { leaseSeconds: 60, heartbeatIntervalSeconds: 20, maxAttempts: 3, maxInfraFailures: 3, planMaxAttempts: 3 },
+  securityScanners: ['gitleaks', 'semgrep', 'osv-scanner'], embeddingModel: 'BAAI/bge-large-en-v1.5',
+  github: { configured: true, appSlug: 'aether-dev' },
+  secrets: { githubAppPrivateKey: true, githubWebhookSecret: true, evidenceSigningKey: true, tokenSigningKey: false },
+  modelPricesPath: '/api/v1/settings/model-prices', ...over,
+});
+export const modelPrice = (over: Partial<ModelPrice> = {}): ModelPrice => ({
+  provider: 'anthropic', model: 'claude-opus-5-5', effectiveFrom: '2026-12-01', inputPerMtok: 4, outputPerMtok: 20, cachedInputPerMtok: 0.2, cachedInputPerMtokSet: true, ...over,
 });

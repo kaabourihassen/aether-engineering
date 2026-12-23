@@ -82,8 +82,8 @@ Complexity scale: **S** ≈ < 1 week, **M** ≈ 1–2 weeks, **L** ≈ 2–4 wee
 
 **Acceptance criteria:**
 - [ ] Every screen in brief §12 exists and is backed by real API data (no mocks in production build).
-- [ ] The live run view shows LLM calls, tool calls and narration within 2s of occurrence, and resumes after a network drop without gaps (`Last-Event-ID`).
-- [ ] The PO can pause/resume/cancel a run and a project, and running agents honour the directive within one heartbeat interval.
+- [ ] The live run view shows LLM calls, tool calls and narration within 2s of occurrence, and resumes after a network drop without gaps (`Last-Event-ID`). *(Resume without gaps since M2e: `run-stream.test.ts`, dashboard `runs.test.tsx` (Last-Event-ID / `?after=`, duplicates dropped by seq); tool-call details in M6c (`run-logs.test.ts`). Open: the 2 s end-to-end timing, with M6d's e2e capture.)*
+- [x] The PO can pause/resume/cancel a run and a project, and running agents honour the directive within one heartbeat interval. *(Runs since M1/M2e: `runs.test.ts` "pause → PAUSED, resume…", "cancel…"; the runtime stops at its next safe point on the directive, `test_run_executor.py`. Projects in M6c, 2026-12-23: `project-controls.test.ts` (the next heartbeat of a running run returns `pause`; queued runs park PAUSED; claims of a paused project are refused; resume re-queues), dashboard `run-controls.test.tsx` (IN-118).)*
 - [ ] No secret or token values are present in any API response (automated scan of the OpenAPI response fixtures + e2e capture).
 - [ ] Rendering hostile Markdown (script tags, `javascript:` links) from agent output executes nothing (test). The CSP is enforced.
 - [ ] Axe reports no serious/critical accessibility violations on core screens.

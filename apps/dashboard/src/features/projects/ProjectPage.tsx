@@ -10,6 +10,7 @@ import { PlansTab } from '../plans/PlansTab';
 import { PullRequestsTab } from '../pull-requests/PullRequestsTab';
 import { RunsTab } from '../runs/RunsTab';
 import { BoardTab } from '../tasks/BoardTab';
+import { RepositoriesTab } from '../repositories/RepositoriesTab';
 import { RequirementsTab } from '../requirements/RequirementsTab';
 import { SecurityTab } from '../security/SecurityTab';
 
@@ -21,6 +22,7 @@ const TABS = [
   { key: 'pull-requests', label: 'Pull requests' },
   { key: 'security', label: 'Security' },
   { key: 'communication', label: 'Communication' },
+  { key: 'repositories', label: 'Repositories' },
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
 
@@ -93,5 +95,7 @@ function ProjectTab({ tab, projectId }: { tab: Tab; projectId: string }) {
       return <SecurityTab projectId={projectId} />;
     case 'communication':
       return <CommunicationTab projectId={projectId} />;
+    case 'repositories':
+      return <RepositoriesTab projectId={projectId} />;
   }
 }
