@@ -23,6 +23,15 @@ describe('performance baseline (M7e)', () => {
     expect(compare(measured, { ceilings: { 'GET /api/v1/gone': { p95: 4 } } })).toEqual(['GET /api/v1/gone: not measured']);
   });
 
+  it('the committed baseline names its CI run and keeps each ceiling 10× its measured p95, at least 50 ms', () => {
+    const b = JSON.parse(readFileSync(join(root, 'docs', 'testing', 'performance-baseline.json'), 'utf8')) as {
+      measuredIn: string; figures: Record<string, { p95: number }>; ceilings: Record<string, { p95: number }>;
+    };
+    expect(b.measuredIn).toMatch(/^https:\/\/github\.com\/.+\/actions\/runs\/\d+$/);
+    expect(Object.keys(b.ceilings).sort()).toEqual(Object.keys(b.figures).sort());
+    for (const [k, f] of Object.entries(b.figures)) expect(b.ceilings[k]!.p95, k).toBe(Math.max(50, Math.ceil(f.p95 * 10)));
+  });
+
   it('CI measures the baseline on a live stack with the echo agent', () => {
     const ci = parse(readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8')) as { jobs: Record<string, { steps: { run?: string }[] }> };
     const job = ci.jobs['performance-baseline'];
