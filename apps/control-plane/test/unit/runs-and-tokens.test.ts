@@ -20,6 +20,10 @@ describe('run state machine', () => {
     for (const to of ['SUCCEEDED', 'FAILED', 'RUNNING', 'LOST'] as RunStatus[]) expect(canTransition('QUEUED', to)).toBe(false);
   });
 
+  it('a queued run can be parked PAUSED (project pause, M6c)', () => {
+    expect(canTransition('QUEUED', 'PAUSED')).toBe(true);
+  });
+
   it('maps every runtime result status', () => {
     expect(statusFromResult('succeeded')).toBe('SUCCEEDED');
     expect(statusFromResult('needs_human')).toBe('NEEDS_HUMAN');

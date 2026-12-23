@@ -431,6 +431,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pause all agent execution of a project (directive to its running runs; queued runs wait) */
+        post: operations["ProjectControls.pause"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{id}/plans": {
         parameters: {
             query?: never;
@@ -528,6 +545,23 @@ export interface paths {
         put?: never;
         /** Submit a requirements revision; starts the PM run */
         post: operations["Planning.submit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume a paused project (its paused runs are re-queued from their checkpoints) */
+        post: operations["ProjectControls.resume"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2211,6 +2245,50 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    "ProjectControls.pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        key: string;
+                        name: string;
+                        description: string | null;
+                        /** @enum {string} */
+                        status: "active" | "paused" | "archived";
+                        taskSeq: number;
+                        budgetUsdMonthly: string | null;
+                        budgetUsdPerTask: string | null;
+                        settings: {
+                            [key: string]: unknown;
+                        };
+                        /** Format: uuid */
+                        createdBy: string;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        version: number;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     "Planning.listPlans": {
         parameters: {
             query?: never;
@@ -2555,6 +2633,50 @@ export interface operations {
                         createdAt: string;
                         /** Format: uuid */
                         runId: string;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "ProjectControls.resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        key: string;
+                        name: string;
+                        description: string | null;
+                        /** @enum {string} */
+                        status: "active" | "paused" | "archived";
+                        taskSeq: number;
+                        budgetUsdMonthly: string | null;
+                        budgetUsdPerTask: string | null;
+                        settings: {
+                            [key: string]: unknown;
+                        };
+                        /** Format: uuid */
+                        createdBy: string;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        version: number;
                     };
                 };
             };

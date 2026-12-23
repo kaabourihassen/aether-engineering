@@ -22,7 +22,7 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import { isUniqueViolation } from '../database/pg-errors.js';
 import { retryOnConflict } from '../database/tx-retry.js';
-import { type AgentRunRow, agentRuns, agents, deadLetters, llmCalls, outboxEvents, type RunStatus, runEvents, workspaces } from '../database/schema.js';
+import { type AgentRunRow, agentRuns, agents, deadLetters, llmCalls, outboxEvents, type ProjectRow, projects, type RunStatus, runEvents, workspaces } from '../database/schema.js';
 import { WorkersService } from '../health/health.module.js';
 import { currentTraceparent, OutboxService } from '../outbox/outbox.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
@@ -246,11 +246,86 @@ export class RunsService {
     return this.db.transaction(async (tx) => {
       const run = await this.lock(tx, runId);
       if (run.status !== 'PAUSED') throw problems.conflict('INVALID_TRANSITION', `Only paused runs can be resumed (run is ${run.status})`);
-      const updated = await this.setStatus(tx, run, 'QUEUED', { directive: 'continue', resumeFromCheckpoint: true, workerId: null, leaseExpiresAt: null, finishedAt: null });
-      await this.enqueueRun(tx, runId, `${runId}:resume:${run.version + 1}`);
-      await this.audit.append(tx, { actor: { type: 'human', userId }, action: 'run.resumed', subject: { type: 'agent_run', id: runId } });
+      // M6c: a run of a paused project waits for the project; resuming it alone would undo the project pause.
+      if (run.projectId && (await this.projectStatus(tx, run.projectId)) === 'paused') {
+        throw problems.conflict('PROJECT_PAUSED', 'The run belongs to a paused project: resume the project instead');
+      }
+      return this.requeuePaused(tx, run, { type: 'human', userId });
+    });
+  }
+
+  /**
+   * M6 AC 3 (doc 09 `/projects/{id}:pause`): the project stops all agent execution. Active runs get the `pause`
+   * directive (their next heartbeat delivers it), queued runs are parked PAUSED, and claims are refused while the
+   * project is paused (see `claim`). The scheduler already starts nothing for a project that is not active.
+   */
+  async pauseProject(projectId: string, userId: string): Promise<ProjectRow> {
+    return this.db.transaction(async (tx) => {
+      const project = await this.lockProject(tx, projectId);
+      if (project.status !== 'active') throw problems.conflict('PROJECT_NOT_ACTIVE', `Only an active project can be paused (project is ${project.status})`);
+      const actor: Actor = { type: 'human', userId };
+      const runs = await tx.select().from(agentRuns)
+        .where(and(eq(agentRuns.projectId, projectId), inArray(agentRuns.status, ['QUEUED', 'CLAIMED', 'RUNNING'])))
+        .orderBy(asc(agentRuns.id))
+        .for('update');
+      let directed = 0;
+      let paused = 0;
+      for (const run of runs) {
+        const subject = { type: 'agent_run', id: run.id };
+        if (run.status === 'QUEUED') {
+          await this.setStatus(tx, run, 'PAUSED', { directive: 'pause' });
+          await this.audit.append(tx, { actor, action: 'run.paused', projectId, subject, data: { reason: 'project_paused' } });
+          paused++;
+        } else if (run.directive === 'continue') {
+          await tx.update(agentRuns).set({ directive: 'pause', updatedAt: new Date(), version: sql`${agentRuns.version} + 1` }).where(eq(agentRuns.id, run.id));
+          await this.audit.append(tx, { actor, action: 'run.pause_requested', projectId, subject, data: { reason: 'project_paused' } });
+          directed++;
+        }
+      }
+      const updated = await this.setProjectStatus(tx, projectId, 'paused');
+      await this.audit.append(tx, { actor, action: 'project.paused', projectId, subject: { type: 'project', id: projectId }, data: { directed, paused } });
       return updated;
     });
+  }
+
+  /** M6 AC 3: the project runs again; every paused run of the project is re-queued from its checkpoint. */
+  async resumeProject(projectId: string, userId: string): Promise<ProjectRow> {
+    return this.db.transaction(async (tx) => {
+      const project = await this.lockProject(tx, projectId);
+      if (project.status !== 'paused') throw problems.conflict('PROJECT_NOT_PAUSED', `Only a paused project can be resumed (project is ${project.status})`);
+      const actor: Actor = { type: 'human', userId };
+      const runs = await tx.select().from(agentRuns)
+        .where(and(eq(agentRuns.projectId, projectId), eq(agentRuns.status, 'PAUSED')))
+        .orderBy(asc(agentRuns.id))
+        .for('update');
+      for (const run of runs) await this.requeuePaused(tx, run, actor);
+      const updated = await this.setProjectStatus(tx, projectId, 'active');
+      await this.audit.append(tx, { actor, action: 'project.resumed', projectId, subject: { type: 'project', id: projectId }, data: { resumed: runs.length } });
+      return updated;
+    });
+  }
+
+  private async requeuePaused(tx: Tx, run: AgentRunRow, actor: Actor): Promise<AgentRunRow> {
+    const updated = await this.setStatus(tx, run, 'QUEUED', { directive: 'continue', resumeFromCheckpoint: true, workerId: null, leaseExpiresAt: null, finishedAt: null });
+    await this.enqueueRun(tx, run.id, `${run.id}:resume:${run.version + 1}`);
+    await this.audit.append(tx, { actor, action: 'run.resumed', projectId: run.projectId ?? undefined, subject: { type: 'agent_run', id: run.id } });
+    return updated;
+  }
+
+  private async lockProject(tx: Tx, projectId: string): Promise<ProjectRow> {
+    const [project] = await tx.select().from(projects).where(eq(projects.id, projectId)).for('update');
+    if (!project) throw problems.notFound('Project');
+    return project;
+  }
+
+  private async setProjectStatus(tx: Tx, projectId: string, status: 'active' | 'paused'): Promise<ProjectRow> {
+    const [row] = await tx.update(projects).set({ status, updatedAt: new Date(), version: sql`${projects.version} + 1` }).where(eq(projects.id, projectId)).returning();
+    return row!;
+  }
+
+  private async projectStatus(tx: Tx, projectId: string): Promise<ProjectRow['status'] | undefined> {
+    const [row] = await tx.select({ status: projects.status }).from(projects).where(eq(projects.id, projectId));
+    return row?.status;
   }
 
   // ───────────────────────── Internal (agent runtime) ─────────────────────────
@@ -275,6 +350,14 @@ export class RunsService {
           : run.agentVersionId && run.agentVersionId !== agentRow.activeVersionId
             ? { code: 'AGENT_VERSION_RETIRED', message: `${run.agentKey}@${run.agentVersion} is no longer the active version` }
             : null;
+      // M6c: a queued run of a paused project is parked PAUSED (project resume re-queues it). The project row is
+      // read under the run lock: a concurrent project pause either already sees this run QUEUED (and parks it) or
+      // has committed `paused` before this read.
+      if (!reclaim && run.projectId && (await this.projectStatus(tx, run.projectId)) === 'paused') {
+        await this.setStatus(tx, run, 'PAUSED', { directive: 'pause' });
+        await this.audit.append(tx, { actor: { type: 'service', service: 'agent_runtime' }, action: 'run.paused', projectId: run.projectId, subject: { type: 'agent_run', id: runId }, data: { reason: 'project_paused' } });
+        return { refused: false as const, deferred: false as const, projectPaused: true as const };
+      }
       if (refusal) {
         await this.setStatus(tx, run, 'CANCELLED', { error: { class: 'POLICY_DENIED', ...refusal }, finishedAt: new Date() });
         await this.audit.append(tx, { actor: { type: 'service', service: 'agent_runtime' }, action: 'run.cancelled', subject: { type: 'agent_run', id: runId }, data: { reason: refusal.code } });
@@ -333,6 +416,9 @@ export class RunsService {
         lease: { expiresAt: leaseExpiresAt.toISOString(), heartbeatIntervalSec: this.config.RUN_HEARTBEAT_INTERVAL_SECONDS },
       }) };
     });
+    if ('projectPaused' in outcome) {
+      throw problems.conflict('RUN_NOT_CLAIMABLE', 'PROJECT_PAUSED: the project is paused; the run waits PAUSED until the project resumes', { status: 'PAUSED', reason: 'PROJECT_PAUSED' });
+    }
     if (outcome.deferred) {
       throw problems.conflict('RUN_NOT_CLAIMABLE', 'SANDBOX_UNAVAILABLE: no executor reports Docker up; the run stays queued and is dispatched again later', { status: 'QUEUED', reason: 'SANDBOX_UNAVAILABLE' });
     }
