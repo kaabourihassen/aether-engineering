@@ -62,6 +62,39 @@ describe('project pause and resume (M6 AC 3)', () => {
     expect(await auditOf('project.paused', projectId)).toEqual([{ data: { directed: 1, paused: 1 } }]);
   });
 
+  it('a resume before the next heartbeat withdraws the pause directive (review I-2)', async () => {
+    const projectId = await createProject();
+    const active = await createRun(projectId);
+    const token = (await claim(active)).body.capabilityToken as string;
+    await pause(projectId);
+    expect((await resume(projectId)).status).toBe(200);
+    expect((await heartbeat(active, token)).body.directive).toBe('continue');
+    expect(await runOf(active)).toMatchObject({ status: 'RUNNING', directive: 'continue' });
+    expect(await auditOf('project.resumed', projectId)).toEqual([{ data: { resumed: 0, continued: 1 } }]);
+  });
+
+  it('a pause that loses a deadlock to a transaction holding its run is retried, not a 500 (review I-1)', async () => {
+    const projectId = await createProject();
+    const active = await createRun(projectId);
+    await claim(active);
+    const other = await infra.ownerPool.connect();
+    try {
+      // What a completing breakdown run does: its run locked first, then the project row (task_seq).
+      await other.query('BEGIN');
+      await other.query('SELECT id FROM agent_runs WHERE id = $1 FOR UPDATE', [active]);
+      const paused = pause(projectId).then((r) => r);
+      await new Promise((r) => setTimeout(r, 300)); // the pause now holds the project and waits for the run
+      await other.query('UPDATE projects SET task_seq = task_seq + 1 WHERE id = $1', [projectId]); // the cycle: Postgres aborts the pause
+      await other.query('COMMIT');
+      const res = await paused;
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('paused');
+    } finally {
+      other.release();
+    }
+    expect(await runOf(active)).toMatchObject({ directive: 'pause' });
+  });
+
   it('a queued run of a paused project is refused at claim and parked PAUSED', async () => {
     const projectId = await createProject();
     expect((await pause(projectId)).status).toBe(200);
@@ -85,7 +118,7 @@ describe('project pause and resume (M6 AC 3)', () => {
     for (const id of [a, b]) expect(await runOf(id)).toMatchObject({ status: 'QUEUED', directive: 'continue', resumeFromCheckpoint: true });
     const { rows: after } = await infra.ownerPool.query(`SELECT count(*)::int AS n FROM outbox_events WHERE type = 'run.dispatch' AND payload->>'runId' = ANY($1)`, [[a, b]]);
     expect(after[0].n - before[0].n).toBe(2);
-    expect(await auditOf('project.resumed', projectId)).toEqual([{ data: { resumed: 2 } }]);
+    expect(await auditOf('project.resumed', projectId)).toEqual([{ data: { resumed: 2, continued: 0 } }]);
     await t.app.get(OutboxRelay).tick();
     expect((await claim(a)).status).toBe(200);
   });

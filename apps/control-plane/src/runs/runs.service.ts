@@ -293,7 +293,9 @@ export class RunsService {
    * project is paused (see `claim`). The scheduler already starts nothing for a project that is not active.
    */
   async pauseProject(projectId: string, userId: string): Promise<ProjectRow> {
-    return this.db.transaction(async (tx) => {
+    // Project then runs: a completing run locks itself then the project (task_seq), so a deadlock can abort either
+    // side; Postgres picks the victim, and this side retries like `complete` does (review I-1).
+    return retryOnConflict(() => this.db.transaction(async (tx) => {
       const project = await this.lockProject(tx, projectId);
       if (project.status !== 'active') throw problems.conflict('PROJECT_NOT_ACTIVE', `Only an active project can be paused (project is ${project.status})`);
       const actor: Actor = { type: 'human', userId };
@@ -318,24 +320,36 @@ export class RunsService {
       const updated = await this.setProjectStatus(tx, projectId, 'paused');
       await this.audit.append(tx, { actor, action: 'project.paused', projectId, subject: { type: 'project', id: projectId }, data: { directed, paused } });
       return updated;
-    });
+    }));
   }
 
   /** M6 AC 3: the project runs again; every paused run of the project is re-queued from its checkpoint. */
   async resumeProject(projectId: string, userId: string): Promise<ProjectRow> {
-    return this.db.transaction(async (tx) => {
+    return retryOnConflict(() => this.db.transaction(async (tx) => {
       const project = await this.lockProject(tx, projectId);
       if (project.status !== 'paused') throw problems.conflict('PROJECT_NOT_PAUSED', `Only a paused project can be resumed (project is ${project.status})`);
       const actor: Actor = { type: 'human', userId };
       const runs = await tx.select().from(agentRuns)
-        .where(and(eq(agentRuns.projectId, projectId), eq(agentRuns.status, 'PAUSED')))
+        .where(and(eq(agentRuns.projectId, projectId), inArray(agentRuns.status, ['PAUSED', 'CLAIMED', 'RUNNING'])))
         .orderBy(asc(agentRuns.id))
         .for('update');
-      for (const run of runs) await this.requeuePaused(tx, run, actor);
+      let resumed = 0;
+      let continued = 0;
+      for (const run of runs) {
+        if (run.status === 'PAUSED') {
+          await this.requeuePaused(tx, run, actor);
+          resumed++;
+        } else if (run.directive === 'pause') {
+          // Review I-2: a run that has not heard the pause yet (no heartbeat since) simply carries on.
+          await tx.update(agentRuns).set({ directive: 'continue', updatedAt: new Date(), version: sql`${agentRuns.version} + 1` }).where(eq(agentRuns.id, run.id));
+          await this.audit.append(tx, { actor, action: 'run.pause_withdrawn', projectId, subject: { type: 'agent_run', id: run.id }, data: { reason: 'project_resumed' } });
+          continued++;
+        }
+      }
       const updated = await this.setProjectStatus(tx, projectId, 'active');
-      await this.audit.append(tx, { actor, action: 'project.resumed', projectId, subject: { type: 'project', id: projectId }, data: { resumed: runs.length } });
+      await this.audit.append(tx, { actor, action: 'project.resumed', projectId, subject: { type: 'project', id: projectId }, data: { resumed, continued } });
       return updated;
-    });
+    }));
   }
 
   private async requeuePaused(tx: Tx, run: AgentRunRow, actor: Actor): Promise<AgentRunRow> {
