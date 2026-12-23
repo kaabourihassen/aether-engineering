@@ -56,7 +56,7 @@ threats:
             No eval measures injection detection yet. TH1 rests on the structural controls above, which hold whatever
             the model decides; detection would add a report, not a barrier. Follow-up: injection fixtures in the
             security-engineer eval.
-          signoff: pending
+          signoff: "KAABOURI Hassen, 2026-12-23"
 
   - id: TH2
     title: Data exfiltration from sandbox
@@ -119,7 +119,7 @@ threats:
             Sandboxes run Docker's default seccomp profile (never unconfined, tested above) under runc. gVisor is an
             option (U-05) that is not enabled: on a single-user local deployment the sandbox runs code from the PO's own
             repositories, behind cap_drop ALL, a read-only rootfs, no network in tests and resource limits.
-          signoff: pending
+          signoff: "KAABOURI Hassen, 2026-12-23"
 
   - id: TH4
     title: Docker API abuse
@@ -334,7 +334,7 @@ threats:
             Doc 13 marks it optional. The nightly verification detects tampering by the application role; an attacker with
             database owner rights could rewrite the chain unseen. On a single-host deployment there is no external
             location the attacker could not also reach. Revisit with an off-host backup target (M7b).
-          signoff: pending
+          signoff: "KAABOURI Hassen, 2026-12-23"
 
   - id: TH13
     title: Cross-project leakage
