@@ -37,7 +37,8 @@ describe('the quality flow end to end on a fixture repository (M5 AC 1)', () => 
     // Setup by the PO: a project and its GitHub repository.
     const projectId = await po.project();
     const repo = await h.githubRepo(projectId);
-    const since = new Date();
+    // Everything audited after the setup, by sequence: a JS Date (ms) can sort before a row of the same millisecond (µs).
+    const since = Number((await q<{ s: string | null }>('SELECT max(seq) AS s FROM audit.events'))[0]!.s ?? 0);
     // The requirement.
     const submitted = await po.submit(projectId, SAMPLE_REQUIREMENTS);
     expect(submitted.status, JSON.stringify(submitted.body)).toBeLessThan(300);
@@ -101,7 +102,7 @@ describe('the quality flow end to end on a fixture repository (M5 AC 1)', () => 
     // No human moved the task; every human decision after the requirement was an approval.
     expect(await q("SELECT 1 FROM task_transitions WHERE task_id = $1 AND actor->>'type' = 'human'", [task!.id])).toHaveLength(0);
     const human = await q<{ action: string; subject_id: string; data: { runId?: string } }>(
-      "SELECT action, subject_id, data FROM audit.events WHERE project_id = $1 AND actor->>'type' = 'human' AND occurred_at >= $2 ORDER BY seq", [projectId, since]);
+      "SELECT action, subject_id, data FROM audit.events WHERE project_id = $1 AND actor->>'type' = 'human' AND seq > $2 ORDER BY seq", [projectId, since]);
     // The requirement itself: its draft, its submission and the PM run the submission starts in the same transaction.
     const pmRun = human.find((e) => e.action === 'requirements.submitted')?.data.runId;
     expect(pmRun).toBeDefined();
