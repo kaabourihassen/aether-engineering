@@ -746,6 +746,41 @@ export class RunsService {
 
   // ───────────────────────── Shared helpers ─────────────────────────
 
+  /**
+   * A new attempt of a run that ended (the reaper after a lost lease; a dead-letter retry, M6c): same spec, attempt + 1,
+   * resumed from the checkpoint, attached to the original trace, queued. `maxAttempts` grows when a person retries
+   * past the limit.
+   */
+  async newAttempt(tx: Tx, run: AgentRunRow, actor: Actor, idempotencyKey: string): Promise<string> {
+    const id = newId();
+    const attempt = run.attempt + 1;
+    await tx.insert(agentRuns).values({
+      id,
+      rootRunId: run.rootRunId,
+      parentRunId: run.id,
+      projectId: run.projectId,
+      taskId: run.taskId,
+      agentKey: run.agentKey,
+      agentVersion: run.agentVersion,
+      promptSha256: run.promptSha256,
+      outputSchema: run.outputSchema,
+      modelPolicy: run.modelPolicy,
+      purpose: run.purpose,
+      attempt,
+      maxAttempts: Math.max(run.maxAttempts, attempt),
+      resumeFromCheckpoint: true,
+      status: 'QUEUED',
+      traceparent: run.traceparent, // retries stay attached to the original request's trace
+      input: run.input,
+      limits: run.limits,
+      allowedTools: run.allowedTools,
+      idempotencyKey,
+      createdBy: actor,
+    });
+    await this.enqueueRun(tx, id, idempotencyKey);
+    return id;
+  }
+
   async enqueueRun(tx: Tx, runId: string, idempotencyKey: string, availableAt?: Date): Promise<void> {
     await this.outbox.enqueue(tx, {
       type: 'run.dispatch',

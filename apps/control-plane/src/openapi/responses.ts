@@ -118,6 +118,25 @@ export const ArtifactResponse = z.strictObject({
   id, projectId: id.nullable(), runId: id.nullable(), kind: z.string(), mediaType: z.string(), sizeBytes: z.number().int(), sha256: z.string(),
   redacted: z.boolean(), createdAt: ts,
 });
+/** M6c: doc 09 `/dead-letters` (never the job payload). */
+export const DeadLetterResponse = z.strictObject({
+  id, queue: z.string(), jobId: z.string(), error: z.string(), attempts: z.number().int(), createdAt: ts, resolvedAt: ts.nullable(), resolution: z.string().nullable(),
+});
+export const DeadLetterItemResponse = DeadLetterResponse.extend({
+  run: z.strictObject({ id, agentKey: z.string(), projectId: id.nullable(), taskId: id.nullable(), status: z.string() }).nullable(),
+});
+/** M6c: doc 09 `/settings`: effective configuration; secrets only as presence booleans. */
+export const SettingsResponse = z.strictObject({
+  modelAliases: z.record(z.string(), z.strictObject({ provider: z.string(), model: z.string() })),
+  runLimits: z.strictObject({
+    leaseSeconds: z.number().int(), heartbeatIntervalSeconds: z.number().int(), maxAttempts: z.number().int(), maxInfraFailures: z.number().int(), planMaxAttempts: z.number().int(),
+  }),
+  securityScanners: z.array(z.string()),
+  embeddingModel: z.string(),
+  github: z.strictObject({ configured: z.boolean(), appSlug: z.string().nullable() }),
+  secrets: z.strictObject({ githubAppPrivateKey: z.boolean(), githubWebhookSecret: z.boolean(), evidenceSigningKey: z.boolean(), tokenSigningKey: z.boolean() }),
+  modelPricesPath: z.string(),
+});
 export const RunEventResponse = z.strictObject({
   runId: id, id, step: z.number().int(), type: z.string(), payload: json, occurredAt: ts, receivedAt: ts, seq: z.number().int(),
 });

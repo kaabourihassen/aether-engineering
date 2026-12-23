@@ -294,6 +294,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dead-letters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Dead letters (jobs that exhausted their retries), newest first */
+        get: operations["DeadLetters.list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dead-letters/{id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resolve a dead letter with a note */
+        post: operations["DeadLetters.resolve"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dead-letters/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry a dead run as a new attempt (not for a task run) */
+        post: operations["DeadLetters.retry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/github/installations": {
         parameters: {
             query?: never;
@@ -540,7 +591,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** A project's repositories */
+        get: operations["Repositories.list"];
         put?: never;
         /** Connect a GitHub repository (IN-74) or register a local one (IN-12) */
         post: operations["Repositories.connect"];
@@ -909,6 +961,23 @@ export interface paths {
         head?: never;
         /** Triage a security finding (owner; a note; TOTP for CRITICAL/HIGH) */
         patch: operations["SecurityFindings.triage"];
+        trace?: never;
+    };
+    "/api/v1/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Effective settings (no secret values; model prices at /settings/model-prices) */
+        get: operations["Settings.get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/settings/model-prices": {
@@ -1926,6 +1995,128 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    "DeadLetters.list": {
+        parameters: {
+            query?: {
+                status?: "open" | "resolved" | "all";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            queue: string;
+                            jobId: string;
+                            error: string;
+                            attempts: number;
+                            /** Format: date-time */
+                            createdAt: string;
+                            resolvedAt: string | null;
+                            resolution: string | null;
+                            run: {
+                                /** Format: uuid */
+                                id: string;
+                                agentKey: string;
+                                projectId: string | null;
+                                taskId: string | null;
+                                status: string;
+                            } | null;
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "DeadLetters.resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    note: string;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        queue: string;
+                        jobId: string;
+                        error: string;
+                        attempts: number;
+                        /** Format: date-time */
+                        createdAt: string;
+                        resolvedAt: string | null;
+                        resolution: string | null;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "DeadLetters.retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        queue: string;
+                        jobId: string;
+                        error: string;
+                        attempts: number;
+                        /** Format: date-time */
+                        createdAt: string;
+                        resolvedAt: string | null;
+                        resolution: string | null;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     "Github.list": {
         parameters: {
             query?: never;
@@ -2539,6 +2730,62 @@ export interface operations {
                                 security: (("APPROVED" | "APPROVED_WITH_COMMENTS" | "CHANGES_REQUESTED" | "REJECTED" | "PASS" | "PASS_WITH_FINDINGS" | "BLOCK") | "not_required") | null;
                                 qa: ("PASSED" | "FAILED") | null;
                             };
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Repositories.list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            /** Format: uuid */
+                            id: string;
+                            /** Format: uuid */
+                            projectId: string;
+                            installationId: string | null;
+                            githubRepoId: number | null;
+                            fullName: string;
+                            defaultBranch: string;
+                            enabled: boolean;
+                            protectedBranches: string[];
+                            branchProtectionVerifiedAt: string | null;
+                            executionProfile: {
+                                [key: string]: unknown;
+                            };
+                            sensitivePaths: string[];
+                            cloneUrl: string | null;
+                            /** Format: date-time */
+                            createdAt: string;
+                            /** Format: date-time */
+                            updatedAt: string;
+                            version: number;
+                            /** @enum {string} */
+                            source: "local" | "github";
+                            protection: {
+                                protected: boolean;
+                                findings: string[];
+                                /** Format: date-time */
+                                checkedAt: string;
+                            } | null;
+                            protectionOverrideApprovalId: string | null;
                         }[];
                     };
                 };
@@ -4266,6 +4513,54 @@ export interface operations {
                         status: "open" | "fixed" | "false_positive" | "accepted_risk";
                         /** Format: date-time */
                         createdAt: string;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Settings.get": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        modelAliases: {
+                            [key: string]: {
+                                provider: string;
+                                model: string;
+                            };
+                        };
+                        runLimits: {
+                            leaseSeconds: number;
+                            heartbeatIntervalSeconds: number;
+                            maxAttempts: number;
+                            maxInfraFailures: number;
+                            planMaxAttempts: number;
+                        };
+                        securityScanners: string[];
+                        embeddingModel: string;
+                        github: {
+                            configured: boolean;
+                            appSlug: string | null;
+                        };
+                        secrets: {
+                            githubAppPrivateKey: boolean;
+                            githubWebhookSecret: boolean;
+                            evidenceSigningKey: boolean;
+                            tokenSigningKey: boolean;
+                        };
+                        modelPricesPath: string;
                     };
                 };
             };

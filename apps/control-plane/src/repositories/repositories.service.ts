@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { validatorFor } from '@aether/contracts';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import type { Actor } from '../audit/audit-hash.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -49,6 +49,12 @@ export class RepositoriesService {
 
   connect(projectId: string, input: LocalRepositoryInput | GithubRepositoryInput, actor: Actor): Promise<RepositoryRow> {
     return 'installationId' in input ? this.connectGithub(projectId, input, actor) : this.registerLocal(projectId, input, actor);
+  }
+
+  /** M6c: the project's repositories (404 for an unknown project). */
+  async listForProject(projectId: string): Promise<RepositoryRow[]> {
+    await this.projects.get(projectId);
+    return this.db.select().from(repositories).where(eq(repositories.projectId, projectId)).orderBy(asc(repositories.fullName), asc(repositories.id));
   }
 
   async get(id: string, tx: DbOrTx = this.db): Promise<RepositoryRow> {

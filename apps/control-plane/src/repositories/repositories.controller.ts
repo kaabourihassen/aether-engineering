@@ -42,6 +42,12 @@ export class RepositoriesController {
     return this.repositories.connect(id, input, sessionActor(req));
   }
 
+  @Get('projects/:id/repositories')
+  @ApiContract({ summary: "A project's repositories", response: R.Items(R.RepositoryResponse) })
+  async list(@Param('id', uuid) id: string) {
+    return { items: await this.repositories.listForProject(id) };
+  }
+
   @Get('repositories/:id')
   @ApiContract({ summary: 'Get a repository', response: R.RepositoryResponse })
   get(@Param('id', uuid) id: string) {
