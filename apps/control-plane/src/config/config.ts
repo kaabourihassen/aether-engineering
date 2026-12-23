@@ -78,6 +78,7 @@ const EnvSchema = z.object({
   GITHUB_APP_ID: z.preprocess(emptyAsUnset, z.coerce.number().int().positive().optional()),
   GITHUB_APP_SLUG: z.preprocess(emptyAsUnset, z.string().min(1).optional()),
   GITHUB_API_URL: z.string().url().default('https://api.github.com'),
+  AUDIT_VERIFY_INTERVAL_MS: z.coerce.number().int().min(60_000).default(86_400_000), // IN-120: daily hash-chain check
   GITHUB_VERIFY_INTERVAL_MS: z.coerce.number().int().min(1000).default(86_400_000), // IN-75: daily re-verify
   GITHUB_SYNC_INTERVAL_MS: z.coerce.number().int().min(1000).default(60_000), // IN-84: open pull request poll
   /** Agent definitions + prompts (IN-18). Default: the repository's agents/ (src/config → repo root). */

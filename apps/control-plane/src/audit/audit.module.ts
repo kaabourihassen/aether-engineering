@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { Roles } from '../auth/auth.types.js';
 import { parseBody } from '../common/problem.js';
 import { AuditService } from './audit.service.js';
+import { AuditChainVerifier } from './chain-verifier.js';
 import { ApiContract } from '../openapi/api-contract.decorator.js';
 import * as R from '../openapi/responses.js';
 
@@ -35,5 +36,5 @@ export class AuditController {
 }
 
 @Global()
-@Module({ controllers: [AuditController], providers: [AuditService], exports: [AuditService] })
+@Module({ controllers: [AuditController], providers: [AuditService, AuditChainVerifier], exports: [AuditService] })
 export class AuditModule {}
