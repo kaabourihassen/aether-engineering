@@ -59,32 +59,8 @@ export class ReaperService implements OnApplicationBootstrap, OnApplicationShutd
         result.lost.push(run.id);
 
         if (run.attempt < run.maxAttempts) {
-          const id = newId();
           const attempt = run.attempt + 1;
-          await tx.insert(agentRuns).values({
-            id,
-            rootRunId: run.rootRunId,
-            parentRunId: run.id,
-            projectId: run.projectId,
-            taskId: run.taskId,
-            agentKey: run.agentKey,
-            agentVersion: run.agentVersion,
-            promptSha256: run.promptSha256,
-            outputSchema: run.outputSchema,
-            modelPolicy: run.modelPolicy,
-            purpose: run.purpose,
-            attempt,
-            maxAttempts: run.maxAttempts,
-            resumeFromCheckpoint: true,
-            status: 'QUEUED',
-            traceparent: run.traceparent, // retries stay attached to the original request's trace
-            input: run.input,
-            limits: run.limits,
-            allowedTools: run.allowedTools,
-            idempotencyKey: `${run.rootRunId}:attempt:${attempt}`,
-            createdBy: actor,
-          });
-          await this.runs.enqueueRun(tx, id, `${run.rootRunId}:attempt:${attempt}`);
+          const id = await this.runs.newAttempt(tx, run, actor, `${run.rootRunId}:attempt:${attempt}`);
           await this.audit.append(tx, { actor, action: 'run.retried', subject: { type: 'agent_run', id }, data: { previousRunId: run.id, attempt } });
           result.retried.push(id);
         } else {

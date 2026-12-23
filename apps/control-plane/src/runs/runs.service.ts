@@ -22,7 +22,7 @@ import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import { isUniqueViolation } from '../database/pg-errors.js';
 import { retryOnConflict } from '../database/tx-retry.js';
-import { type AgentRunRow, agentRuns, agents, deadLetters, llmCalls, outboxEvents, type RunStatus, runEvents, workspaces } from '../database/schema.js';
+import { type AgentRunRow, agentRuns, agents, deadLetters, llmCalls, outboxEvents, type ProjectRow, projects, type RunStatus, runEvents, workspaces } from '../database/schema.js';
 import { WorkersService } from '../health/health.module.js';
 import { currentTraceparent, OutboxService } from '../outbox/outbox.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
@@ -200,6 +200,39 @@ export class RunsService {
     return this.db.select().from(runEvents).where(eq(runEvents.runId, runId)).orderBy(asc(runEvents.occurredAt), asc(runEvents.id)).limit(limit);
   }
 
+  /**
+   * Doc 09 `/runs/{id}/tool-calls/{toolCallId}` (M6c): one tool call from its started and finished events. The
+   * runtime records the input's digest and a redacted output preview (≤ 4000 chars), not the full input or output.
+   */
+  async toolCall(runId: string, toolCallId: string) {
+    await this.get(runId);
+    const rows = await this.db
+      .select({ type: runEvents.type, step: runEvents.step, payload: runEvents.payload, occurredAt: runEvents.occurredAt })
+      .from(runEvents)
+      .where(and(
+        eq(runEvents.runId, runId),
+        inArray(runEvents.type, ['tool_call_started', 'tool_call_finished']),
+        sql`${runEvents.payload}->>'toolCallId' = ${toolCallId}`,
+      ))
+      .orderBy(asc(runEvents.seq));
+    const start = rows.find((r) => r.type === 'tool_call_started');
+    if (!start) throw problems.notFound('Tool call');
+    const end = rows.find((r) => r.type === 'tool_call_finished');
+    const str = (v: unknown) => (typeof v === 'string' ? v : null);
+    return {
+      toolCallId,
+      tool: str(start.payload.tool) ?? '',
+      step: start.step,
+      startedAt: start.occurredAt.toISOString(),
+      inputDigest: str(start.payload.inputDigest) ?? '',
+      finishedAt: end ? end.occurredAt.toISOString() : null,
+      ok: end && typeof end.payload.ok === 'boolean' ? end.payload.ok : null,
+      errorCode: end ? str(end.payload.errorCode) : null,
+      durationMs: end && typeof end.payload.durationMs === 'number' ? end.payload.durationMs : null,
+      outputPreview: end ? str(end.payload.outputPreview) : null,
+    };
+  }
+
   async cancel(runId: string, userId: string): Promise<AgentRunRow> {
     return this.db.transaction(async (tx) => {
       const run = await this.lock(tx, runId);
@@ -246,11 +279,100 @@ export class RunsService {
     return this.db.transaction(async (tx) => {
       const run = await this.lock(tx, runId);
       if (run.status !== 'PAUSED') throw problems.conflict('INVALID_TRANSITION', `Only paused runs can be resumed (run is ${run.status})`);
-      const updated = await this.setStatus(tx, run, 'QUEUED', { directive: 'continue', resumeFromCheckpoint: true, workerId: null, leaseExpiresAt: null, finishedAt: null });
-      await this.enqueueRun(tx, runId, `${runId}:resume:${run.version + 1}`);
-      await this.audit.append(tx, { actor: { type: 'human', userId }, action: 'run.resumed', subject: { type: 'agent_run', id: runId } });
-      return updated;
+      // M6c: a run of a paused project waits for the project; resuming it alone would undo the project pause.
+      if (run.projectId && (await this.projectStatus(tx, run.projectId)) === 'paused') {
+        throw problems.conflict('PROJECT_PAUSED', 'The run belongs to a paused project: resume the project instead');
+      }
+      return this.requeuePaused(tx, run, { type: 'human', userId });
     });
+  }
+
+  /**
+   * M6 AC 3 (doc 09 `/projects/{id}:pause`): the project stops all agent execution. Active runs get the `pause`
+   * directive (their next heartbeat delivers it), queued runs are parked PAUSED, and claims are refused while the
+   * project is paused (see `claim`). The scheduler already starts nothing for a project that is not active.
+   */
+  async pauseProject(projectId: string, userId: string): Promise<ProjectRow> {
+    // Project then runs: a completing run locks itself then the project (task_seq), so a deadlock can abort either
+    // side; Postgres picks the victim, and this side retries like `complete` does (review I-1).
+    return retryOnConflict(() => this.db.transaction(async (tx) => {
+      const project = await this.lockProject(tx, projectId);
+      if (project.status !== 'active') throw problems.conflict('PROJECT_NOT_ACTIVE', `Only an active project can be paused (project is ${project.status})`);
+      const actor: Actor = { type: 'human', userId };
+      const runs = await tx.select().from(agentRuns)
+        .where(and(eq(agentRuns.projectId, projectId), inArray(agentRuns.status, ['QUEUED', 'CLAIMED', 'RUNNING'])))
+        .orderBy(asc(agentRuns.id))
+        .for('update');
+      let directed = 0;
+      let paused = 0;
+      for (const run of runs) {
+        const subject = { type: 'agent_run', id: run.id };
+        if (run.status === 'QUEUED') {
+          await this.setStatus(tx, run, 'PAUSED', { directive: 'pause' });
+          await this.audit.append(tx, { actor, action: 'run.paused', projectId, subject, data: { reason: 'project_paused' } });
+          paused++;
+        } else if (run.directive === 'continue') {
+          await tx.update(agentRuns).set({ directive: 'pause', updatedAt: new Date(), version: sql`${agentRuns.version} + 1` }).where(eq(agentRuns.id, run.id));
+          await this.audit.append(tx, { actor, action: 'run.pause_requested', projectId, subject, data: { reason: 'project_paused' } });
+          directed++;
+        }
+      }
+      const updated = await this.setProjectStatus(tx, projectId, 'paused');
+      await this.audit.append(tx, { actor, action: 'project.paused', projectId, subject: { type: 'project', id: projectId }, data: { directed, paused } });
+      return updated;
+    }));
+  }
+
+  /** M6 AC 3: the project runs again; every paused run of the project is re-queued from its checkpoint. */
+  async resumeProject(projectId: string, userId: string): Promise<ProjectRow> {
+    return retryOnConflict(() => this.db.transaction(async (tx) => {
+      const project = await this.lockProject(tx, projectId);
+      if (project.status !== 'paused') throw problems.conflict('PROJECT_NOT_PAUSED', `Only a paused project can be resumed (project is ${project.status})`);
+      const actor: Actor = { type: 'human', userId };
+      const runs = await tx.select().from(agentRuns)
+        .where(and(eq(agentRuns.projectId, projectId), inArray(agentRuns.status, ['PAUSED', 'CLAIMED', 'RUNNING'])))
+        .orderBy(asc(agentRuns.id))
+        .for('update');
+      let resumed = 0;
+      let continued = 0;
+      for (const run of runs) {
+        if (run.status === 'PAUSED') {
+          await this.requeuePaused(tx, run, actor);
+          resumed++;
+        } else if (run.directive === 'pause') {
+          // Review I-2: a run that has not heard the pause yet (no heartbeat since) simply carries on.
+          await tx.update(agentRuns).set({ directive: 'continue', updatedAt: new Date(), version: sql`${agentRuns.version} + 1` }).where(eq(agentRuns.id, run.id));
+          await this.audit.append(tx, { actor, action: 'run.pause_withdrawn', projectId, subject: { type: 'agent_run', id: run.id }, data: { reason: 'project_resumed' } });
+          continued++;
+        }
+      }
+      const updated = await this.setProjectStatus(tx, projectId, 'active');
+      await this.audit.append(tx, { actor, action: 'project.resumed', projectId, subject: { type: 'project', id: projectId }, data: { resumed, continued } });
+      return updated;
+    }));
+  }
+
+  private async requeuePaused(tx: Tx, run: AgentRunRow, actor: Actor): Promise<AgentRunRow> {
+    const updated = await this.setStatus(tx, run, 'QUEUED', { directive: 'continue', resumeFromCheckpoint: true, workerId: null, leaseExpiresAt: null, finishedAt: null });
+    await this.enqueueRun(tx, run.id, `${run.id}:resume:${run.version + 1}`);
+    await this.audit.append(tx, { actor, action: 'run.resumed', projectId: run.projectId ?? undefined, subject: { type: 'agent_run', id: run.id } });
+    return updated;
+  }
+
+  private async lockProject(tx: Tx, projectId: string): Promise<ProjectRow> {
+    const [project] = await tx.select().from(projects).where(eq(projects.id, projectId)).for('update');
+    if (!project) throw problems.notFound('Project');
+    return project;
+  }
+
+  private async setProjectStatus(tx: Tx, projectId: string, status: 'active' | 'paused'): Promise<ProjectRow> {
+    const [row] = await tx.update(projects).set({ status, updatedAt: new Date(), version: sql`${projects.version} + 1` }).where(eq(projects.id, projectId)).returning();
+    return row!;
+  }
+
+  private async projectStatus(tx: Tx, projectId: string): Promise<ProjectRow['status'] | undefined> {
+    const [row] = await tx.select({ status: projects.status }).from(projects).where(eq(projects.id, projectId));
+    return row?.status;
   }
 
   // ───────────────────────── Internal (agent runtime) ─────────────────────────
@@ -275,6 +397,14 @@ export class RunsService {
           : run.agentVersionId && run.agentVersionId !== agentRow.activeVersionId
             ? { code: 'AGENT_VERSION_RETIRED', message: `${run.agentKey}@${run.agentVersion} is no longer the active version` }
             : null;
+      // M6c: a queued run of a paused project is parked PAUSED (project resume re-queues it). The project row is
+      // read under the run lock: a concurrent project pause either already sees this run QUEUED (and parks it) or
+      // has committed `paused` before this read.
+      if (!reclaim && run.projectId && (await this.projectStatus(tx, run.projectId)) === 'paused') {
+        await this.setStatus(tx, run, 'PAUSED', { directive: 'pause' });
+        await this.audit.append(tx, { actor: { type: 'service', service: 'agent_runtime' }, action: 'run.paused', projectId: run.projectId, subject: { type: 'agent_run', id: runId }, data: { reason: 'project_paused' } });
+        return { refused: false as const, deferred: false as const, projectPaused: true as const };
+      }
       if (refusal) {
         await this.setStatus(tx, run, 'CANCELLED', { error: { class: 'POLICY_DENIED', ...refusal }, finishedAt: new Date() });
         await this.audit.append(tx, { actor: { type: 'service', service: 'agent_runtime' }, action: 'run.cancelled', subject: { type: 'agent_run', id: runId }, data: { reason: refusal.code } });
@@ -333,6 +463,9 @@ export class RunsService {
         lease: { expiresAt: leaseExpiresAt.toISOString(), heartbeatIntervalSec: this.config.RUN_HEARTBEAT_INTERVAL_SECONDS },
       }) };
     });
+    if ('projectPaused' in outcome) {
+      throw problems.conflict('RUN_NOT_CLAIMABLE', 'PROJECT_PAUSED: the project is paused; the run waits PAUSED until the project resumes', { status: 'PAUSED', reason: 'PROJECT_PAUSED' });
+    }
     if (outcome.deferred) {
       throw problems.conflict('RUN_NOT_CLAIMABLE', 'SANDBOX_UNAVAILABLE: no executor reports Docker up; the run stays queued and is dispatched again later', { status: 'QUEUED', reason: 'SANDBOX_UNAVAILABLE' });
     }
@@ -626,6 +759,41 @@ export class RunsService {
   }
 
   // ───────────────────────── Shared helpers ─────────────────────────
+
+  /**
+   * A new attempt of a run that ended (the reaper after a lost lease; a dead-letter retry, M6c): same spec, attempt + 1,
+   * resumed from the checkpoint, attached to the original trace, queued. `maxAttempts` grows when a person retries
+   * past the limit.
+   */
+  async newAttempt(tx: Tx, run: AgentRunRow, actor: Actor, idempotencyKey: string): Promise<string> {
+    const id = newId();
+    const attempt = run.attempt + 1;
+    await tx.insert(agentRuns).values({
+      id,
+      rootRunId: run.rootRunId,
+      parentRunId: run.id,
+      projectId: run.projectId,
+      taskId: run.taskId,
+      agentKey: run.agentKey,
+      agentVersion: run.agentVersion,
+      promptSha256: run.promptSha256,
+      outputSchema: run.outputSchema,
+      modelPolicy: run.modelPolicy,
+      purpose: run.purpose,
+      attempt,
+      maxAttempts: Math.max(run.maxAttempts, attempt),
+      resumeFromCheckpoint: true,
+      status: 'QUEUED',
+      traceparent: run.traceparent, // retries stay attached to the original request's trace
+      input: run.input,
+      limits: run.limits,
+      allowedTools: run.allowedTools,
+      idempotencyKey,
+      createdBy: actor,
+    });
+    await this.enqueueRun(tx, id, idempotencyKey);
+    return id;
+  }
 
   async enqueueRun(tx: Tx, runId: string, idempotencyKey: string, availableAt?: Date): Promise<void> {
     await this.outbox.enqueue(tx, {

@@ -37,3 +37,8 @@ export type QaReportSummary = ApiItem<'/api/v1/tasks/{id}/qa-reports'>;
 export type QaReportDetail = ApiResponse<'/api/v1/qa-reports/{id}'>;
 export type TestRunDetail = ApiResponse<'/api/v1/test-runs/{id}'>;
 export type ProjectSecurityFinding = ApiItem<'/api/v1/projects/{id}/security-findings'>;
+// M6c: repositories, dead letters, settings, model prices, tool calls.
+export type Repository = ApiResponse<'/api/v1/repositories/{id}'>;
+export type DeadLetter = ApiItem<'/api/v1/dead-letters'>;
+export type Settings = ApiResponse<'/api/v1/settings'>;
+export type ModelPrice = ApiItem<'/api/v1/settings/model-prices'>;

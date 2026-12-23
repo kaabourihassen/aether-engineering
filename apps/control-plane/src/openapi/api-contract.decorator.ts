@@ -18,7 +18,7 @@ export interface ApiContractSpec {
   /** Defaults to the route's @HttpCode, else 201 for POST and 200 otherwise. */
   status?: number;
   /** A Server-Sent Events route (IN-40). */
-  stream?: 'text/event-stream';
+  stream?: 'text/event-stream' | 'application/octet-stream';
 }
 
 export const ApiContract = (spec: ApiContractSpec): MethodDecorator => SetMetadata(API_CONTRACT, spec);

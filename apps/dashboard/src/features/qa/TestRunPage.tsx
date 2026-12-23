@@ -8,7 +8,7 @@ import { formatDateTime, formatDuration, formatInt } from '../../components/form
 const yesNo = (v: boolean) => (v ? 'Yes' : 'No');
 const count = (n: number | null) => (n === null ? '—' : formatInt(n));
 
-/** A signed test run record (doc 11): its facts and its artifacts' metadata. Downloading artifacts comes with M6c. */
+/** A signed test run record (doc 11): its facts and its artifacts, each downloadable (redacted, as an attachment). */
 export function TestRunPage() {
   const { testRunId = '' } = useParams();
   const run = useQuery({ queryKey: ['test-run', testRunId], queryFn: () => unwrap(api.GET('/api/v1/test-runs/{id}', { params: { path: { id: testRunId } } })) });
@@ -73,6 +73,7 @@ export function TestRunPage() {
                   <th>Size (bytes)</th>
                   <th>SHA-256</th>
                   <th>Redacted</th>
+                  <th>File</th>
                 </tr>
               </thead>
               <tbody>
@@ -85,6 +86,11 @@ export function TestRunPage() {
                       <code title={a.sha256}>{a.sha256.slice(0, 12)}</code>
                     </td>
                     <td>{yesNo(a.redacted)}</td>
+                    <td>
+                      <a href={`/api/v1/artifacts/${a.id}/content`} download>
+                        Download {a.role}
+                      </a>
+                    </td>
                   </tr>
                 ))}
               </tbody>

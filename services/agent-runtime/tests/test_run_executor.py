@@ -181,6 +181,24 @@ async def test_cancel_directive_stops_agent_and_reports_cancelled(executor: RunE
 
 
 @respx.mock
+async def test_pause_directive_stops_agent_and_reports_paused(executor: RunExecutor) -> None:
+    """M6 AC 3: the heartbeat that delivers `pause` (a run or project pause) stops the agent at its next safe point."""
+    respx.post(f"{BASE}/internal/v1/runs/{RUN_ID}/claim").mock(
+        return_value=httpx.Response(200, json=claim_body({"durationSeconds": 30}))
+    )
+    heartbeat = respx.post(f"{BASE}/internal/v1/runs/{RUN_ID}/heartbeat").mock(
+        side_effect=[heartbeat_ok(), heartbeat_ok("pause"), heartbeat_ok("pause")]
+    )
+    respx.post(f"{BASE}/internal/v1/runs/{RUN_ID}/events").mock(return_value=httpx.Response(202, json={}))
+    complete = respx.post(f"{BASE}/internal/v1/runs/{RUN_ID}/complete").mock(return_value=httpx.Response(200, json={}))
+
+    assert await executor.process(job()) == "completed"
+    assert json.loads(complete.calls[0].request.content)["status"] == "paused"
+    # stopped right after the heartbeat that carried the directive, not at the 30 s end
+    assert heartbeat.call_count <= 3
+
+
+@respx.mock
 async def test_lost_lease_abandons_attempt_without_reporting(executor: RunExecutor) -> None:
     respx.post(f"{BASE}/internal/v1/runs/{RUN_ID}/claim").mock(
         return_value=httpx.Response(200, json=claim_body({"durationSeconds": 30}))

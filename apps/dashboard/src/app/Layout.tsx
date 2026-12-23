@@ -30,6 +30,8 @@ export function Layout() {
               </>
             ) : null}
           </NavLink>
+          <NavLink to="/dead-letters">Dead letters</NavLink>
+          <NavLink to="/settings">Settings</NavLink>
         </nav>
         <div className="user">
           <span>{auth.user?.displayName}</span>

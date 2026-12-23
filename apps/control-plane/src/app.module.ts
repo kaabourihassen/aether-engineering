@@ -13,6 +13,8 @@ import type { AppConfig } from './config/config.js';
 import { ConfigModule } from './config/config.module.js';
 import { DatabaseModule } from './database/database.module.js';
 import { DevelopmentModule } from './development/development.module.js';
+import { ArtifactsModule } from './artifacts/artifacts.module.js';
+import { OperationsModule } from './operations/operations.module.js';
 import { EvidenceModule } from './evidence/evidence.module.js';
 import { HealthModule } from './health/health.module.js';
 import { OutboxModule } from './outbox/outbox.module.js';
@@ -63,6 +65,8 @@ export class AppModule {
         AgentsApiModule,
         MemoryModule,
         EvidenceModule,
+        ArtifactsModule,
+        OperationsModule,
         DevelopmentModule,
         PullRequestsModule,
         QualityModule,

@@ -6,6 +6,8 @@ export class ApiError extends Error {
     readonly title: string,
     readonly detail?: string,
     readonly errors?: { path: string; message: string }[],
+    /** The problem's own extra members (e.g. a guard refusal's `reasons` and `approvalId`). */
+    readonly extra: Record<string, unknown> = {},
   ) {
     super(detail ?? title);
     this.name = 'ApiError';
@@ -26,6 +28,7 @@ export class Unreachable extends Error {
 }
 
 export function toApiError(status: number, body: unknown): ApiError {
-  const p = (typeof body === 'object' && body !== null ? body : {}) as Partial<{ code: string; title: string; detail: string; errors: { path: string; message: string }[] }>;
-  return new ApiError(status, p.code ?? `HTTP_${status}`, p.title ?? `Request failed (${status})`, p.detail, p.errors);
+  const p = (typeof body === 'object' && body !== null ? body : {}) as Partial<{ code: string; title: string; detail: string; errors: { path: string; message: string }[] }> & Record<string, unknown>;
+  const { code, title, detail, errors, type: _type, status: _status, ...extra } = p;
+  return new ApiError(status, code ?? `HTTP_${status}`, title ?? `Request failed (${status})`, detail, errors, extra);
 }
