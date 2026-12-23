@@ -26,6 +26,7 @@ export type AgentDetail = ApiResponse<'/api/v1/agents/{key}'>;
 export type AgentEval = AgentDetail['evals'][number];
 export type CostMetrics = ApiResponse<'/api/v1/metrics/costs'>;
 export type AgentMetrics = ApiResponse<'/api/v1/metrics/agents'>;
+export type QualityMetrics = ApiResponse<'/api/v1/metrics/quality'>;
 // M6b: task timeline, communication history, pull request evidence, reviews, QA, test runs, security findings.
 export type TimelineItem = ApiItem<'/api/v1/tasks/{id}/timeline'>;
 export type CommunicationItem = ApiItem<'/api/v1/projects/{id}/communications'>;

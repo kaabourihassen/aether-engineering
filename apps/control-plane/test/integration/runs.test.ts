@@ -188,6 +188,67 @@ describe('walking skeleton protocol (control plane side)', () => {
     expect(rows).toHaveLength(1);
   });
 
+  // M7c (doc 14 §4 "Redis restart … no lost runs"): a run whose BullMQ job is gone (Redis lost it) would stay QUEUED forever.
+  /** Dispatches pending outbox rows, then makes the run and its dispatch look older than the redispatch threshold. */
+  async function dispatchedAndAged(runId: string) {
+    await t.app.get(OutboxRelay).tick();
+    await infra.ownerPool.query(`UPDATE agent_runs SET updated_at = now() - interval '1 hour' WHERE id = $1`, [runId]);
+    await infra.ownerPool.query(`UPDATE outbox_events SET dispatched_at = now() - interval '1 hour' WHERE type = 'run.dispatch' AND payload->>'runId' = $1`, [runId]);
+  }
+  const jobIdsOf = async (runId: string) =>
+    (await infra.ownerPool.query<{ id: string }>(`SELECT id FROM outbox_events WHERE type = 'run.dispatch' AND payload->>'runId' = $1 ORDER BY created_at`, [runId])).rows.map((r) => r.id);
+
+  it('a queued run whose job was lost is redispatched once and audited run.redispatched', async () => {
+    const queue = t.app.get<Queue>(AGENT_RUNS_QUEUE);
+    const run = await createRun();
+    await dispatchedAndAged(run.id);
+    const [jobId] = await jobIdsOf(run.id);
+    await (await queue.getJob(jobId!))!.remove(); // as if Redis restarted without it
+    const runs = t.app.get(RunsService);
+    expect(await runs.redispatchLost()).toEqual([run.id]);
+    await dispatchedAndAged(run.id); // the new job is in the queue now
+    expect(await runs.redispatchLost()).toEqual([]);
+    const ids = await jobIdsOf(run.id);
+    expect(ids).toHaveLength(2);
+    expect(await queue.getJob(ids[1]!)).toBeTruthy();
+    const { rows } = await infra.ownerPool.query(`SELECT data FROM audit.events WHERE action = 'run.redispatched' AND subject_id = $1`, [run.id]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].data).toMatchObject({ lostJobId: jobId });
+    expect((await claim(run.id)).status).toBe(200);
+  });
+
+  it('overlapping sweeps redispatch a lost job once (M7c final review I1)', async () => {
+    const queue = t.app.get<Queue>(AGENT_RUNS_QUEUE);
+    const run = await createRun();
+    await dispatchedAndAged(run.id);
+    const [jobId] = await jobIdsOf(run.id);
+    await (await queue.getJob(jobId!))!.remove();
+    const runs = t.app.get(RunsService);
+    // Redis slow to answer (or down, so getJob waits): a second sweep starts while the first is still looking.
+    const getJob = queue.getJob.bind(queue);
+    const slow = vi.spyOn(queue, 'getJob').mockImplementation(async (id: string) => {
+      await new Promise((ok) => setTimeout(ok, 400));
+      return getJob(id);
+    });
+    try {
+      const first = runs.redispatchLost();
+      await new Promise((ok) => setTimeout(ok, 150));
+      const second = runs.redispatchLost();
+      const [a, b] = await Promise.all([first, second]);
+      expect([...a, ...b].filter((id) => id === run.id)).toHaveLength(1);
+    } finally {
+      slow.mockRestore();
+    }
+    expect(await jobIdsOf(run.id)).toHaveLength(2);
+  });
+
+  it('a queued run whose job still exists is not redispatched', async () => {
+    const run = await createRun();
+    await dispatchedAndAged(run.id);
+    expect(await t.app.get(RunsService).redispatchLost()).not.toContain(run.id);
+    expect(await jobIdsOf(run.id)).toHaveLength(1);
+  });
+
   it('transient infra failure → re-queued with backoff; repeated failures → FAILED + dead letter', async () => {
     const run = await createRun();
     const report = { workerId: 'worker-1', error: { class: 'TRANSIENT_INFRA', code: 'X', message: 'llm 503' } };

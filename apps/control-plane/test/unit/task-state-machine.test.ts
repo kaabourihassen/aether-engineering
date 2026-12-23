@@ -296,6 +296,12 @@ describe('decide — transition table (doc 12 §2)', () => {
     expect(decide(f({ ...esc, approval: approved('resume_escalated') }), 'IN_PROGRESS', 'PO').ok).toBe(true);
   });
 
+  it('a BUDGET_EXCEEDED block is lifted by the PO only (M7c, TH10)', () => {
+    const b = { status: 'BLOCKED' as const, statusBeforeBlock: 'IN_PROGRESS' as const, blockedReason: 'BUDGET_EXCEEDED' };
+    expect(decide(f(b), 'IN_PROGRESS', 'PM')).toMatchObject(denied('ACTOR_NOT_PERMITTED'));
+    expect(decide(f(b), 'IN_PROGRESS', 'PO')).toMatchObject({ ...ok('IN_PROGRESS'), transition: 'T22' });
+  });
+
   it('T22 re-checks READY entry guards when unblocking to READY (Review Focus 4)', () => {
     expect(decide(f({ status: 'BLOCKED', statusBeforeBlock: 'READY', blockedReason: 'waiting', dependencyStatuses: ['IN_PROGRESS'] }), 'READY', 'PM'))
       .toMatchObject(denied('GUARD_FAILED'));

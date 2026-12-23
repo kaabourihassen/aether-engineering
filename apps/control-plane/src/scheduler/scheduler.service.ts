@@ -1,3 +1,4 @@
+import { BudgetService } from '../budgets/budget.service.js';
 import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { AssignmentsService } from '../agents/assignments.service.js';
@@ -35,6 +36,7 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
 
   constructor(
+    private readonly budgets: BudgetService,
     @Inject(DB) private readonly db: Db,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly assignments: AssignmentsService,
@@ -70,6 +72,8 @@ export class SchedulerService implements OnModuleInit, OnModuleDestroy {
       const load = new Map<string, number>(); // `${projectId}:${agentId}` → working tasks
       const assigned: { taskId: string; agentKey: string }[] = [];
       for (const task of ready) {
+        // doc 12 T3 "budget available" (M7c, TH10): a task whose task or project budget is spent waits READY.
+        if ((await this.budgets.state(tx, task.projectId, task.id)).exhausted) continue;
         const candidates = developers.filter((d) => task.requiredRole !== null && d.roles.includes(task.requiredRole));
         let chosen: Developer | undefined;
         for (const d of candidates) {

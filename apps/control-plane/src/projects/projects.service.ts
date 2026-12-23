@@ -54,6 +54,28 @@ export class ProjectsService {
     return row;
   }
 
+  /** M7c (TH10, U-15): the PO sets a project's budgets; null means the configured default. Audited before → after. */
+  async updateBudgets(id: string, input: { budgetUsdMonthly?: number | null; budgetUsdPerTask?: number | null }, actor: Actor): Promise<ProjectRow> {
+    return this.db.transaction(async (tx) => {
+      const [before] = await tx.select().from(projects).where(eq(projects.id, id)).for('update');
+      if (!before) throw problems.notFound('Project');
+      const money = (v: number | null | undefined, current: string | null) => (v === undefined ? current : v === null ? null : v.toFixed(2));
+      const [row] = await tx
+        .update(projects)
+        .set({ budgetUsdMonthly: money(input.budgetUsdMonthly, before.budgetUsdMonthly), budgetUsdPerTask: money(input.budgetUsdPerTask, before.budgetUsdPerTask), updatedAt: new Date() })
+        .where(eq(projects.id, id))
+        .returning();
+      await this.audit.append(tx, {
+        actor, action: 'project.budget_updated', projectId: id, subject: { type: 'project', id },
+        data: {
+          before: { budgetUsdMonthly: before.budgetUsdMonthly, budgetUsdPerTask: before.budgetUsdPerTask },
+          after: { budgetUsdMonthly: row!.budgetUsdMonthly, budgetUsdPerTask: row!.budgetUsdPerTask },
+        },
+      });
+      return row!;
+    });
+  }
+
   async list(): Promise<ProjectRow[]> {
     return this.db.select().from(projects).orderBy(projects.key);
   }

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Req } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod';
 import { Auth, Roles } from '../auth/auth.types.js';
@@ -10,6 +10,13 @@ import * as R from '../openapi/responses.js';
 
 const CreateProjectBody = z.object({ key: z.string(), name: z.string().min(1).max(200), description: z.string().max(10_000).optional() });
 const CreateRequirementsBody = z.object({ title: z.string().min(1).max(300), bodyMd: z.string().min(1).max(500_000) });
+/** Dollars: positive, at most 1 000 000, whole cents (M7c budgets). */
+const money = z
+  .number()
+  .positive()
+  .max(1_000_000)
+  .refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, 'at most 2 decimals');
+const UpdateProjectBody = z.object({ budgetUsdMonthly: money.nullable().optional(), budgetUsdPerTask: money.nullable().optional() }).strict();
 const uuid = new ParseUUIDPipe();
 
 @Auth('session')
@@ -37,6 +44,13 @@ export class ProjectsController {
   @ApiContract({ summary: 'Get a project', response: R.ProjectResponse })
   get(@Param('id', uuid) id: string) {
     return this.projects.get(id);
+  }
+
+  @Roles('owner')
+  @Patch(':id')
+  @ApiContract({ summary: "Update a project's budgets (null: the default)", body: UpdateProjectBody, response: R.ProjectResponse })
+  update(@Req() req: Request, @Param('id', uuid) id: string, @Body() body: unknown) {
+    return this.projects.updateBudgets(id, parseBody(UpdateProjectBody, body), sessionActor(req));
   }
 
   @Get(':id/requirements')

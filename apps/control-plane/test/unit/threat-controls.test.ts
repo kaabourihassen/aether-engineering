@@ -1,14 +1,13 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { checkLink, type TestLink } from './support/test-links.js';
 
 /**
  * M7 AC 1 (IN-120): docs/security/threat-controls.yaml links every doc 13 §2 control to the tests that prove it.
  * This keeps the links honest: every threat is present, every linked test exists under its name, and it runs in the
  * CI job the matrix names (a docker-marked executor test runs only in executor-docker).
  */
-type Job = 'node' | 'python' | 'integration' | 'executor-docker' | 'e2e-smoke';
-interface TestLink { file: string; name: string; job: Job }
 interface Control {
   control: string;
   status: 'tested' | 'accepted-risk' | 'planned';
@@ -27,20 +26,6 @@ function idsFromDoc13(): string[] {
   return [...section.matchAll(/^\| (TH\d+) \|/gm)].map((m) => m[1]!);
 }
 
-/** The CI job that runs a test file (ci.yml): by path, and for Python by the docker marker. */
-function jobOf(file: string, name: string, text: string): Job | null {
-  if (file.startsWith('apps/dashboard/e2e/')) return 'e2e-smoke';
-  if (file.startsWith('apps/control-plane/test/integration/')) return 'integration';
-  if (/^(apps\/[^/]+\/test\/|packages\/contracts\/test\/)/.test(file)) return 'node';
-  if (/^services\/[^/]+\/tests\//.test(file)) {
-    if (/^pytestmark = pytest\.mark\.docker\b/m.test(text)) return 'executor-docker';
-    const at = text.indexOf(name);
-    const before = at >= 0 ? text.slice(Math.max(0, text.lastIndexOf('\ndef ', at) - 200), at) : '';
-    return /@pytest\.mark\.docker\b/.test(before) ? 'executor-docker' : 'python';
-  }
-  return null;
-}
-
 export function checkMatrix(m: Matrix, repoRoot: string, docIds: string[]): string[] {
   const problems: string[] = [];
   const ids = m.threats.map((t) => t.id);
@@ -52,17 +37,7 @@ export function checkMatrix(m: Matrix, repoRoot: string, docIds: string[]): stri
       const where = `${t.id} "${c.control}"`;
       if (c.status === 'tested') {
         if (!c.tests?.length) problems.push(`${where}: tested without tests`);
-        for (const l of c.tests ?? []) {
-          const path = join(repoRoot, l.file);
-          if (!existsSync(path)) {
-            problems.push(`${where}: ${l.file} does not exist`);
-            continue;
-          }
-          const text = readFileSync(path, 'utf8');
-          if (!text.includes(l.name)) problems.push(`${where}: ${l.name} not found in ${l.file}`);
-          const job = jobOf(l.file, l.name, text);
-          if (job !== l.job) problems.push(`${where}: ${l.file} runs in ${job ?? 'no CI job'}, not ${l.job}`);
-        }
+        for (const l of c.tests ?? []) problems.push(...checkLink(l, repoRoot, where));
       } else if (c.status === 'accepted-risk') {
         if (!c.risk?.rationale?.trim()) problems.push(`${where}: accepted risk without a rationale`);
         if (!c.risk?.signoff || !(c.risk.signoff === 'pending' || /^.+, \d{4}-\d{2}-\d{2}$/.test(c.risk.signoff))) {

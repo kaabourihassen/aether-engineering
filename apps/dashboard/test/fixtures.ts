@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ProjectPlan } from '@aether/contracts';
 import type {
-  AgentDetail, AgentEval, AgentMetrics, AgentSummary, Approval, ApprovalDetail, BoardItem, CommunicationItem, CostMetrics, Overview, PlanSummary, Project,
+  AgentDetail, AgentEval, AgentMetrics, QualityMetrics, AgentSummary, Approval, ApprovalDetail, BoardItem, CommunicationItem, CostMetrics, Overview, PlanSummary, Project,
   ProjectSecurityFinding, PullRequest, PullRequestDetail, PullRequestListItem, QaReportDetail, QaReportSummary, RequirementDocument, ReviewWithFindings, Run,
   RunDetail, TaskDetail, TestRunDetail, TimelineItem, Transition, DeadLetter, ModelPrice, Repository, Settings } from '../src/api/types';
 
@@ -124,6 +124,18 @@ export const costMetrics = (over: Partial<CostMetrics> = {}): CostMetrics => ({
     { key: '2026-12-01', label: '2026-12-01', costUsd: 1, llmCalls: 20, inputTokens: 60_000, outputTokens: 6_000 },
     { key: '2026-12-02', label: '2026-12-02', costUsd: 0.5, llmCalls: 10, inputTokens: 30_000, outputTokens: 3_000 },
   ],
+  ...over,
+});
+
+export const qualityMetrics = (over: Partial<QualityMetrics> = {}): QualityMetrics => ({
+  from: '2026-11-24', to: '2026-12-24',
+  tasks: { finished: 8, done: 6, completionRate: 0.75 },
+  codeReviews: { total: 10, rejected: 3, rejectionRate: 0.3 },
+  securityReviews: { total: 4, blocked: 1, blockRate: 0.25 },
+  qa: { total: 5, failed: 1, failureRate: 0.2 },
+  runs: { finished: 12, avgDurationMs: 95_000 },
+  tokens: { input: 1_234_567, output: 89_012 },
+  blockedTasks: 2,
   ...over,
 });
 

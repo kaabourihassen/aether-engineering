@@ -430,6 +430,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/metrics/quality": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Task completion, review rejection and QA failure rates, run time and tokens (M7 AC 4) */
+        get: operations["Metrics.quality"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/openapi.json": {
         parameters: {
             query?: never;
@@ -496,7 +513,8 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /** Update a project's budgets (null: the default) */
+        patch: operations["Projects.update"];
         trace?: never;
     };
     "/api/v1/projects/{id}/communications": {
@@ -2299,6 +2317,62 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    "Metrics.quality": {
+        parameters: {
+            query?: {
+                from?: string;
+                to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        from: string;
+                        to: string;
+                        tasks: {
+                            finished: number;
+                            done: number;
+                            completionRate: number | null;
+                        };
+                        codeReviews: {
+                            total: number;
+                            rejected: number;
+                            rejectionRate: number | null;
+                        };
+                        securityReviews: {
+                            total: number;
+                            blocked: number;
+                            blockRate: number | null;
+                        };
+                        qa: {
+                            total: number;
+                            failed: number;
+                            failureRate: number | null;
+                        };
+                        runs: {
+                            finished: number;
+                            avgDurationMs: number | null;
+                        };
+                        tokens: {
+                            input: number;
+                            output: number;
+                        };
+                        blockedTasks: number;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     "OpenApi.document": {
         parameters: {
             query?: never;
@@ -2470,6 +2544,57 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        key: string;
+                        name: string;
+                        description: string | null;
+                        /** @enum {string} */
+                        status: "active" | "paused" | "archived";
+                        taskSeq: number;
+                        budgetUsdMonthly: string | null;
+                        budgetUsdPerTask: string | null;
+                        settings: {
+                            [key: string]: unknown;
+                        };
+                        /** Format: uuid */
+                        createdBy: string;
+                        /** Format: date-time */
+                        createdAt: string;
+                        /** Format: date-time */
+                        updatedAt: string;
+                        version: number;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Projects.update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    budgetUsdMonthly?: number | null;
+                    budgetUsdPerTask?: number | null;
+                };
+            };
+        };
         responses: {
             /** @description OK */
             200: {

@@ -15,6 +15,7 @@ import { AgentPage } from '../features/agents/AgentPage';
 import { AgentsPage } from '../features/agents/AgentsPage';
 import { OverviewPage } from '../features/overview/OverviewPage';
 import { CostsPage } from '../features/costs/CostsPage';
+import { QualityMetricsPage } from '../features/metrics/QualityMetricsPage';
 import { DeadLettersPage } from '../features/operations/DeadLettersPage';
 import { SettingsPage } from '../features/operations/SettingsPage';
 
@@ -41,6 +42,7 @@ export const routes: RouteObject[] = [
       { path: 'agents', element: <AgentsPage /> },
       { path: 'agents/:key', element: <AgentPage /> },
       { path: 'costs', element: <CostsPage /> },
+      { path: 'metrics', element: <QualityMetricsPage /> },
       { path: 'dead-letters', element: <DeadLettersPage /> },
       { path: 'settings', element: <SettingsPage /> },
     ],
