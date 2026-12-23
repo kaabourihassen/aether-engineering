@@ -6,6 +6,7 @@ const TONE: Record<string, string> = {
   // M6b: reviews, QA, pull requests, findings
   APPROVED: 'ok', APPROVED_WITH_COMMENTS: 'ok', PASS: 'ok', PASS_WITH_FINDINGS: 'ok', PASSED: 'ok', merged: 'ok', fixed: 'ok',
   BLOCK: 'bad', CRITICAL: 'bad', HIGH: 'bad', open: 'warn', MEDIUM: 'warn', closed: 'bad',
+  paused: 'warn', archived: 'bad',
   RUNNING: 'info', CLAIMED: 'info', QUEUED: 'info', IN_PROGRESS: 'info', IN_REVIEW: 'info', submitted: 'info', running: 'info',
 };
 

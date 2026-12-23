@@ -21,13 +21,17 @@ export function RunPage() {
   const stream = useRunStream(runId, (s) => {
     if (TERMINAL.has(s.status)) void qc.invalidateQueries({ queryKey: runKey(runId) });
   });
-  const cancel = useMutation({
-    mutationFn: () => unwrap(api.POST('/api/v1/runs/{id}/cancel', { params: { path: { id: runId } } })),
-    onSettled: () => qc.invalidateQueries({ queryKey: runKey(runId) }),
-  });
+  const settle = { onSettled: () => qc.invalidateQueries({ queryKey: runKey(runId) }) };
+  const cancel = useMutation({ mutationFn: () => unwrap(api.POST('/api/v1/runs/{id}/cancel', { params: { path: { id: runId } } })), ...settle });
+  const pause = useMutation({ mutationFn: () => unwrap(api.POST('/api/v1/runs/{id}/pause', { params: { path: { id: runId } } })), ...settle });
+  const resume = useMutation({ mutationFn: () => unwrap(api.POST('/api/v1/runs/{id}/resume', { params: { path: { id: runId } } })), ...settle });
 
   const run = detail.data;
-  const status = stream.status && !(run && TERMINAL.has(run.status)) ? stream.status.status : run?.status;
+  const live = stream.status && !(run && TERMINAL.has(run.status)) ? stream.status : null;
+  const status = live ? live.status : run?.status;
+  // A pause request shows in the detail (refetched after the request) and in the stream's next status frame.
+  const pauseRequested = run?.directive === 'pause' || live?.directive === 'pause';
+  const active = status === 'CLAIMED' || status === 'RUNNING';
   return (
     <>
       <ErrorAlert error={detail.error} />
@@ -42,9 +46,20 @@ export function RunPage() {
             </h1>
             <StatusBadge status={status} />
             {stream.connected ? <span className="badge badge-info">Live</span> : null}
+            {active && !pauseRequested ? (
+              <button type="button" disabled={pause.isPending} onClick={() => pause.mutate()}>
+                Pause run
+              </button>
+            ) : null}
+            {status === 'PAUSED' ? (
+              <button type="button" disabled={resume.isPending} onClick={() => resume.mutate()}>
+                Resume run
+              </button>
+            ) : null}
             {!TERMINAL.has(status) ? <ConfirmButton label="Cancel run" confirmLabel="Confirm cancel" keepLabel="Keep running" pending={cancel.isPending} onConfirm={() => cancel.mutate()} /> : null}
           </div>
-          <ErrorAlert error={cancel.error} />
+          {active && pauseRequested ? <p className="muted">Pause requested: the agent stops at its next heartbeat.</p> : null}
+          <ErrorAlert error={cancel.error ?? pause.error ?? resume.error} />
           <dl className="facts">
             <dt>Attempt</dt>
             <dd>
@@ -68,7 +83,7 @@ export function RunPage() {
             ) : null}
           </dl>
           <RunUsage run={run} live={stream.status} />
-          <RunEvents events={stream.events} hidden={stream.hidden} />
+          <RunEvents runId={runId} events={stream.events} hidden={stream.hidden} />
         </>
       ) : null}
     </>
