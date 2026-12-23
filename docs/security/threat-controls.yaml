@@ -310,9 +310,10 @@ threats:
         tests:
           - { file: apps/control-plane/test/unit/lockfiles.test.ts, name: "each global tool has a lockfile pinned to the version its image expects (M7e)", job: node }
           - { file: apps/control-plane/test/unit/lockfiles.test.ts, name: "CI and the platform images install only from the lockfiles", job: node }
-      - control: Renovate with human review
-        status: planned
-        plan: M7d
+      - control: Renovate with human review (renovate.json; nothing automerges)
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/unit/supply-chain.test.ts, name: "Renovate never automerges and pins digests", job: node }
       - control: SBOM (syft) and vulnerability scan (grype/trivy) in CI
         status: planned
         plan: M7d
