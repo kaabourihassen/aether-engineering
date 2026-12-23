@@ -109,7 +109,10 @@ export function AgentPage() {
           )}
 
           <h2>Prompt</h2>
-          <pre className="prompt">{a.prompt}</pre>
+          {/* Scrollable, so reachable by keyboard (axe scrollable-region-focusable, M6 AC 6). */}
+          <pre className="prompt" tabIndex={0} role="region" aria-label="Prompt">
+            {a.prompt}
+          </pre>
           <details>
             <summary>Definition</summary>
             <pre>{JSON.stringify(a.definition, null, 2)}</pre>

@@ -54,6 +54,8 @@ test('live run view shows LLM calls, tool calls and narration within 2 s (M6 AC 
     await expect(page.getByText(unique).first()).toBeVisible({ timeout: BUDGET_MS });
     const ms = Date.now() - t0;
     test.info().annotations.push({ type: 'latency', description: `${kind}: ${ms} ms` });
+    // eslint-disable-next-line no-console -- the measured evidence, printed by the list reporter in the CI log
+    console.log(`M6 AC 2 latency — ${kind}: ${ms} ms`);
     expect(ms, `${kind} shown after ${ms} ms`).toBeLessThan(BUDGET_MS);
   }
 

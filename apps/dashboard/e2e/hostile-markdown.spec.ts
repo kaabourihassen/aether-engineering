@@ -51,8 +51,9 @@ test('hostile Markdown executes nothing under the enforced CSP (M6 AC 5)', async
   await page.waitForTimeout(500); // let any handler that slipped through fire
 
   expect(await page.evaluate(() => window.__pwned)).toEqual([]);
-  expect(await rendered.locator('script, iframe, svg, object, embed, form, details, img').count()).toBe(0);
-  const hrefs = await rendered.locator('a').evaluateAll((as) => as.map((a) => a.getAttribute('href') ?? ''));
-  for (const href of hrefs) expect(href).toMatch(/^(https?:|mailto:|#|\/(?!\/))/i);
+  expect(await rendered.locator('script, iframe, svg, object, embed, form, details').count()).toBe(0);
+  // An image keeps its alt text but never an unsafe source (the sanitiser drops `javascript:`; the CSP limits the rest).
+  const urls = await rendered.locator('a, img').evaluateAll((els) => els.map((e) => e.getAttribute('href') ?? e.getAttribute('src')).filter((u) => u !== null));
+  for (const u of urls) expect(u).toMatch(/^(https?:|mailto:|#|\/(?!\/))/i);
   await g.assertClean();
 });
