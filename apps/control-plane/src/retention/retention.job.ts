@@ -56,21 +56,23 @@ export class RetentionJob implements OnModuleInit, OnApplicationShutdown {
   async tick(now: Date = new Date()): Promise<RetentionResult | undefined> {
     if (this.running) return undefined;
     this.running = true;
+    const done: Partial<RetentionResult> = {};
     try {
       const eventsCutoff = new Date(now.getTime() - this.config.RETENTION_RUN_EVENTS_DAYS * DAY_MS);
       const artifactsCutoff = new Date(now.getTime() - this.config.RETENTION_ARTIFACTS_DAYS * DAY_MS);
-      const created = await this.scalar(sql`SELECT aether_run_events_ensure_partitions(${MONTHS_AHEAD}) AS n`);
-      const dropped = await this.scalar(sql`SELECT aether_run_events_drop_before(${eventsCutoff}) AS n`);
-      const deleted = await this.db.execute(sql`DELETE FROM run_events WHERE occurred_at < ${eventsCutoff}`);
+      done.partitionsCreated = await this.scalar(sql`SELECT aether_run_events_ensure_partitions(${MONTHS_AHEAD}) AS n`);
+      done.partitionsDropped = await this.scalar(sql`SELECT aether_run_events_drop_before(${eventsCutoff}) AS n`);
+      done.runEventsDeleted = (await this.db.execute(sql`DELETE FROM run_events WHERE occurred_at < ${eventsCutoff}`)).rowCount ?? 0;
       const purged = await this.db.execute(sql`
         UPDATE artifacts SET purged_at = ${now}
          WHERE purged_at IS NULL AND coalesce(retention_until, created_at + make_interval(days => ${this.config.RETENTION_ARTIFACTS_DAYS})) < ${now}`);
+      done.artifactsPurged = purged.rowCount ?? 0;
       const files = await this.deleteFiles(now);
       const result: RetentionResult = {
-        partitionsCreated: created,
-        partitionsDropped: dropped,
-        runEventsDeleted: deleted.rowCount ?? 0,
-        artifactsPurged: purged.rowCount ?? 0,
+        partitionsCreated: done.partitionsCreated,
+        partitionsDropped: done.partitionsDropped,
+        runEventsDeleted: done.runEventsDeleted,
+        artifactsPurged: done.artifactsPurged,
         artifactFilesDeleted: files.deleted,
         artifactFilesKept: files.kept,
       };
@@ -87,7 +89,14 @@ export class RetentionJob implements OnModuleInit, OnApplicationShutdown {
       });
       return result;
     } catch (err) {
-      this.logger.error(`retention.failed: ${scrub(err instanceof Error ? err.message : String(err))}`);
+      // The database's own message (drizzle wraps it in "Failed query: ..." with the cause attached).
+      const cause = err instanceof Error && err.cause instanceof Error ? err.cause : err;
+      const error = scrub(cause instanceof Error ? cause.message : String(cause));
+      this.logger.error(`retention.failed: ${error}`);
+      // Whatever was already deleted is audited too (M7b final review).
+      await this.audit
+        .record({ actor: { type: 'system', component: 'retention' }, action: 'retention.failed', data: { ...done, error } })
+        .catch((e: unknown) => this.logger.error(`retention.failed could not be audited: ${scrub(String(e))}`));
       return undefined;
     } finally {
       this.running = false;
@@ -110,8 +119,9 @@ export class RetentionJob implements OnModuleInit, OnApplicationShutdown {
       try {
         outcome = await this.executor.deleteArtifact(sha256);
       } catch (err) {
-        if (!(err instanceof ExecutorUnavailable)) throw err;
-        outcome = 'recent'; // kept for the next pass
+        // Unavailable or refusing (e.g. a rotated service token): the bytes stay for the next pass; the pass goes on.
+        if (!(err instanceof ExecutorUnavailable)) this.logger.warn(`retention: the executor refused to delete ${sha256}: ${scrub(String(err))}`);
+        outcome = 'recent';
       }
       if (outcome === 'recent') {
         kept++;

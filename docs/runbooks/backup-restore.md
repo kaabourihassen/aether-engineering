@@ -17,6 +17,8 @@ The `backup` compose service (`infra/backup/backup.sh`) writes `${AETHER_BACKUP_
 | `artifacts.tar` | The artifact store of the `aether-data` volume (`artifacts/`, doc 11 §2) |
 | `SHA256SUMS` | Checksums of the three files |
 
+Backup files are private to their owner (umask 077), owned by `BACKUP_OWNER` (`uid:gid`) when set. The dump holds password hashes and encrypted credentials, so protect the backup directory like the secrets. The `backup` service is `unhealthy` in `docker compose ps` when its newest backup is older than two intervals. A failed backup is never published, and it never prunes a good one.
+
 **Not backed up, by design:**
 - **Mirrors and worktrees.** Mirrors are fetched again from GitHub. Workspaces are provisioned again from their branch the next time a task needs one. Their metadata is in the database.
 - **Package caches.**
@@ -29,7 +31,7 @@ To keep backups off the machine, point `AETHER_BACKUP_DIR` at a mounted external
 
 `infra/compose/secrets/` is never part of a backup. Copy it, encrypted (for example `tar c infra/compose/secrets | age -p > secrets.tar.age`), to a place other than the backups. Do it once, and again after every rotation.
 
-A restore without these secrets is refused (`restore.sh` exits 2). Without them:
+A restore without these secrets, or with secrets other than the ones the backup was made with, is refused (`restore.sh` exits 2, before any database is touched). The control plane records a check value per secret (`platform_secret_checks`: a sha256 of the labelled secret, never the secret), and every backup carries them. Without them:
 - the KEK can't decrypt stored credentials;
 - the signing keys can't verify issued tokens or evidence.
 
@@ -44,7 +46,7 @@ A restore without these secrets is refused (`restore.sh` exits 2). Without them:
    docker compose -f infra/compose/docker-compose.yml up -d
    ```
    `restore.sh` does the following, in this order:
-   1. checks the secrets;
+   1. checks the secrets are present, and that they match the backup's check values;
    2. checks the backup's checksums;
    3. refuses a database that isn't empty (exit 3);
    4. runs `pg_restore`;

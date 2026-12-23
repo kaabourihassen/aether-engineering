@@ -40,7 +40,7 @@ case "$MODE" in
       -v project_key="$KEY" -v artifact_id="$ART" -v artifact_sha="$SHA" -v artifact_size="${#BYTES}" < "$ROOT/infra/backup/drill-seed.sql"
     VERIFY="$("${COMPOSE[@]}" exec -T control-plane node dist/cli.js audit-verify)"
     BACKUP_DIR_HOST="$ROOT/backups"
-    "${COMPOSE[@]}" run --rm backup --once
+    "${COMPOSE[@]}" run --rm -e BACKUP_OWNER="$(id -u):$(id -g)" backup --once
     LATEST="$(find "$BACKUP_DIR_HOST" -maxdepth 1 -mindepth 1 -type d -name '2*Z' | sort | tail -n 1)"
     rm -rf "${DIR:?}/backup"
     cp -r "$LATEST" "$DIR/backup"
@@ -51,6 +51,17 @@ case "$MODE" in
     # shellcheck disable=SC1091
     source "$DIR/expect.env"
     START="$(date +%s)"
+    # First, the wrong secrets: a KEK that is not the backup's must be refused before any database is touched.
+    WRONG="$(mktemp -d)"
+    cp -r "$ROOT/infra/compose/secrets/." "$WRONG/"
+    head -c 32 /dev/urandom | base64 > "$WRONG/kek"
+    set +e
+    AETHER_SECRETS_DIR="$WRONG" "$ROOT/infra/backup/restore.sh" "$DIR/backup"
+    code=$?
+    set -e
+    rm -rf "${WRONG:?}"
+    [[ "$code" -eq 2 ]] || { echo "drill: a restore with a foreign KEK exited $code, not 2" >&2; exit 1; }
+    [[ -z "$("${COMPOSE[@]}" ps -q postgres)" ]] || { echo "drill: the refused restore started the database" >&2; exit 1; }
     "${COMPOSE[@]}" build control-plane
     "$ROOT/infra/backup/restore.sh" "$DIR/backup"
     "${COMPOSE[@]}" up -d --wait control-plane

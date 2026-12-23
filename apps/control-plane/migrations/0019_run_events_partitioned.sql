@@ -34,6 +34,8 @@ DECLARE
   m timestamp := date_trunc('month', now() AT TIME ZONE 'UTC');
   created int := 0;
 BEGIN
+  -- Never queue behind a long reader (a running pg_dump) while holding up every writer: fail, retry next pass.
+  PERFORM set_config('lock_timeout', '5s', true);
   IF months_ahead < 0 OR months_ahead > 120 THEN
     RAISE EXCEPTION 'months_ahead must be between 0 and 120';
   END IF;
@@ -53,6 +55,7 @@ DECLARE
   part record;
   dropped int := 0;
 BEGIN
+  PERFORM set_config('lock_timeout', '5s', true);
   FOR part IN
     SELECT c.relname,
            (make_date(substr(c.relname, 13, 4)::int, substr(c.relname, 18, 2)::int, 1) + interval '1 month') AT TIME ZONE 'UTC' AS upper

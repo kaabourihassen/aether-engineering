@@ -5,7 +5,9 @@
 #     fingerprint.json  infra/backup/fingerprint.sql, in the same snapshot as the dump
 #     artifacts.tar     the artifact store of the aether-data volume (doc 11 §2)
 #     SHA256SUMS
-#   and keeps the newest BACKUP_KEEP (default 96 = one day). `--once` writes one backup and exits.
+#   and keeps the newest BACKUP_KEEP (default 96 = one day). `--once` writes one backup and exits non-zero on any
+#   failure; the loop runs each backup as its own `--once` process, so a failed one is never published (and never
+#   prunes a good one). Files are private (umask 077), owned by BACKUP_OWNER (uid:gid) when set.
 # Secrets are never in a backup: they are backed up separately (doc 13 §6).
 set -euo pipefail
 
@@ -24,30 +26,41 @@ fi
 PGPASSWORD="$(cat "${DB_OWNER_PASSWORD_FILE:-/run/secrets/db_owner_password}")"
 export PGPASSWORD PGHOST="${PGHOST:-postgres}" PGUSER="${PGUSER:-aether_owner}" PGDATABASE="${PGDATABASE:-aether}"
 
+TMP=""
+cleanup() { [[ -n "$TMP" ]] && rm -rf "${TMP:?}"; }
+
 one() {
-  local ts tmp snap fp
+  local ts snap="" fp=""
+  umask 077
   ts="$(date -u +%Y%m%dT%H%M%SZ)"
-  tmp="$OUT/.$ts.partial"
-  rm -rf "${tmp:?}"
-  mkdir -p "$tmp"
+  TMP="$OUT/.$ts.partial"
+  trap cleanup EXIT
+  rm -rf "${TMP:?}"
+  mkdir -p "$TMP"
   # One REPEATABLE READ snapshot, exported to pg_dump, so the fingerprint describes exactly what was dumped.
   coproc PSQL { psql -X -q -A -t -v ON_ERROR_STOP=1; }
-  printf '%s\n' "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" "SELECT pg_export_snapshot();" >&"${PSQL[1]}"
-  read -r snap <&"${PSQL[0]}"
-  pg_dump -Fc --snapshot="$snap" -f "$tmp/db.dump"
-  printf '%s\n' "\\i $HERE/fingerprint.sql" >&"${PSQL[1]}"
-  read -r fp <&"${PSQL[0]}"
-  printf '%s\n' "COMMIT;" '\q' >&"${PSQL[1]}"
+  local to_psql="${PSQL[1]}" from_psql="${PSQL[0]}"
+  printf '%s\n' "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" "SELECT pg_export_snapshot();" >&"$to_psql"
+  read -r snap <&"$from_psql" || true
+  [[ -n "$snap" ]] || { echo "backup: could not open a snapshot" >&2; return 1; }
+  pg_dump -Fc --lock-wait-timeout=60s --snapshot="$snap" -f "$TMP/db.dump"
+  printf '%s\n' "\\i $HERE/fingerprint.sql" >&"$to_psql"
+  read -r fp <&"$from_psql" || true
+  [[ "$fp" == "{"* ]] || { echo "backup: no fingerprint" >&2; return 1; }
+  printf '%s\n' "COMMIT;" '\q' >&"$to_psql"
   wait "$PSQL_PID"
-  printf '%s\n' "$fp" > "$tmp/fingerprint.json"
+  # The dump must be readable by pg_restore before it is published.
+  pg_restore -l "$TMP/db.dump" > /dev/null
+  printf '%s\n' "$fp" > "$TMP/fingerprint.json"
   if [[ -d "$DATA/artifacts" ]]; then
-    tar -C "$DATA" -cf "$tmp/artifacts.tar" artifacts
+    tar -C "$DATA" -cf "$TMP/artifacts.tar" artifacts
   else
-    tar -cf "$tmp/artifacts.tar" -T /dev/null
+    tar -cf "$TMP/artifacts.tar" -T /dev/null
   fi
-  (cd "$tmp" && sha256sum db.dump fingerprint.json artifacts.tar > SHA256SUMS)
-  chmod -R a+rX "$tmp"
-  mv "$tmp" "$OUT/$ts"
+  (cd "$TMP" && sha256sum db.dump fingerprint.json artifacts.tar > SHA256SUMS)
+  if [[ -n "${BACKUP_OWNER:-}" ]]; then chown -R "$BACKUP_OWNER" "$TMP"; fi
+  mv "$TMP" "$OUT/$ts"
+  TMP=""
   echo "backup: wrote $OUT/$ts"
   prune
 }
@@ -67,6 +80,7 @@ if [[ "${1:-}" == "--once" ]]; then
 fi
 echo "backup: every ${INTERVAL}s into $OUT, keeping $KEEP"
 while true; do
-  ( one ) || echo "backup: failed (next attempt in ${INTERVAL}s)" >&2
+  # A process of its own: errexit applies inside it (it would not in a `( one ) || ...` subshell).
+  bash "$0" --once || echo "backup: failed (next attempt in ${INTERVAL}s)" >&2
   sleep "$INTERVAL"
 done

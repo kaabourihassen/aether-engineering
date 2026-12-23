@@ -3,7 +3,7 @@
 # Run from the repository on the target machine, after restoring the secrets backup into infra/compose/secrets:
 #   infra/backup/restore.sh backups/<UTC time>
 # Then start the stack (`docker compose -f infra/compose/docker-compose.yml up -d`). Exit codes: 2 a secret is
-# missing, 3 the database is not empty, 4 the backup fails its checksums or the restored data its fingerprint.
+# missing or not the one the backup was made with, 3 the database is not empty, 4 the backup fails its checksums or the restored data its fingerprint.
 set -euo pipefail
 
 B="$(cd "${1:?usage: restore.sh <backup-dir>}" && pwd)"
@@ -25,6 +25,21 @@ if ! (cd "$B" && sha256sum -c --quiet SHA256SUMS); then
   echo "restore: $B fails its checksums" >&2
   exit 4
 fi
+
+# 2b. The secrets are the ones this backup was made with: the control plane records a check value per secret
+#     (platform_secret_checks, in the dump); read them from the dump itself, before touching any database.
+checks="$(docker run --rm -i --entrypoint pg_restore pgvector/pgvector:pg16 -a -t platform_secret_checks -f - < "$B/db.dump" \
+  | awk '/^COPY /{on=1; next} /^\\\.$/{on=0} on {print $1, $2}')"
+if [[ -z "$checks" ]]; then
+  echo "restore: warning: the backup records no secret check values (made before M7b); the secrets cannot be verified" >&2
+fi
+while read -r name want; do
+  [[ -z "$name" ]] && continue
+  if [[ ! -s "$SECRETS/$name" ]] || [[ "$(bash "$ROOT/infra/backup/secret-check.sh" "$name" "$SECRETS/$name")" != "$want" ]]; then
+    echo "restore: secret $name is not the one this backup was made with (restore the matching secrets backup: docs/runbooks/backup-restore.md)" >&2
+    exit 2
+  fi
+done <<< "$checks"
 
 # 3. Only into an empty database.
 "${COMPOSE[@]}" up -d --wait postgres

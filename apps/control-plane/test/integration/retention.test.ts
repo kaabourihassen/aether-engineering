@@ -12,7 +12,7 @@ let po: Awaited<ReturnType<typeof login>>;
 let seq = 0;
 const stored = new Map<string, Buffer>();
 const deleted: string[] = [];
-const executorSays = { recent: new Set<string>(), down: false };
+const executorSays = { recent: new Set<string>(), down: false, reject: false };
 const DAY = 86_400_000;
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 const q = async <T>(text: string, values: unknown[] = []) => (await infra.ownerPool.query(text, values)).rows as T[];
@@ -26,6 +26,7 @@ beforeAll(async () => {
     };
     if (!m) return problem(404, 'NOT_FOUND');
     if (executorSays.down) return problem(503, 'UPSTREAM_ERROR');
+    if (executorSays.reject && req.method === 'DELETE') return problem(401, 'UNAUTHENTICATED');
     const key = m[1]!;
     if (req.method === 'GET') {
       const bytes = stored.get(key);
@@ -134,5 +135,41 @@ describe('retention (U-16, IN-121)', () => {
     const retry = await tick();
     expect(retry!.artifactFilesDeleted).toBeGreaterThanOrEqual(2);
     expect(stored.has(sha(recent)) || stored.has(sha(down))).toBe(false);
+  });
+
+  // M7b final review: a pass that deletes data is always audited, whatever the executor answers.
+  it('an executor that rejects the delete (401) keeps the bytes for the next pass and the pass is still audited', async () => {
+    const bytes = Buffer.from(`rejected ${randomUUID()}`);
+    await artifact(bytes, new Date(Date.now() - 100 * DAY));
+    executorSays.reject = true;
+    const result = await tick();
+    executorSays.reject = false;
+    expect(result).toBeDefined();
+    expect(result!.artifactFilesKept).toBeGreaterThanOrEqual(1);
+    expect(stored.has(sha(bytes))).toBe(true);
+    const [audit] = await q<{ data: Record<string, number> }>("SELECT data FROM audit.events WHERE action = 'retention.applied' ORDER BY seq DESC LIMIT 1");
+    expect(audit!.data.artifactFilesKept).toBeGreaterThanOrEqual(1);
+    expect((await tick())!.artifactFilesDeleted).toBeGreaterThanOrEqual(1);
+    expect(stored.has(sha(bytes))).toBe(false);
+  });
+
+  it('a failed pass is audited as retention.failed, and a held lock fails it in seconds instead of stalling', async () => {
+    const old = new Date(Date.now() - 200 * DAY);
+    await q(`SELECT aether_run_events_create_partition(date_trunc('month', $1::timestamptz AT TIME ZONE 'UTC'))`, [old]);
+    const holder = await infra.ownerPool.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('LOCK TABLE run_events IN ACCESS SHARE MODE'); // as a running pg_dump holds it
+      const started = Date.now();
+      expect(await tick()).toBeUndefined();
+      expect(Date.now() - started).toBeLessThan(20_000);
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+    }
+    const [failed] = await q<{ data: { error: string } }>("SELECT data FROM audit.events WHERE action = 'retention.failed' ORDER BY seq DESC LIMIT 1");
+    expect(failed!.data.error).toMatch(/lock timeout/);
+    expect(t.logs.text()).toContain('retention.failed');
+    expect(await tick()).toBeDefined(); // the next pass, without the lock, drops it
   });
 });

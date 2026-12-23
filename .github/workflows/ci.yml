@@ -183,6 +183,7 @@ jobs:
           echo "::add-mask::$pw"
           echo "AETHER_OWNER_PASSWORD=$pw" >> "$GITHUB_ENV"
           printf '%s' "$pw" > "$RUNNER_TEMP/owner_password"
+      - run: bash infra/backup/test-backup-failure.sh # a failed backup publishes nothing (M7b final review)
       - run: bash infra/backup/drill.sh backup "$RUNNER_TEMP/drill"
       - if: failure()
         run: docker compose -f infra/compose/docker-compose.yml logs control-plane backup

@@ -36,11 +36,18 @@ services:
       DB_OWNER_PASSWORD_FILE: /run/secrets/db_owner_password
       BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-900}
       BACKUP_KEEP: ${BACKUP_KEEP:-96}
+      BACKUP_OWNER: ${BACKUP_OWNER:-}
     secrets: [db_owner_password]
     volumes:
       - ../backup:/opt/aether-backup:ro
       - aether-data:/var/lib/aether:ro
       - ${AETHER_BACKUP_DIR:-../../backups}:/backups
+    # Unhealthy when the newest backup is older than two intervals: a stopped or failing backup shows.
+    healthcheck:
+      test: ["CMD", "bash", "/opt/aether-backup/healthcheck.sh"]
+      interval: 60s
+      timeout: 10s
+      start_period: 5m
     networks: [core]
     depends_on:
       postgres: { condition: service_healthy }

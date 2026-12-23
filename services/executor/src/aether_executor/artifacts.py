@@ -40,8 +40,12 @@ class ArtifactStore:
         existing = self.path(sha)
         if existing is not None:
             # Stored again: refresh the mtime, so retention (delete's min_age_s) keeps bytes a new row now refers to.
-            existing.touch()
-            return sha
+            # utime never creates the file: if a delete won the race, the bytes are written again below.
+            try:
+                os.utime(existing)
+                return sha
+            except FileNotFoundError:
+                pass
         when = now or datetime.now(UTC)
         folder = self.root / f"{when.year:04d}" / f"{when.month:02d}"
         folder.mkdir(parents=True, exist_ok=True)

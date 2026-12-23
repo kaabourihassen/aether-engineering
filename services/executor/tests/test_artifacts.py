@@ -118,3 +118,27 @@ def test_put_of_existing_bytes_refreshes_the_mtime(storage: Storage) -> None:
     assert store.put(b"shared bytes") == sha
     assert time.time() - path.stat().st_mtime < 60
     assert store.delete(sha, min_age_s=DAY) == "recent"
+
+
+def test_put_writes_the_bytes_when_a_delete_wins_the_race(storage: Storage, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M7b final review: a delete between finding the file and refreshing its mtime must not leave an empty file."""
+    store = ArtifactStore(storage)
+    sha = store.put(b"raced bytes")
+    found = store.path(sha)
+    assert found is not None
+    real_path = store.path
+    calls = {"n": 0}
+
+    def path_then_delete(s: str):  # type: ignore[no-untyped-def]
+        p = real_path(s)
+        if calls["n"] == 0 and p is not None:
+            p.unlink()  # the retention delete lands right after the lookup
+        calls["n"] += 1
+        return p
+
+    monkeypatch.setattr(store, "path", path_then_delete)
+    assert store.put(b"raced bytes") == sha
+    monkeypatch.undo()
+    stored = store.path(sha)
+    assert stored is not None
+    assert stored.read_bytes() == b"raced bytes"
