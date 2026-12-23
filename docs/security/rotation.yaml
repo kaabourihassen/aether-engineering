@@ -1,0 +1,21 @@
+# M7 AC 5 (IN-123): every platform secret, how it rotates, and which services read it. Each one has a section in
+# docs/runbooks/secret-rotation.md, a case in infra/rotate/rotate.sh and a step in infra/rotate/drill.sh (CI job
+# rotation-drill); rotation-coverage.test.ts keeps the four in step with scripts/init-secrets.mjs and the compose file.
+# phases: one = new value and restart; two = begin (the old value is still accepted) then finish.
+# provider: true = the new value comes from its provider (rotate.sh --from); the drill uses a stand-in.
+# The Langfuse overlay's secrets (langfuse_*) are not here: the optional observability stack follows Langfuse's own
+# procedures (runbook, last section).
+secrets:
+  - { name: db_owner_password, phases: one, provider: false, consumers: [postgres, migrate, backup] }
+  - { name: db_app_password, phases: one, provider: false, consumers: [migrate, control-plane] }
+  - { name: redis_password, phases: one, provider: false, consumers: [redis, control-plane, agent-runtime] }
+  - { name: kek, phases: two, provider: false, consumers: [control-plane] }
+  - { name: token_signing_key, phases: two, provider: false, consumers: [control-plane] }
+  - { name: runtime_service_token, phases: one, provider: false, consumers: [control-plane, agent-runtime] }
+  - { name: executor_service_token, phases: one, provider: false, consumers: [control-plane, executor] }
+  - { name: evidence_signing_key, phases: two, provider: false, consumers: [control-plane, executor] }
+  - { name: egress_admin_token, phases: one, provider: false, consumers: [executor, egress-proxy] }
+  - { name: github_webhook_secret, phases: two, provider: false, consumers: [control-plane] }
+  - { name: github_app_private_key, phases: one, provider: true, consumers: [control-plane] }
+  - { name: anthropic_api_key, phases: one, provider: true, consumers: [agent-runtime] }
+  - { name: claude_code_oauth_token, phases: one, provider: true, consumers: [agent-runtime] }
