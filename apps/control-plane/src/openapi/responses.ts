@@ -120,6 +120,9 @@ export const AgentDetailResponse = z.strictObject({
   key: z.string(), displayName: z.string(), roleClass: z.string(), enabled: z.boolean(), activeVersion: z.string(), promptSha256: z.string(),
   definition: json, prompt: z.string(),
   versions: z.array(z.strictObject({ version: z.string(), publishedAt: ts, active: z.boolean() })),
+  evals: z.array(z.strictObject({
+    id, suite: z.string(), version: z.string(), promptSha256: z.string(), provider: z.string(), passed: z.boolean(), summary: json, ranAt: ts,
+  })),
 });
 export const ModelPriceResponse = z.strictObject({
   provider: z.string(), model: z.string(), effectiveFrom: z.string(), inputPerMtok: z.number(), outputPerMtok: z.number(),

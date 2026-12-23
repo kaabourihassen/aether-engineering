@@ -898,6 +898,20 @@ export interface operations {
                             publishedAt: string;
                             active: boolean;
                         }[];
+                        evals: {
+                            /** Format: uuid */
+                            id: string;
+                            suite: string;
+                            version: string;
+                            promptSha256: string;
+                            provider: string;
+                            passed: boolean;
+                            summary: {
+                                [key: string]: unknown;
+                            };
+                            /** Format: date-time */
+                            ranAt: string;
+                        }[];
                     };
                 };
             };
@@ -943,6 +957,20 @@ export interface operations {
                             /** Format: date-time */
                             publishedAt: string;
                             active: boolean;
+                        }[];
+                        evals: {
+                            /** Format: uuid */
+                            id: string;
+                            suite: string;
+                            version: string;
+                            promptSha256: string;
+                            provider: string;
+                            passed: boolean;
+                            summary: {
+                                [key: string]: unknown;
+                            };
+                            /** Format: date-time */
+                            ranAt: string;
                         }[];
                     };
                 };
@@ -1077,6 +1105,20 @@ export interface operations {
                             /** Format: date-time */
                             publishedAt: string;
                             active: boolean;
+                        }[];
+                        evals: {
+                            /** Format: uuid */
+                            id: string;
+                            suite: string;
+                            version: string;
+                            promptSha256: string;
+                            provider: string;
+                            passed: boolean;
+                            summary: {
+                                [key: string]: unknown;
+                            };
+                            /** Format: date-time */
+                            ranAt: string;
                         }[];
                     };
                 };

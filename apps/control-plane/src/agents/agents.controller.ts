@@ -6,6 +6,7 @@ import { parseBody } from '../common/problem.js';
 import { sessionActor } from '../common/session.js';
 import { toRunDto } from '../runs/runs.controller.js';
 import { RunsService } from '../runs/runs.service.js';
+import { AgentEvalsService } from './agent-evals.service.js';
 import { AgentRegistryService } from './agent-registry.service.js';
 import { ApiContract } from '../openapi/api-contract.decorator.js';
 import * as R from '../openapi/responses.js';
@@ -19,6 +20,7 @@ export class AgentsController {
   constructor(
     private readonly registry: AgentRegistryService,
     private readonly runs: RunsService,
+    private readonly evals: AgentEvalsService,
   ) {}
 
   @Get()
@@ -29,24 +31,28 @@ export class AgentsController {
 
   @Get(':key')
   @ApiContract({ summary: 'Agent detail', response: R.AgentDetailResponse })
-  get(@Param('key') key: string) {
-    return this.registry.detail(key);
+  async get(@Param('key') key: string) {
+    return this.withEvals(await this.registry.detail(key));
+  }
+
+  private async withEvals<T extends { key: string }>(detail: T) {
+    return { ...detail, evals: await this.evals.list(detail.key) };
   }
 
   @Roles('owner') // enabling/disabling agents is a PO decision (doc 09)
   @Patch(':key')
   @ApiContract({ summary: 'Enable or disable an agent', body: PatchBody, response: R.AgentDetailResponse })
-  patch(@Req() req: Request, @Param('key') key: string, @Body() body: unknown) {
+  async patch(@Req() req: Request, @Param('key') key: string, @Body() body: unknown) {
     const { enabled } = parseBody(PatchBody, body);
-    return this.registry.setEnabled(key, enabled, sessionActor(req));
+    return this.withEvals(await this.registry.setEnabled(key, enabled, sessionActor(req)));
   }
 
   @Roles('owner')
   @Post(':key/versions/:version/activate')
   @HttpCode(200)
   @ApiContract({ summary: 'Activate a deployed agent version', response: R.AgentDetailResponse })
-  activate(@Req() req: Request, @Param('key') key: string, @Param('version') version: string) {
-    return this.registry.activate(key, version, sessionActor(req));
+  async activate(@Req() req: Request, @Param('key') key: string, @Param('version') version: string) {
+    return this.withEvals(await this.registry.activate(key, version, sessionActor(req)));
   }
 
   @Get(':key/runs')

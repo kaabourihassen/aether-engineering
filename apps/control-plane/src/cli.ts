@@ -3,10 +3,13 @@
  *   migrate                                  apply SQL migrations as the DB owner; sets the aether_app password
  *   create-owner --email E --name N          create the first owner; password from AETHER_OWNER_PASSWORD or stdin
  *   audit-verify                             recompute the audit hash chain
+ *   import-eval --file F [--ran-at ISO]      record an eval runner's --out file against its agent version (IN-114)
  */
 import 'reflect-metadata';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { AgentEvalsService } from './agents/agent-evals.service.js';
 import { AuditService } from './audit/audit.service.js';
 import { AuthService } from './auth/auth.service.js';
 import { SessionsService } from './auth/sessions.service.js';
@@ -72,8 +75,29 @@ async function main(): Promise<void> {
       }
       return;
     }
+    case 'import-eval': {
+      const { values } = parseArgs({ args: rest, options: { file: { type: 'string' }, 'ran-at': { type: 'string' } } });
+      if (!values.file) throw new Error('Usage: import-eval --file <eval runner --out file> [--ran-at <ISO time>]');
+      const ranAt = values['ran-at'] ? new Date(values['ran-at']) : (await stat(values.file)).mtime;
+      if (Number.isNaN(ranAt.getTime())) throw new Error('--ran-at is not a valid time');
+      let file: unknown;
+      try {
+        file = JSON.parse(await readFile(values.file, 'utf8'));
+      } catch (e) {
+        throw new Error(`${values.file}: not JSON (${(e as Error).message})`);
+      }
+      const pool = createPool(loadConfig());
+      try {
+        const db = createDb(pool);
+        const { id } = await new AgentEvalsService(db, new AuditService(db)).import(file, ranAt);
+        console.log(`eval imported: ${id}`);
+      } finally {
+        await pool.end();
+      }
+      return;
+    }
     default:
-      throw new Error(`Unknown command "${command ?? ''}". Commands: migrate | create-owner | audit-verify`);
+      throw new Error(`Unknown command "${command ?? ''}". Commands: migrate | create-owner | audit-verify | import-eval`);
   }
 }
 
