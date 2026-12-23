@@ -37,4 +37,20 @@ describe('image pins (doc 13 TH11)', () => {
     }
     expect(unpinned).toEqual([]);
   });
+
+  it('every third-party image compose pulls is pinned by digest (M7e); images the platform builds are exempt', () => {
+    const files = ['infra/compose/docker-compose.yml', 'infra/compose/docker-compose.observability.yml'];
+    const unpinned: string[] = [];
+    let thirdParty = 0;
+    for (const f of files) {
+      for (const m of readFileSync(join(root, f), 'utf8').matchAll(/^\s*image:\s*(\S+)/gm)) {
+        const image = m[1]!;
+        if (image.startsWith('aether/')) continue; // built here from pinned Dockerfiles (test above)
+        thirdParty++;
+        if (!/^[^@\s]+@sha256:[0-9a-f]{64}$/.test(image)) unpinned.push(`${f}: ${image}`);
+      }
+    }
+    expect(thirdParty).toBeGreaterThanOrEqual(10);
+    expect(unpinned).toEqual([]);
+  });
 });

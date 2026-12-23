@@ -297,8 +297,9 @@ threats:
         tests:
           - { file: apps/control-plane/test/unit/image-pins.test.ts, name: "every platform and sandbox image is pinned by digest", job: node }
       - control: Pinned digests for the third-party images compose runs as they are (Postgres, Redis, TEI, OTel, Jaeger, Langfuse)
-        status: planned
-        plan: M7d
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/unit/image-pins.test.ts, name: "every third-party image compose pulls is pinned by digest (M7e); images the platform builds are exempt", job: node }
       - control: Lockfiles (frozen installs in CI and in the platform images; global tools at exact versions)
         status: tested
         tests:
