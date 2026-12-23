@@ -91,8 +91,9 @@ step() {
 drill_db_owner_password() {
   keep db_owner_password
   "${ROTATE[@]}" db_owner_password
-  # Over TCP (password authentication; the socket trusts local connections). The password goes on stdin.
-  local try='PGPASSWORD="$(cat)" psql -X -h 127.0.0.1 -U aether_owner -d aether -tAc "SELECT 1" 2>/dev/null || echo refused'
+  # Through the container's own address on the core network: the image trusts the socket and 127.0.0.1, and
+  # asks for a password from anywhere else. The password goes on stdin.
+  local try='PGPASSWORD="$(cat)" psql -X -h postgres -U aether_owner -d aether -tAc "SELECT 1" 2>/dev/null || echo refused'
   expect "old owner password" refused "$("${COMPOSE[@]}" exec -T postgres sh -c "$try" < "$W/old_db_owner_password")"
   expect "new owner password" 1 "$("${COMPOSE[@]}" exec -T postgres sh -c "$try" < "$S/db_owner_password")"
   "${COMPOSE[@]}" run --rm -e BACKUP_OWNER="$(id -u):$(id -g)" backup --once > /dev/null
@@ -102,7 +103,7 @@ drill_db_owner_password() {
 drill_db_app_password() {
   keep db_app_password
   "${ROTATE[@]}" db_app_password
-  local try='PGPASSWORD="$(cat)" psql -X -h 127.0.0.1 -U aether_app -d aether -tAc "SELECT 1" 2>/dev/null || echo refused'
+  local try='PGPASSWORD="$(cat)" psql -X -h postgres -U aether_app -d aether -tAc "SELECT 1" 2>/dev/null || echo refused'
   expect "old app password" refused "$("${COMPOSE[@]}" exec -T postgres sh -c "$try" < "$W/old_db_app_password")"
   expect "new app password" 1 "$("${COMPOSE[@]}" exec -T postgres sh -c "$try" < "$S/db_app_password")"
   expect "control plane database" up "$(curl -fsS "$API/api/v1/health" | jq -r .checks.database)"
