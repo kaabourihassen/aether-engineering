@@ -1,7 +1,10 @@
 # syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 # Build context: repository root.
 FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS build
-RUN npm install -g pnpm@10.34.10
+# M7e (TH11): pnpm installs from its own lockfile (infra/tools/pnpm), integrity-checked by npm ci.
+COPY infra/tools/pnpm /opt/pnpm
+RUN npm ci --prefix /opt/pnpm --ignore-scripts --no-audit --no-fund && ln -s /opt/pnpm/node_modules/.bin/pnpm /usr/local/bin/pnpm \
+ && pnpm --version
 WORKDIR /repo
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages/contracts/package.json packages/contracts/

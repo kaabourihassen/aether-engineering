@@ -305,9 +305,11 @@ threats:
         tests:
           - { file: apps/control-plane/test/unit/lockfiles.test.ts, name: "CI and the platform images install only from the lockfiles", job: node }
           - { file: services/executor/tests/test_command_policy.py, name: test_profile_install_must_respect_the_lockfile, job: python }
-      - control: Locked dependencies of the global tools in the images (pnpm, semgrep, Claude Code are pinned by version only)
-        status: planned
-        plan: M7d
+      - control: Locked dependencies of the global tools in the images (pnpm, semgrep, Claude Code install from lockfiles under infra/tools)
+        status: tested
+        tests:
+          - { file: apps/control-plane/test/unit/lockfiles.test.ts, name: "each global tool has a lockfile pinned to the version its image expects (M7e)", job: node }
+          - { file: apps/control-plane/test/unit/lockfiles.test.ts, name: "CI and the platform images install only from the lockfiles", job: node }
       - control: Renovate with human review
         status: planned
         plan: M7d
