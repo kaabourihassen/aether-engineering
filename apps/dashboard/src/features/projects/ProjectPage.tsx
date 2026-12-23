@@ -2,16 +2,22 @@ import { useQuery } from '@tanstack/react-query';
 import { NavLink, useParams } from 'react-router';
 import { api, unwrap } from '../../api/client';
 import { ErrorAlert } from '../../components/ErrorAlert';
+import { CommunicationTab } from '../communication/CommunicationTab';
 import { PlansTab } from '../plans/PlansTab';
+import { PullRequestsTab } from '../pull-requests/PullRequestsTab';
 import { RunsTab } from '../runs/RunsTab';
 import { BoardTab } from '../tasks/BoardTab';
 import { RequirementsTab } from '../requirements/RequirementsTab';
+import { SecurityTab } from '../security/SecurityTab';
 
 const TABS = [
   { key: 'requirements', label: 'Requirements' },
   { key: 'plans', label: 'Plans' },
   { key: 'board', label: 'Board' },
   { key: 'runs', label: 'Runs' },
+  { key: 'pull-requests', label: 'Pull requests' },
+  { key: 'security', label: 'Security' },
+  { key: 'communication', label: 'Communication' },
 ] as const;
 type Tab = (typeof TABS)[number]['key'];
 
@@ -51,5 +57,11 @@ function ProjectTab({ tab, projectId }: { tab: Tab; projectId: string }) {
       return <BoardTab projectId={projectId} />;
     case 'runs':
       return <RunsTab projectId={projectId} />;
+    case 'pull-requests':
+      return <PullRequestsTab projectId={projectId} />;
+    case 'security':
+      return <SecurityTab projectId={projectId} />;
+    case 'communication':
+      return <CommunicationTab projectId={projectId} />;
   }
 }

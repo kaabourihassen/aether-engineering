@@ -96,3 +96,6 @@ ol.timeline > li.timeline-escalation { border-left: 3px solid #b45309; margin-le
 ul.evidence-chain { list-style: none; padding: 0; display: grid; gap: .35rem; }
 .review { margin-bottom: 1rem; }
 pre.diff { background: #f0f2f5; padding: .75rem; border-radius: var(--radius); max-height: 40rem; overflow: auto; white-space: pre; }
+.filters { display: flex; gap: 1rem; margin-bottom: .75rem; flex-wrap: wrap; }
+ul.messages { list-style: none; padding: 0; display: grid; gap: .5rem; }
+.message-escalation { border-left: 3px solid #b45309; }
