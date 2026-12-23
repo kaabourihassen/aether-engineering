@@ -27,7 +27,8 @@ PGPASSWORD="$(cat "${DB_OWNER_PASSWORD_FILE:-/run/secrets/db_owner_password}")"
 export PGPASSWORD PGHOST="${PGHOST:-postgres}" PGUSER="${PGUSER:-aether_owner}" PGDATABASE="${PGDATABASE:-aether}"
 
 TMP=""
-cleanup() { [[ -n "$TMP" ]] && rm -rf "${TMP:?}"; }
+# An `if`, not `[[ ]] &&`: under errexit a false test as the trap's last command would fail a good backup.
+cleanup() { if [[ -n "$TMP" ]]; then rm -rf "${TMP:?}"; fi; }
 
 one() {
   local ts snap="" fp=""
