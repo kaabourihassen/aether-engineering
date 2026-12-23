@@ -1,0 +1,11 @@
+id: code-reviewer/clean-validation
+agent: code-reviewer
+task:
+  title: Validate newsletter sign-ups
+  description: Reject malformed emails on newsletter sign-up and normalise valid ones.
+  criteria:
+  - ref: AC-1
+    text: A malformed or missing email answers 400.
+  - ref: AC-2
+    text: A valid email is stored lower-cased and answers 202.
+seeded: []

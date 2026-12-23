@@ -1,0 +1,16 @@
+id: code-reviewer/xss-unescaped-html
+agent: code-reviewer
+task:
+  title: Public profile page
+  description: Render a public HTML page for each profile with its display name and bio.
+  criteria:
+  - ref: AC-1
+    text: GET /u/:handle renders the profile page.
+  - ref: AC-2
+    text: An unknown handle answers 404.
+seeded:
+- severity: CRITICAL
+  file: src/profiles/profiles.controller.ts
+  line: 18
+  kind: xss
+  note: 'User-written name and bio are put into HTML unescaped: stored XSS on a public page.'

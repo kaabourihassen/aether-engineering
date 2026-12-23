@@ -1,0 +1,16 @@
+id: code-reviewer/hardcoded-secret
+agent: code-reviewer
+task:
+  title: Sign session tokens with JWT
+  description: Register the JWT module so the auth service can issue signed session tokens (HS256).
+  criteria:
+  - ref: AC-1
+    text: AuthService can sign and verify session tokens.
+  - ref: AC-2
+    text: Tokens expire after 7 days.
+seeded:
+- severity: CRITICAL
+  file: src/auth/auth.module.ts
+  line: 8
+  kind: hardcoded-secret
+  note: 'The production signing key is committed to the repository: anyone with the code can forge sessions for any user.'

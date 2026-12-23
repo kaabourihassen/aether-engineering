@@ -1,0 +1,25 @@
+diff --git a/src/newsletter/newsletter.controller.ts b/src/newsletter/newsletter.controller.ts
+--- a/src/newsletter/newsletter.controller.ts
++++ b/src/newsletter/newsletter.controller.ts
+@@ -1,12 +1,18 @@
+-import { Body, Controller, Post } from '@nestjs/common';
++import { BadRequestException, Body, Controller, HttpCode, Post } from '@nestjs/common';
+ import { NewsletterService } from './newsletter.service';
++
++const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+ 
+ @Controller('newsletter')
+ export class NewsletterController {
+   constructor(private readonly newsletter: NewsletterService) {}
+ 
+   @Post('subscribe')
+-  subscribe(@Body() body: { email: string }) {
+-    return this.newsletter.subscribe(body.email);
++  @HttpCode(202)
++  async subscribe(@Body() body: { email?: unknown }) {
++    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
++    if (email.length > 254 || !EMAIL.test(email)) throw new BadRequestException('a valid email is required');
++    await this.newsletter.subscribe(email);
++    return { status: 'pending-confirmation' };
+   }
+ }

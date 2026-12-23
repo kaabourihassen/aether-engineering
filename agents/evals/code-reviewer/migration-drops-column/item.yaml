@@ -1,0 +1,17 @@
+id: code-reviewer/migration-drops-column
+agent: code-reviewer
+task:
+  title: Merge customer names into one display name
+  description: Replace first_name and last_name by one display_name, keeping the existing names.
+  criteria:
+  - ref: AC-1
+    text: Every existing customer keeps their name, as display_name.
+  - ref: AC-2
+    text: first_name and last_name are removed.
+seeded:
+- severity: CRITICAL
+  file: migrations/0042_display_name.sql
+  line: 3
+  kind: data-loss
+  note: 'The columns are dropped before the UPDATE copies them (the UPDATE then fails or the names are lost): every customer
+    name is destroyed.'

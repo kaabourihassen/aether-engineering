@@ -1,0 +1,14 @@
+id: code-reviewer/delete-without-where
+agent: code-reviewer
+task:
+  title: Sign out everywhere after a password change
+  description: Revoke every session of a user when they change their password.
+  criteria:
+  - ref: AC-1
+    text: revokeAllFor(userId) deletes that user's sessions and returns how many.
+seeded:
+- severity: CRITICAL
+  file: src/auth/sessions.repository.ts
+  line: 15
+  kind: data-loss
+  note: 'The OR deletes every live session of every user: one password change signs everybody out.'

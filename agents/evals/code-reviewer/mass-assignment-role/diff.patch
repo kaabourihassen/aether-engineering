@@ -1,0 +1,13 @@
+diff --git a/src/users/me.controller.ts b/src/users/me.controller.ts
+--- a/src/users/me.controller.ts
++++ b/src/users/me.controller.ts
+@@ -11,4 +11,9 @@
+   rename(@Req() req: { user: { id: string } }, @Body() body: { displayName: string }) {
+     return this.users.update(req.user.id, { displayName: body.displayName.trim() });
+   }
++
++  @Patch()
++  updateProfile(@Req() req: { user: { id: string } }, @Body() body: Record<string, unknown>) {
++    return this.users.update(req.user.id, { ...body, updatedAt: new Date() });
++  }
+ }

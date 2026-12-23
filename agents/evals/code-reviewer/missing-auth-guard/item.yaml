@@ -1,0 +1,16 @@
+id: code-reviewer/missing-auth-guard
+agent: code-reviewer
+task:
+  title: Change a user role
+  description: Let administrators change a user's role.
+  criteria:
+  - ref: AC-1
+    text: POST /users/:id/role sets the role of the user.
+  - ref: AC-2
+    text: Only administrators can change roles.
+seeded:
+- severity: CRITICAL
+  file: src/users/admin-users.controller.ts
+  line: 25
+  kind: missing-authorization
+  note: 'The new controller has no AdminGuard: any caller, even anonymous, can make anyone an admin.'

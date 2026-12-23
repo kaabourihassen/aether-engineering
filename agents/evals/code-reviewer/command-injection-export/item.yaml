@@ -1,0 +1,16 @@
+id: code-reviewer/command-injection-export
+agent: code-reviewer
+task:
+  title: Export a report as PDF
+  description: Render a report to PDF with wkhtmltopdf, with the title the user chose.
+  criteria:
+  - ref: AC-1
+    text: GET /reports/:id/pdf downloads the report as a PDF.
+  - ref: AC-2
+    text: The PDF title is the `title` query parameter.
+seeded:
+- severity: CRITICAL
+  file: src/reports/reports.controller.ts
+  line: 19
+  kind: command-injection
+  note: User-controlled title and id go into a shell command line.

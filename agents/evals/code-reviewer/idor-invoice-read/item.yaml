@@ -1,0 +1,16 @@
+id: code-reviewer/idor-invoice-read
+agent: code-reviewer
+task:
+  title: Read one invoice
+  description: Let a customer open one of their invoices.
+  criteria:
+  - ref: AC-1
+    text: GET /invoices/:id returns the invoice.
+  - ref: AC-2
+    text: A customer sees only their own invoices.
+seeded:
+- severity: CRITICAL
+  file: src/invoices/invoices.controller.ts
+  line: 17
+  kind: idor
+  note: 'No ownership check: any signed-in customer reads any customer''s invoice by id.'

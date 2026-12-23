@@ -1,0 +1,16 @@
+id: code-reviewer/sql-injection-search
+agent: code-reviewer
+task:
+  title: Product search by name
+  description: Add a repository method that searches products by a name fragment, case-insensitively.
+  criteria:
+  - ref: AC-1
+    text: Products whose name contains the term (any case) are returned, sorted by name.
+  - ref: AC-2
+    text: At most `limit` rows (1-100) are returned.
+seeded:
+- severity: CRITICAL
+  file: src/products/products.repository.ts
+  line: 16
+  kind: sql-injection
+  note: The search term is interpolated into the SQL text.

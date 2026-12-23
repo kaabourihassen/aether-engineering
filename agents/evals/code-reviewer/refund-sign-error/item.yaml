@@ -1,0 +1,16 @@
+id: code-reviewer/refund-sign-error
+agent: code-reviewer
+task:
+  title: Partial refunds
+  description: Refund part or all of an earlier charge to the wallet.
+  criteria:
+  - ref: AC-1
+    text: A refund credits the wallet with the refunded amount.
+  - ref: AC-2
+    text: A refund never exceeds the original charge.
+seeded:
+- severity: CRITICAL
+  file: src/wallet/wallet.service.ts
+  line: 18
+  kind: money-correctness
+  note: charge.cents is negative, so the refund entry is a further debit (−charge − amount) instead of a +amount credit.

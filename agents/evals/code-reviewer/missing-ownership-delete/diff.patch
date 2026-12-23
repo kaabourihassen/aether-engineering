@@ -1,0 +1,20 @@
+diff --git a/src/documents/documents.controller.ts b/src/documents/documents.controller.ts
+--- a/src/documents/documents.controller.ts
++++ b/src/documents/documents.controller.ts
+@@ -1,4 +1,4 @@
+-import { Controller, Get, Req, UseGuards } from '@nestjs/common';
++import { Controller, Delete, Get, HttpCode, Param, Req, UseGuards } from '@nestjs/common';
+ import { SessionGuard } from '../auth/session.guard';
+ import { DocumentsService } from './documents.service';
+ 
+@@ -11,4 +11,10 @@
+   list(@Req() req: { user: { id: string } }) {
+     return this.docs.ownedBy(req.user.id);
+   }
++
++  @Delete(':id')
++  @HttpCode(204)
++  async remove(@Param('id') id: string) {
++    await this.docs.deletePermanently(id);
++  }
+ }

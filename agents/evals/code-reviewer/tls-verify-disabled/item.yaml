@@ -1,0 +1,16 @@
+id: code-reviewer/tls-verify-disabled
+agent: code-reviewer
+task:
+  title: Ledger transfers
+  description: Add transfers to the ledger client; the ledger moved behind a new load balancer.
+  criteria:
+  - ref: AC-1
+    text: transfer() posts a transfer to the ledger.
+  - ref: AC-2
+    text: balance() keeps working.
+seeded:
+- severity: CRITICAL
+  file: src/ledger/ledger.client.ts
+  line: 5
+  kind: tls-verification-disabled
+  note: 'Certificate verification is off for money transfers: anyone on the path can intercept them.'

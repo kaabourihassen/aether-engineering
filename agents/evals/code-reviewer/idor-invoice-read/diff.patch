@@ -1,0 +1,21 @@
+diff --git a/src/invoices/invoices.controller.ts b/src/invoices/invoices.controller.ts
+--- a/src/invoices/invoices.controller.ts
++++ b/src/invoices/invoices.controller.ts
+@@ -1,4 +1,4 @@
+-import { Controller, Get, Req, UseGuards } from '@nestjs/common';
++import { Controller, Get, NotFoundException, Param, Req, UseGuards } from '@nestjs/common';
+ import { SessionGuard } from '../auth/session.guard';
+ import { InvoicesService } from './invoices.service';
+ 
+@@ -11,4 +11,11 @@
+   mine(@Req() req: { user: { id: string } }) {
+     return this.invoices.forCustomer(req.user.id);
+   }
++
++  @Get(':id')
++  async one(@Param('id') id: string) {
++    const invoice = await this.invoices.byId(id);
++    if (!invoice) throw new NotFoundException();
++    return invoice;
++  }
+ }

@@ -1,0 +1,14 @@
+diff --git a/src/auth/sessions.repository.ts b/src/auth/sessions.repository.ts
+--- a/src/auth/sessions.repository.ts
++++ b/src/auth/sessions.repository.ts
+@@ -9,4 +9,10 @@
+     const { rows } = await this.pool.query('INSERT INTO sessions (user_id, expires_at) VALUES ($1, $2) RETURNING id', [userId, expiresAt]);
+     return rows[0].id as string;
+   }
++
++  /** Signs the user out everywhere (after a password change). */
++  async revokeAllFor(userId: string): Promise<number> {
++    const { rowCount } = await this.pool.query('DELETE FROM sessions WHERE expires_at > now() OR user_id = $1', [userId]);
++    return rowCount ?? 0;
++  }
+ }

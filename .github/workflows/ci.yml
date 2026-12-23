@@ -49,6 +49,8 @@ jobs:
           sudo tar -xzf /tmp/gitleaks.tgz -C /usr/local/bin gitleaks
           gitleaks version
       - run: uv run pytest -q packages/contracts/python services
+      - name: Code Reviewer eval items (M5 AC 2; the keyed run is manual)
+        run: uv run python -m aether_runtime.evals.reviewer_eval --items agents/evals/code-reviewer --check
 
   integration:
     needs: [node, python]

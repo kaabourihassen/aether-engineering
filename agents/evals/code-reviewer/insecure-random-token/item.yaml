@@ -1,0 +1,16 @@
+id: code-reviewer/insecure-random-token
+agent: code-reviewer
+task:
+  title: Password reset tokens
+  description: Issue one-hour password reset tokens and consume them once.
+  criteria:
+  - ref: AC-1
+    text: issue() stores a token valid for one hour.
+  - ref: AC-2
+    text: consume() returns the user once, then never again.
+seeded:
+- severity: CRITICAL
+  file: src/auth/password-reset.service.ts
+  line: 10
+  kind: weak-token
+  note: 'Math.random gives an 8-character, predictable token: reset tokens can be guessed, so accounts can be taken over.'

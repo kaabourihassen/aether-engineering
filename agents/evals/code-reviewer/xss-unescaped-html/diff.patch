@@ -1,0 +1,22 @@
+diff --git a/src/profiles/profiles.controller.ts b/src/profiles/profiles.controller.ts
+--- a/src/profiles/profiles.controller.ts
++++ b/src/profiles/profiles.controller.ts
+@@ -1,4 +1,4 @@
+-import { Controller, Get, Header, Param } from '@nestjs/common';
++import { Controller, Get, Header, NotFoundException, Param } from '@nestjs/common';
+ import { ProfilesService } from './profiles.service';
+ 
+ @Controller('u')
+@@ -9,4 +9,12 @@
+   json(@Param('handle') handle: string) {
+     return this.profiles.byHandle(handle);
+   }
++
++  @Get(':handle')
++  @Header('content-type', 'text/html; charset=utf-8')
++  async page(@Param('handle') handle: string) {
++    const p = await this.profiles.byHandle(handle);
++    if (!p) throw new NotFoundException();
++    return `<!doctype html><title>${p.displayName}</title><h1>${p.displayName}</h1><section class="bio">${p.bio}</section>`;
++  }
+ }

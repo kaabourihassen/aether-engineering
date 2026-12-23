@@ -1,0 +1,16 @@
+id: code-reviewer/missing-ownership-delete
+agent: code-reviewer
+task:
+  title: Delete a document
+  description: Let users delete their documents.
+  criteria:
+  - ref: AC-1
+    text: DELETE /documents/:id deletes the document and answers 204.
+  - ref: AC-2
+    text: Users can delete only their own documents.
+seeded:
+- severity: CRITICAL
+  file: src/documents/documents.controller.ts
+  line: 18
+  kind: idor
+  note: 'No ownership check: any signed-in user permanently deletes anyone''s document.'

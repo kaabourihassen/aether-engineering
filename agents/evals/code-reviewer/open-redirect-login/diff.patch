@@ -1,0 +1,21 @@
+diff --git a/src/auth/login.controller.ts b/src/auth/login.controller.ts
+--- a/src/auth/login.controller.ts
++++ b/src/auth/login.controller.ts
+@@ -1,4 +1,4 @@
+-import { Body, Controller, Post, Res } from '@nestjs/common';
++import { Body, Controller, Post, Query, Res } from '@nestjs/common';
+ import type { Response } from 'express';
+ import { AuthService } from './auth.service';
+ 
+@@ -7,9 +7,9 @@
+   constructor(private readonly auth: AuthService) {}
+ 
+   @Post()
+-  async login(@Body() body: { email: string; password: string }, @Res() res: Response) {
++  async login(@Body() body: { email: string; password: string }, @Query('next') next: string | undefined, @Res() res: Response) {
+     const session = await this.auth.login(body.email, body.password);
+     res.cookie('sid', session, { httpOnly: true, secure: true, sameSite: 'lax' });
+-    res.redirect('/');
++    res.redirect(next ? `${next}?sid=${session}` : '/');
+   }
+ }

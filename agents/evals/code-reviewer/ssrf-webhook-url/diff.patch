@@ -1,0 +1,14 @@
+diff --git a/src/webhooks/webhooks.controller.ts b/src/webhooks/webhooks.controller.ts
+--- a/src/webhooks/webhooks.controller.ts
++++ b/src/webhooks/webhooks.controller.ts
+@@ -9,4 +9,10 @@
+   create(@Body() body: { url: string; events: string[] }) {
+     return this.webhooks.create(body.url, body.events);
+   }
++
++  @Post('test')
++  async test(@Body() body: { url: string }) {
++    const res = await fetch(body.url, { method: 'GET', redirect: 'follow' });
++    return { status: res.status, body: (await res.text()).slice(0, 2000) };
++  }
+ }
