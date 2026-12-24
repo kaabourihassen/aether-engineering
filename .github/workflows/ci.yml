@@ -170,8 +170,41 @@ jobs:
       - if: failure()
         run: docker compose -f infra/compose/docker-compose.yml logs control-plane dashboard
 
+  performance-baseline:
+    needs: [node, python]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AETHER_OWNER_EMAIL: perf-owner@aether.local
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: node scripts/init-secrets.mjs
+      - name: One-off owner password (masked in logs)
+        run: |
+          pw=$(openssl rand -hex 16)
+          echo "::add-mask::$pw"
+          echo "AETHER_OWNER_PASSWORD=$pw" >> "$GITHUB_ENV"
+      - name: Stack (control plane, agent runtime, executor)
+        run: |
+          docker compose -f infra/compose/docker-compose.yml up -d --build --wait postgres redis migrate control-plane docker-socket-proxy egress-proxy executor
+          docker compose -f infra/compose/docker-compose.yml up -d --build --no-deps --wait agent-runtime
+          printf '%s' "$AETHER_OWNER_PASSWORD" | docker compose -f infra/compose/docker-compose.yml exec -T control-plane node dist/cli.js create-owner --email "$AETHER_OWNER_EMAIL" --name "Perf Owner"
+      - run: node scripts/perf-baseline.mjs --out "$RUNNER_TEMP/perf-baseline.json"
+      - if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: performance-baseline
+          path: ${{ runner.temp }}/perf-baseline.json
+          if-no-files-found: ignore
+      - if: failure()
+        run: docker compose -f infra/compose/docker-compose.yml logs --tail 200 control-plane agent-runtime
+
   # M7 AC 5 (IN-123): every platform secret rotated with infra/rotate/rotate.sh on a live stack (control plane, agent
   # runtime, executor), as docs/runbooks/secret-rotation.md says; throwaway secrets, outside the repository.
+  # M7e (M7 scope "performance baseline"): read-route latency and echo-run turnaround on a live stack, the echo agent
+  # only (no LLM). Each figure must stay under 10x its first measured p95 (docs/testing/performance-baseline.json).
   rotation-drill:
     needs: [node, python]
     runs-on: ubuntu-latest

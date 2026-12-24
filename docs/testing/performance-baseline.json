@@ -1,0 +1,63 @@
+{
+  "description": "M7e performance baseline: figures in milliseconds, measured by scripts/perf-baseline.mjs in the CI job performance-baseline (GitHub-hosted ubuntu-latest runner, echo agent only). Each ceiling is 10x the measured p95, at least 50 ms; the job fails above it.",
+  "measuredIn": "https://github.com/kaabourihassen/aether-engineering/actions/runs/51461583691",
+  "measuredAt": "2026-12-24",
+  "figures": {
+    "GET /api/v1/health": {
+      "n": 200,
+      "p50": 1.4,
+      "p95": 2.1,
+      "max": 2.8
+    },
+    "GET /api/v1/projects": {
+      "n": 200,
+      "p50": 1.8,
+      "p95": 3.1,
+      "max": 9.8
+    },
+    "GET /api/v1/runs/{id}": {
+      "n": 200,
+      "p50": 2.4,
+      "p95": 3.6,
+      "max": 9.8
+    },
+    "GET /api/v1/audit-events": {
+      "n": 200,
+      "p50": 1.9,
+      "p95": 2.7,
+      "max": 5.1
+    },
+    "echo run turnaround": {
+      "n": 20,
+      "p50": 502.7,
+      "p95": 521.3,
+      "max": 527.5
+    },
+    "20 echo runs at once": {
+      "n": 1,
+      "p50": 1246,
+      "p95": 1246,
+      "max": 1246
+    }
+  },
+  "ceilings": {
+    "GET /api/v1/health": {
+      "p95": 50
+    },
+    "GET /api/v1/projects": {
+      "p95": 50
+    },
+    "GET /api/v1/runs/{id}": {
+      "p95": 50
+    },
+    "GET /api/v1/audit-events": {
+      "p95": 50
+    },
+    "echo run turnaround": {
+      "p95": 5213
+    },
+    "20 echo runs at once": {
+      "p95": 12460
+    }
+  }
+}

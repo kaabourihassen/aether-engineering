@@ -1,6 +1,6 @@
 {
   "name": "@aether/control-plane",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "Aether control plane (NestJS): authoritative state, workflow, permissions, audit",

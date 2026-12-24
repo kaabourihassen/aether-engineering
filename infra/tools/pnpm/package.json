@@ -1,0 +1,6 @@
+{
+  "name": "aether-tool-pnpm",
+  "private": true,
+  "description": "Locks the pnpm the platform images install (M7e, TH11). Keep in step with packageManager in the root package.json.",
+  "dependencies": { "pnpm": "10.34.10" }
+}

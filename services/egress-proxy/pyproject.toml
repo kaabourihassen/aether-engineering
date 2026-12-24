@@ -1,6 +1,6 @@
 [project]
 name = "aether-egress"
-version = "0.1.0"
+version = "1.0.0"
 description = "Aether egress proxy: CONNECT-only, per-sandbox-network domain allowlist, a log of every request (doc 11 §6). Standard library only."
 requires-python = ">=3.12"
 dependencies = []

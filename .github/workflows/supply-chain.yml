@@ -1,0 +1,37 @@
+name: supply-chain
+
+# M7e (M7 AC 6, doc 13 TH11): an SBOM of every image the platform builds, and a vulnerability scan whose HIGH and
+# CRITICAL findings block unless fixed, triaged (docs/security/vuln-triage.yaml) or verified Debian duplicates
+# (scripts/vuln-gate.mjs). Its own workflow, on a fresh advisory database each run: a new advisory fails this
+# workflow, never the nightly CI run that counts towards the resilience streak (M7 AC 3).
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '47 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: pnpm }
+      - run: pnpm install --frozen-lockfile # the gate reads its triage file with the control plane's yaml package
+      - run: node scripts/init-secrets.mjs
+      - run: docker compose -f infra/compose/docker-compose.yml --profile build build
+      - run: bash infra/release/sbom-scan.sh "$RUNNER_TEMP/sbom"
+      - if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: sbom-and-scans
+          path: ${{ runner.temp }}/sbom
+          if-no-files-found: error

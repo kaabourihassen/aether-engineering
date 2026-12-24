@@ -1,0 +1,6 @@
+{
+  "name": "aether-tool-claude-code",
+  "private": true,
+  "description": "Locks the Claude Code CLI the agent runtime image installs (D-15, M7e TH11). Keep in step with CLAUDE_CODE_VERSION in services/Dockerfile.",
+  "dependencies": { "@anthropic-ai/claude-code": "2.1.355" }
+}
