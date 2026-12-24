@@ -24,7 +24,7 @@ entries:
       written in the sandbox), so this is accepted, not "not affected": the injection runs code with the sandbox's
       own powers (read-only root filesystem, no capabilities, only the task's worktree writable, network limited to the
       registries), which any test or script run there already has.
-    signoff: pending
+    signoff: "KAABOURI Hassen, 2026-12-24"
     expires: 2027-03-23
 
   - ids: [GHSA-25mm-r35j-6hgm, GHSA-343g-5v7x-x325, GHSA-3wwj-8j6r-q339, GHSA-4pf9-5fpx-xmr6, GHSA-5qxq-cgm8-6j7r,
@@ -42,5 +42,5 @@ entries:
       task's worktree writable, network limited to the registries through the egress proxy. Its output is reviewed and
       tested before any merge. So these add no capability an install does not already have. Re-check when npm ships tar
       8 (Renovate bumps the node base image).
-    signoff: pending
+    signoff: "KAABOURI Hassen, 2026-12-24"
     expires: 2027-03-23
