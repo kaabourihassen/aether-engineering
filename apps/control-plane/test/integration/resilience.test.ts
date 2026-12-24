@@ -6,6 +6,7 @@
 import { Queue, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
 import { Pool } from 'pg';
+import { PG_POOL } from '../../src/database/database.module.js';
 import { OutboxRelay } from '../../src/outbox/outbox.relay.js';
 import { AGENT_RUNS_QUEUE, QUEUES } from '../../src/queue/queue.module.js';
 import type { Actor } from '../../src/audit/audit-hash.js';
@@ -158,5 +159,9 @@ describe('resilience (doc 14 §4)', () => {
     const after = await createRun();
     await t.app.get(OutboxRelay).tick();
     expect((await claim(after)).status).toBe(200);
+    // No connection is left checked out: a transaction whose BEGIN failed during the restart released its client
+    // (patches/drizzle-orm; before the patch it leaked, and pool.end() at shutdown never returned).
+    const appPool = t.app.get<Pool>(PG_POOL);
+    await waitFor(() => Promise.resolve(appPool.totalCount === appPool.idleCount || undefined), 10_000);
   }, 180_000);
 });

@@ -7,6 +7,7 @@ RUN npm ci --prefix /opt/pnpm --ignore-scripts --no-audit --no-fund && ln -s /op
  && pnpm --version
 WORKDIR /repo
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY patches ./patches
 COPY packages/contracts/package.json packages/contracts/
 COPY apps/dashboard/package.json apps/dashboard/
 RUN pnpm install --frozen-lockfile --filter "@aether/dashboard..."
