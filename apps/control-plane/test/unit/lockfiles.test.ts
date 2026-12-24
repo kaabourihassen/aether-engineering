@@ -33,6 +33,18 @@ describe('frozen installs (doc 13 TH11)', () => {
     for (const f of FILES) expect(readFileSync(join(root, f), 'utf8'), f).toMatch(/pnpm install|uv sync/);
   });
 
+  it('every image that installs the workspace has its dependency patches (pnpm-workspace patchedDependencies)', () => {
+    const patches = /patchedDependencies:\n((?:\s+.+\n?)+)/.exec(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8'));
+    expect(patches, 'drizzle-orm is patched (M7c: release a client whose BEGIN failed)').not.toBeNull();
+    expect(patches![1]).toMatch(/drizzle-orm@[\d.]+: patches\/drizzle-orm@[\d.]+\.patch/);
+    for (const app of ['control-plane', 'dashboard']) {
+      const df = readFileSync(join(root, 'apps', app, 'Dockerfile'), 'utf8');
+      const copy = df.indexOf('COPY patches ./patches');
+      expect(copy, `${app}: COPY patches`).toBeGreaterThan(-1);
+      expect(copy, `${app}: before the install`).toBeLessThan(df.indexOf('pnpm install --frozen-lockfile'));
+    }
+  });
+
   it('each global tool has a lockfile pinned to the version its image expects (M7e)', () => {
     const lock = (tool: string) => JSON.parse(readFileSync(join(root, 'infra', 'tools', tool, 'package-lock.json'), 'utf8')) as {
       packages: Record<string, { version?: string; integrity?: string }>;
