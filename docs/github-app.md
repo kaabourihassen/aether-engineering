@@ -19,7 +19,7 @@ The manifest (`infra/github/app-manifest.json`) asks for exactly these (doc 10 Â
 | **Workflows** | **None**: GitHub then rejects any push that changes `.github/workflows/*` |
 | **Administration** | **None**: the App cannot change branch protection or repository settings |
 
-Events: `installation` (always sent to Apps), `installation_repositories`, `pull_request`, `pull_request_review`, `pull_request_review_comment`, `push`, `check_suite`, `check_run`, `status`.
+Events: `installation` and `installation_repositories` (GitHub always sends both to Apps, so the manifest does not list them; listing them makes GitHub reject it), `pull_request`, `pull_request_review`, `pull_request_review_comment`, `push`, `check_suite`, `check_run`, `status`.
 
 ## 1. Create the App from the manifest
 
