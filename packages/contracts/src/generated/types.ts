@@ -55,7 +55,7 @@ export type Sha256 = string;
  * This interface was referenced by `AetherContracts`'s JSON-Schema
  * via the `definition` "ExecPhase".
  */
-export type ExecPhase = 'build' | 'test' | 'install' | 'tool';
+export type ExecPhase = 'build' | 'test' | 'install' | 'lock' | 'tool';
 /**
  * This interface was referenced by `AetherContracts`'s JSON-Schema
  * via the `definition` "ScannerName".
@@ -1215,9 +1215,16 @@ export interface ExecutionSuite {
  */
 export interface ExecutionProfile {
   sandboxImage: SandboxImageName;
-  install?: {
-    argv: Argv;
-  };
+  /**
+   * IN-126: one lockfile-respecting install command, or 1-5 of them run in order.
+   */
+  install?:
+    | InstallCommand
+    | [InstallCommand]
+    | [InstallCommand, InstallCommand]
+    | [InstallCommand, InstallCommand, InstallCommand]
+    | [InstallCommand, InstallCommand, InstallCommand, InstallCommand]
+    | [InstallCommand, InstallCommand, InstallCommand, InstallCommand, InstallCommand];
   suites: {
     [k: string]: ExecutionSuite | undefined;
   };
@@ -1231,6 +1238,13 @@ export interface ExecutionProfile {
     memoryMb?: number;
     pidsLimit?: number;
   };
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "InstallCommand".
+ */
+export interface InstallCommand {
+  argv: Argv;
 }
 /**
  * This interface was referenced by `AetherContracts`'s JSON-Schema
@@ -1262,9 +1276,16 @@ export interface WorkspaceProvisionRequest {
  */
 export interface ExecutionProfile1 {
   sandboxImage: SandboxImageName;
-  install?: {
-    argv: Argv;
-  };
+  /**
+   * IN-126: one lockfile-respecting install command, or 1-5 of them run in order.
+   */
+  install?:
+    | InstallCommand
+    | [InstallCommand]
+    | [InstallCommand, InstallCommand]
+    | [InstallCommand, InstallCommand, InstallCommand]
+    | [InstallCommand, InstallCommand, InstallCommand, InstallCommand]
+    | [InstallCommand, InstallCommand, InstallCommand, InstallCommand, InstallCommand];
   suites: {
     [k: string]: ExecutionSuite | undefined;
   };
@@ -1461,7 +1482,7 @@ export interface ExecResult {
     egress?: Sha256;
   };
   /**
-   * Install phase only: hosts the egress proxy let through and refused.
+   * Install and lock phases only: hosts the egress proxy let through and refused.
    */
   egress?: {
     allowed: string[];
