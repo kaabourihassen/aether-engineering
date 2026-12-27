@@ -218,6 +218,19 @@ async def test_search_embeds_the_query_with_the_prefix_and_posts_with_the_run_to
     assert search.calls[0].request.headers["Authorization"] == f"Bearer {TOKEN}"
 
 
+@respx.mock
+async def test_a_query_longer_than_the_contract_limit_is_cut_not_fatal() -> None:
+    """A Tech Lead query built from a long plan summary (5 architecture runs failed with ValidationError) is cut to
+    the contract's 2000 characters for the search; the embedding server truncates its own input."""
+    tei = respx.post(f"{TEI}/embed").mock(side_effect=tei_ok)
+    search = respx.post(f"{CP}/internal/v1/memory/search").mock(return_value=httpx.Response(200, json=SEARCH_RESPONSE))
+    long_query = "Plan for LedgerWatch " + "x" * 5000
+    await MemoryClient(cp_client(), lambda: TOKEN, embedder()).search(long_query)
+    body = json.loads(search.calls[0].request.content)
+    assert body["query"] == long_query[:2000]
+    assert json.loads(tei.calls[0].request.content)["inputs"] == [PREFIX + long_query[:2000]]
+
+
 # ---- executor: a search during a TEI outage (IN-29) ----
 
 
