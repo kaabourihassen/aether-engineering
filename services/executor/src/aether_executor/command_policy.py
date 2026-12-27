@@ -11,7 +11,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from aether_contracts import ExecutionProfile
+from aether_contracts import ExecutionProfile, InstallCommand
 
 from .errors import PolicyDenied
 
@@ -86,8 +86,9 @@ def install_commands(profile: ExecutionProfile) -> list[list[str]]:
     install = profile.install
     if install is None:
         return []
-    items = getattr(install, "root", install)
-    return [_argv(c.argv) for c in (items if isinstance(items, list) else [items])]
+    if isinstance(install, InstallCommand):
+        return [_argv(install.argv)]
+    return [_argv(c.argv) for c in install.root]
 
 
 def _check_install(argv: list[str], profile: ExecutionProfile) -> None:
