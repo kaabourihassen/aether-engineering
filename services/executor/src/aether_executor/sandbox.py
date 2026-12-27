@@ -155,7 +155,7 @@ class SandboxManager:
             log.info("shell exec run=%s workspace=%s text=%r", rid, wid, decision.shell_text)
         self._run_workspaces.setdefault(rid, set()).add(wid)
         async with self._slots:
-            if phase == "install":
+            if phase in ("install", "lock"):  # IN-126: lock reaches registries exactly as install does
                 return await self._install(wid, rid, pid, image, profile, decision, workdir, active)
             return await self._run(wid, rid, pid, image, profile, decision, workdir, active)
 
@@ -493,7 +493,7 @@ class SandboxManager:
     ) -> ExecResult:
         egress, proxy = self.egress, self.proxy_container
         if egress is None or not proxy:
-            raise Upstream("the egress proxy is not configured: the install phase is unavailable")
+            raise Upstream("the egress proxy is not configured: the install and lock phases are unavailable")
         self._installing_projects[pid] = self._installing_projects.get(pid, 0) + 1
         try:
             return await self._install_in(wid, rid, pid, image, profile, decision, workdir, active, egress, proxy)

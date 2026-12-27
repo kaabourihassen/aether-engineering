@@ -184,6 +184,7 @@ class FakeSandbox:
         self.events: list[str] = []
         self.on_run: Callable[[str], object] | None = None
         self.exit_for: dict[str, int] = {}  # phase → exit code (default 0)
+        self.exit_for_argv: dict[tuple[str, ...], int] = {}  # argv → exit code, before exit_for
 
     def _artifacts(self) -> dict[str, str]:
         if self.storage is None:
@@ -204,13 +205,14 @@ class FakeSandbox:
         from aether_contracts import ExecResult
 
         self.runs.append({"wid": workspace_id, "run": run_id, "decision": decision, **kw})
+        argv = tuple(getattr(decision, "argv", ()))
         if self.on_run is not None:
             maybe = self.on_run(workspace_id)
             if inspect.isawaitable(maybe):
                 await maybe
         return ExecResult.model_validate(
             {
-                "exitCode": self.exit_for.get(str(kw.get("phase")), 0),
+                "exitCode": self.exit_for_argv.get(argv, self.exit_for.get(str(kw.get("phase")), 0)),
                 "stdout": "1 passing\n",
                 "stderr": "",
                 "truncated": False,
@@ -735,6 +737,44 @@ def test_install_failure_returns_409_and_no_record(sandboxed: tuple[TestClient, 
     assert "exit 1" in resp.json()["detail"]
     assert EVIDENCE == []
     assert [p for p, _ in _phases(fake)] == ["install"]  # the suite never ran
+
+
+PNPM = ["pnpm", "install", "--frozen-lockfile"]
+UV = ["uv", "sync", "--frozen"]
+
+
+def _two_install_workspace(c: TestClient, storage: Storage) -> str:
+    """IN-126: a second workspace whose profile lists two install commands."""
+    url = seed_source(storage, name="two-installs", files={"README.md": "hi\n"})
+    wid = new_id()
+    body = {**provision_body(url, wid), "executionProfile": {**PROFILE, "install": [{"argv": PNPM}, {"argv": UV}]}}
+    assert c.post("/v1/admin/workspaces", json=body, headers=ADMIN).status_code == 200
+    return wid
+
+
+def test_fresh_suite_runs_every_install_command_in_order(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str],
+) -> None:
+    c, storage, fake, _ = sandboxed
+    wid = _two_install_workspace(c, storage)
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
+    assert resp.status_code == 200, resp.text
+    phases = [(p, a) for p, a in _phases(fake) if p != "test" or a[0] != "rm"]
+    assert phases[:2] == [("install", PNPM), ("install", UV)]
+    assert phases[2][0] == "test" and len(phases) == 3
+
+
+def test_fresh_suite_stops_at_the_first_failing_install(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str],
+) -> None:
+    c, storage, fake, _ = sandboxed
+    wid = _two_install_workspace(c, storage)
+    fake.exit_for_argv[tuple(PNPM)] = 1
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
+    assert (resp.status_code, resp.json()["code"]) == (409, "INSTALL_FAILED")
+    assert "pnpm install --frozen-lockfile" in resp.json()["detail"]
+    assert [(p, a) for p, a in _phases(fake) if p == "install"] == [("install", PNPM)]  # uv never ran
+    assert EVIDENCE == []
 
 
 def test_unfresh_suite_records_false(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
