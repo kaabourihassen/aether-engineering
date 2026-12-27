@@ -165,10 +165,17 @@ def test_scripts_of() -> None:
 # --- IN-126: the lock phase and install lists ---
 
 LOCKS = [
-    ["pnpm", "install", "--lockfile-only", "--ignore-scripts"],
+    ["pnpm", "install", "--lockfile-only", "--ignore-scripts", "--no-frozen-lockfile"],
     ["npm", "install", "--package-lock-only", "--ignore-scripts"],
-    ["yarn", "install", "--mode", "update-lockfile"],
+    ["yarn", "install", "--mode", "update-lockfile", "--no-immutable"],
     ["uv", "lock"],
+]
+# A profile installing with every tool, so each lock command has its own install (IN-126 review finding 1).
+EVERY_TOOL = [
+    {"argv": ["pnpm", "install", "--frozen-lockfile"]},
+    {"argv": ["npm", "ci"]},
+    {"argv": ["yarn", "install", "--immutable"]},
+    {"argv": ["uv", "sync", "--frozen"]},
 ]
 PNPM = {"argv": ["pnpm", "install", "--frozen-lockfile"]}
 UV = {"argv": ["uv", "sync", "--frozen"]}
@@ -180,14 +187,15 @@ def test_lock_commands_are_the_four_of_the_design() -> None:
 
 @pytest.mark.parametrize("argv", LOCKS)
 def test_lock_allows_exactly_the_lock_commands(argv: list[str]) -> None:
-    decision = check(argv, "lock", profile(), SCRIPTS, None)
+    decision = check(argv, "lock", profile(install=EVERY_TOOL), SCRIPTS, None)
     assert (decision.argv, decision.timeout_s, decision.shell_text) == (argv, 600, None)
 
 
 @pytest.mark.parametrize(
     "argv",
     [
-        ["pnpm", "install", "--lockfile-only", "--ignore-scripts", "left-pad"],
+        ["pnpm", "install", "--lockfile-only", "--ignore-scripts", "--no-frozen-lockfile", "left-pad"],
+        ["pnpm", "install", "--lockfile-only", "--ignore-scripts"],
         ["pnpm", "install", "--lockfile-only"],
         ["pnpm", "install"],
         ["npm", "ci"],
@@ -199,7 +207,7 @@ def test_lock_allows_exactly_the_lock_commands(argv: list[str]) -> None:
 )
 def test_lock_refuses_anything_else(argv: list[str]) -> None:
     with pytest.raises(PolicyDenied):
-        check(argv, "lock", profile(), SCRIPTS, None)
+        check(argv, "lock", profile(install=EVERY_TOOL), SCRIPTS, None)
 
 
 def test_lock_refuses_a_shell_even_with_allow_shell() -> None:
@@ -228,3 +236,19 @@ def test_install_commands_single_and_list() -> None:
     body = profile().model_dump(by_alias=True, exclude_none=True)
     del body["install"]
     assert install_commands(ExecutionProfile.model_validate(body)) == []
+
+
+def test_lock_needs_an_install_with_the_same_tool() -> None:
+    """IN-126 review finding 1: a lock gets network only where the profile already installs with that tool."""
+    npm_only = profile()  # install: npm ci
+    assert check(LOCKS[1], "lock", npm_only, SCRIPTS, None).argv == LOCKS[1]
+    for argv in (LOCKS[0], LOCKS[2], LOCKS[3]):
+        with pytest.raises(PolicyDenied, match="installs with"):
+            check(argv, "lock", npm_only, SCRIPTS, None)
+    body = npm_only.model_dump(by_alias=True, exclude_none=True)
+    del body["install"]
+    with pytest.raises(PolicyDenied, match="installs with"):
+        check(["uv", "lock"], "lock", ExecutionProfile.model_validate(body), SCRIPTS, None)
+    hashed_pip = profile(install={"argv": ["pip", "install", "--require-hashes", "-r", "requirements.txt"]})
+    with pytest.raises(PolicyDenied, match="installs with"):
+        check(["uv", "lock"], "lock", hashed_pip, SCRIPTS, None)

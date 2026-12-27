@@ -100,7 +100,7 @@ The container is the security boundary. The command policy reduces wasted or dan
 - `exec` takes **argv**, never a shell string. `sh -c` is permitted only when the repo profile enables it, and it is then logged with full text.
 - Allowlist per phase. Examples:
   - `install`: profile install commands only.
-  - `lock`: exactly one of `pnpm install --lockfile-only --ignore-scripts`, `npm install --package-lock-only --ignore-scripts`, `yarn install --mode update-lockfile`, `uv lock`; nothing added (no package names, registries or scripts); never a shell.
+  - `lock`: exactly one of `pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile`, `npm install --package-lock-only --ignore-scripts`, `yarn install --mode update-lockfile --no-immutable`, `uv lock`, and only for a tool the profile already installs with; nothing added (no package names or registries); never a shell. Config files in the worktree (`.npmrc`, `.pnpmfile.cjs`, `.yarnrc.yml`, build backends) apply as they do to `install`, so `lock` opens no network the profile did not.
   - `test`: profile suites + `node`, `npx <allowlisted bins>`, `python -m pytest`, `pnpm|npm|yarn run <script in package.json>`.
   - `tool`: `ls, cat, grep, rg, find, sed -n, head, tail, wc, diff, tsc, eslint, prettier --check, ruff, mypy`.
 - Always denied: `sudo`, `su`, `docker`, `ssh`, `scp`, `curl`/`wget` (outside install), `git` (use git tools), `nc`, `chmod +s`, writes outside `/workspace` and `/tmp`.

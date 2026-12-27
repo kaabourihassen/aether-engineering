@@ -31,11 +31,15 @@ LOCKFILE_INSTALLS = (
 )
 
 # IN-126: the lock phase writes lockfiles after an agent edits a manifest. Exactly these argv, nothing added: package
-# names, registries and scripts never reach the command line (install scripts are off where the tool has the switch).
+# names and registries never reach the command line, and dependency install scripts are off where the tool has the
+# switch. Config files in the worktree (.npmrc, .pnpmfile.cjs, .yarnrc.yml, pyproject build backends) still apply, as
+# they do to the install phase; a lock is therefore allowed only for a tool the profile already installs with, so it
+# never opens network the profile did not. The CI-default immutability (CI=true in every sandbox) is switched off
+# explicitly for pnpm and yarn.
 LOCK_COMMANDS = (
-    ("pnpm", "install", "--lockfile-only", "--ignore-scripts"),
+    ("pnpm", "install", "--lockfile-only", "--ignore-scripts", "--no-frozen-lockfile"),
     ("npm", "install", "--package-lock-only", "--ignore-scripts"),
-    ("yarn", "install", "--mode", "update-lockfile"),
+    ("yarn", "install", "--mode", "update-lockfile", "--no-immutable"),
     ("uv", "lock"),
 )
 
@@ -102,10 +106,12 @@ def _check_install(argv: list[str], profile: ExecutionProfile) -> None:
         raise _deny("the install phase runs the profile's install commands only")
 
 
-def _check_lock(argv: list[str]) -> None:
+def _check_lock(argv: list[str], profile: ExecutionProfile) -> None:
     if tuple(argv) not in LOCK_COMMANDS:
         allowed = " | ".join(" ".join(c) for c in LOCK_COMMANDS)
         raise _deny(f"the lock phase runs exactly one of: {allowed}")
+    if argv[0] not in {install[0] for install in install_commands(profile)}:
+        raise _deny(f"`{argv[0]}` locks only in a repository whose profile installs with {argv[0]}")
 
 
 def _check_test_or_build(name: str, argv: list[str], phase: str, scripts: Mapping[str, str]) -> None:
@@ -182,7 +188,7 @@ def check(
     elif phase == "install":
         _check_install(argv, profile)
     elif phase == "lock":
-        _check_lock(argv)
+        _check_lock(argv, profile)
     elif phase in ("test", "build"):
         suites = _suites(profile)
         if tuple(argv) in suites:

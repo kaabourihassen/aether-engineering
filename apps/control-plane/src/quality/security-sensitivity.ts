@@ -25,7 +25,10 @@ function reasonsFor(path: string): string[] {
   const base = p.slice(p.lastIndexOf('/') + 1);
   const out: string[] = [];
   if (SCANNER_CONFIG.has(base)) out.push('scanner-config');
-  if (/^(\.npmrc|\.yarnrc.*|pip\.conf|\.pypirc)$/.test(base)) out.push('dependencies');
+  if (/^(\.npmrc|\.yarnrc.*|pip\.conf|\.pypirc|\.pnpmfile\.c?js|pnpm-workspace\.yaml|uv\.toml)$/.test(base)) out.push('dependencies');
+  if (p.startsWith('.yarn/plugins/') || p.startsWith('.yarn/releases/') || p.includes('/.yarn/plugins/') || p.includes('/.yarn/releases/')) {
+    out.push('dependencies'); // IN-126: yarn runs these during an install or a lock
+  }
   if (/^api[_-]?keys?$/.test(base.split('.')[0]!)) out.push('secrets');
   if (MANIFESTS.has(base) || /^requirements.*\.txt$/.test(base) || /^(pipfile|gemfile)(\.lock)?$/.test(base) || /^build\.gradle(\.kts)?$/.test(base)) {
     out.push('dependencies');

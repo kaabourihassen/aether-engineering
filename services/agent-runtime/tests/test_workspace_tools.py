@@ -179,6 +179,13 @@ async def test_unauthenticated_retries_once_with_a_fresh_token() -> None:
 def test_ws_exec_describes_the_lock_phase() -> None:
     """IN-126: the agent learns how to change a dependency: edit the manifest, lock, then install."""
     [ws_exec] = [s for s in tools(lambda r: httpx.Response(200, json={})).specs() if s.name == "ws_exec"]
-    for text in ("`lock`", "uv lock", "pnpm install --lockfile-only --ignore-scripts", "manifest"):
+    for text in (
+        "`lock`",
+        "`uv lock`",
+        "`pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile`",
+        "`yarn install --mode update-lockfile --no-immutable`",
+        "manifest",
+        "installs with",
+    ):
         assert text in ws_exec.description
     assert "lock" in ws_exec.input_schema["properties"]["phase"]["enum"]

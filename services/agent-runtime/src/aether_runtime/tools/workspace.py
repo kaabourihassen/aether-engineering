@@ -55,10 +55,10 @@ TOOLS: tuple[_Tool, ...] = (
         "ExecRequest",
         "Run a command in the sandbox (argv, never a shell string). Phase `install` runs the profile's install "
         "commands. To add or change a dependency, edit the manifest (package.json, pyproject.toml), then run phase "
-        "`lock` with exactly one of: `pnpm install --lockfile-only --ignore-scripts`, `npm install "
-        "--package-lock-only --ignore-scripts`, `yarn install --mode update-lockfile`, `uv lock`; then phase "
-        "`install`. `install` and `lock` reach the package registries through an allowlist; `build` and `test` have "
-        "no network.",
+        "`lock` with exactly one of `pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile`, "
+        "`npm install --package-lock-only --ignore-scripts`, `yarn install --mode update-lockfile --no-immutable`, "
+        "`uv lock` (only for a tool the repository's profile installs with); then phase `install`. `install` and "
+        "`lock` reach the package registries through an allowlist; `build` and `test` have no network.",
     ),
     _Tool(
         "ws_git_status",

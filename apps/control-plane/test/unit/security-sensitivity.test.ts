@@ -66,6 +66,8 @@ describe('securitySensitive: what the final review added (C-1, I-3)', () => {
 
   it('package registry configuration is a dependency change; token and API key files are secrets', () => {
     for (const f of ['.npmrc', '.yarnrc.yml', 'pip.conf']) expect(s(d(f)).reasons).toContain('dependencies');
+    // IN-126 review finding 4: config that runs code or redirects registries during an install or a lock.
+    for (const f of ['.pnpmfile.cjs', 'pnpm-workspace.yaml', 'uv.toml', '.yarn/plugins/x.cjs', '.yarn/releases/yarn-4.cjs']) expect(s(d(f)).reasons).toContain('dependencies');
     expect(s(d('src/tokens.ts')).reasons).toEqual(['secrets']);
     expect(s(d('lib/api_key.py')).reasons).toEqual(['secrets']);
   });
