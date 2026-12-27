@@ -169,14 +169,6 @@ class ExecutionSuite(BaseModel):
     timeout_sec: Annotated[int | None, Field(alias="timeoutSec", ge=1, le=3600)] = None
 
 
-class Install(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        populate_by_name=True,
-    )
-    argv: Annotated[list[ArgvItem], Field(max_length=100, min_length=1)]
-
-
 class EgressAllowlistItem(RootModel[str]):
     root: Annotated[
         str,
@@ -195,70 +187,6 @@ class Limits1(BaseModel):
     cpus: Annotated[float | None, Field(ge=0.5, le=8.0)] = None
     memory_mb: Annotated[int | None, Field(alias="memoryMb", ge=512, le=16384)] = None
     pids_limit: Annotated[int | None, Field(alias="pidsLimit", ge=64, le=4096)] = None
-
-
-class ExecutionProfile(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        populate_by_name=True,
-    )
-    sandbox_image: Annotated[
-        Literal["node", "python", "polyglot"], Field(alias="sandboxImage")
-    ]
-    install: Install | None = None
-    suites: dict[
-        Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,31}$")],
-        ExecutionSuite,
-    ]
-    egress_allowlist: Annotated[
-        list[EgressAllowlistItem] | None, Field(alias="egressAllowlist", max_length=50)
-    ] = None
-    allow_shell: Annotated[bool | None, Field(alias="allowShell")] = None
-    limits: Limits1 | None = None
-
-
-class WorkspaceProvisionRequest(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-        populate_by_name=True,
-    )
-    workspace_id: Annotated[UUID, Field(alias="workspaceId")]
-    repository_id: Annotated[UUID, Field(alias="repositoryId")]
-    project_id: Annotated[UUID, Field(alias="projectId")]
-    clone_url: Annotated[str, Field(alias="cloneUrl", max_length=2000, min_length=1)]
-    base_ref: Annotated[str, Field(alias="baseRef", max_length=255, min_length=1)]
-    branch: Annotated[
-        str,
-        Field(
-            description="IN-77: the platform branch (doc 10 §5); workspaces provisioned before M4b keep the aether/ form.",
-            max_length=100,
-            pattern="^(aether/[a-z0-9][a-z0-9._-]{0,99}|(feature|bugfix|infrastructure)/[A-Z][A-Z0-9]{1,9}-[0-9]+-[a-z0-9]+(-[a-z0-9]+)*)$",
-        ),
-    ]
-    token: Annotated[
-        str | None,
-        Field(
-            description="IN-78: a short-lived contents:read installation token for fetching a private GitHub repository. Never stored or logged.",
-            max_length=512,
-            min_length=20,
-        ),
-    ] = None
-    mode: Literal["write", "read_only"]
-    execution_profile: Annotated[
-        ExecutionProfile,
-        Field(
-            alias="executionProfile",
-            description="Snapshot of the repository's profile at provisioning; the executor applies it to every exec of this workspace.",
-        ),
-    ]
-    task_key: Annotated[
-        str | None,
-        Field(
-            alias="taskKey",
-            description="The task's key (e.g. AE-142), for the Aether-Task commit trailer (doc 10 §6).",
-            pattern="^[A-Z][A-Z0-9]{1,9}-[0-9]{1,9}$",
-        ),
-    ] = None
 
 
 class WorkspaceProvisionResult(BaseModel):
@@ -460,13 +388,21 @@ class FilesSearchResult(BaseModel):
     truncated: bool
 
 
+class InstallCommand(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    argv: Annotated[list[ArgvItem], Field(max_length=100, min_length=1)]
+
+
 class ExecRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         populate_by_name=True,
     )
     argv: Annotated[list[ArgvItem], Field(max_length=100, min_length=1)]
-    phase: Literal["build", "test", "install", "tool"]
+    phase: Literal["build", "test", "install", "lock", "tool"]
     cwd: Annotated[
         str | None,
         Field(
@@ -513,7 +449,7 @@ class ExecResult(BaseModel):
     egress: Annotated[
         Egress | None,
         Field(
-            description="Install phase only: hosts the egress proxy let through and refused."
+            description="Install and lock phases only: hosts the egress proxy let through and refused."
         ),
     ] = None
 
@@ -1693,6 +1629,86 @@ class WorkerHeartbeat(BaseModel):
     capacity: Annotated[int, Field(ge=0)]
     in_flight: Annotated[int, Field(alias="inFlight", ge=0)]
     meta: dict[str, Any] | None = None
+
+
+class Install(RootModel[list[InstallCommand]]):
+    root: Annotated[
+        list[InstallCommand],
+        Field(
+            description="IN-126: one lockfile-respecting install command, or 1-5 of them run in order.",
+            max_length=5,
+            min_length=1,
+        ),
+    ]
+
+
+class ExecutionProfile(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    sandbox_image: Annotated[
+        Literal["node", "python", "polyglot"], Field(alias="sandboxImage")
+    ]
+    install: Annotated[
+        InstallCommand | Install | None,
+        Field(
+            description="IN-126: one lockfile-respecting install command, or 1-5 of them run in order."
+        ),
+    ] = None
+    suites: dict[
+        Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,31}$")],
+        ExecutionSuite,
+    ]
+    egress_allowlist: Annotated[
+        list[EgressAllowlistItem] | None, Field(alias="egressAllowlist", max_length=50)
+    ] = None
+    allow_shell: Annotated[bool | None, Field(alias="allowShell")] = None
+    limits: Limits1 | None = None
+
+
+class WorkspaceProvisionRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    workspace_id: Annotated[UUID, Field(alias="workspaceId")]
+    repository_id: Annotated[UUID, Field(alias="repositoryId")]
+    project_id: Annotated[UUID, Field(alias="projectId")]
+    clone_url: Annotated[str, Field(alias="cloneUrl", max_length=2000, min_length=1)]
+    base_ref: Annotated[str, Field(alias="baseRef", max_length=255, min_length=1)]
+    branch: Annotated[
+        str,
+        Field(
+            description="IN-77: the platform branch (doc 10 §5); workspaces provisioned before M4b keep the aether/ form.",
+            max_length=100,
+            pattern="^(aether/[a-z0-9][a-z0-9._-]{0,99}|(feature|bugfix|infrastructure)/[A-Z][A-Z0-9]{1,9}-[0-9]+-[a-z0-9]+(-[a-z0-9]+)*)$",
+        ),
+    ]
+    token: Annotated[
+        str | None,
+        Field(
+            description="IN-78: a short-lived contents:read installation token for fetching a private GitHub repository. Never stored or logged.",
+            max_length=512,
+            min_length=20,
+        ),
+    ] = None
+    mode: Literal["write", "read_only"]
+    execution_profile: Annotated[
+        ExecutionProfile,
+        Field(
+            alias="executionProfile",
+            description="Snapshot of the repository's profile at provisioning; the executor applies it to every exec of this workspace.",
+        ),
+    ]
+    task_key: Annotated[
+        str | None,
+        Field(
+            alias="taskKey",
+            description="The task's key (e.g. AE-142), for the Aether-Task commit trailer (doc 10 §6).",
+            pattern="^[A-Z][A-Z0-9]{1,9}-[0-9]{1,9}$",
+        ),
+    ] = None
 
 
 class RunSpec(BaseModel):

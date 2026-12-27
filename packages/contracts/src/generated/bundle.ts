@@ -344,16 +344,20 @@ export const contractsBundle = {
           "$ref": "#/$defs/SandboxImageName"
         },
         "install": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "argv"
-          ],
-          "properties": {
-            "argv": {
-              "$ref": "#/$defs/Argv"
+          "description": "IN-126: one lockfile-respecting install command, or 1-5 of them run in order.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/InstallCommand"
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 5,
+              "items": {
+                "$ref": "#/$defs/InstallCommand"
+              }
             }
-          }
+          ]
         },
         "suites": {
           "type": "object",
@@ -837,12 +841,25 @@ export const contractsBundle = {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
     },
+    "InstallCommand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "argv"
+      ],
+      "properties": {
+        "argv": {
+          "$ref": "#/$defs/Argv"
+        }
+      }
+    },
     "ExecPhase": {
       "type": "string",
       "enum": [
         "build",
         "test",
         "install",
+        "lock",
         "tool"
       ]
     },
@@ -929,7 +946,7 @@ export const contractsBundle = {
         },
         "egress": {
           "type": "object",
-          "description": "Install phase only: hosts the egress proxy let through and refused.",
+          "description": "Install and lock phases only: hosts the egress proxy let through and refused.",
           "additionalProperties": false,
           "required": [
             "allowed",

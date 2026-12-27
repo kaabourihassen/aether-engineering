@@ -88,9 +88,10 @@ The executor **refuses** any create request that has `privileged`, extra capabil
 | Phase | Network | Purpose |
 |---|---|---|
 | `install` | `sandbox-W` internal network + `HTTPS_PROXY=http://egress-proxy:3128` | Dependency installation from allowlisted registries only (default: `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org`, plus repo-profile additions approved by the PO) |
+| `lock` | Same as `install` (own network, egress proxy, same allowlist) | Lockfile updates after an agent edits a manifest (IN-126) |
 | `build`, `test`, `tool` | `none` | No network at all |
 
-The egress proxy logs every CONNECT (domain, bytes) as an artifact of the run, and denied requests surface as warnings in the run's live view. Lockfile-respecting install commands are enforced by the profile (`npm ci`, `pnpm install --frozen-lockfile`, `uv sync --frozen`). Changes to dependency manifests automatically trigger a security review.
+The egress proxy logs every CONNECT (domain, bytes) as an artifact of the run, and denied requests surface as warnings in the run's live view. Lockfile-respecting install commands are enforced by the profile (`npm ci`, `pnpm install --frozen-lockfile`, `uv sync --frozen`); a profile may list up to 5, which run in order. Lockfiles change only in the `lock` phase, so a dependency change shows in the diff as a manifest edit plus its lockfile. Changes to dependency manifests and lockfiles automatically trigger a security review.
 
 ## 7. Command policy (defence in depth)
 
@@ -99,10 +100,11 @@ The container is the security boundary. The command policy reduces wasted or dan
 - `exec` takes **argv**, never a shell string. `sh -c` is permitted only when the repo profile enables it, and it is then logged with full text.
 - Allowlist per phase. Examples:
   - `install`: profile install commands only.
+  - `lock`: exactly one of `pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile`, `npm install --package-lock-only --ignore-scripts`, `yarn install --mode update-lockfile --no-immutable`, `uv lock`, and only for a tool the profile already installs with; nothing added (no package names or registries); never a shell. Config files in the worktree (`.npmrc`, `.pnpmfile.cjs`, `.yarnrc.yml`, build backends) apply as they do to `install`, so `lock` opens no network the profile did not.
   - `test`: profile suites + `node`, `npx <allowlisted bins>`, `python -m pytest`, `pnpm|npm|yarn run <script in package.json>`.
   - `tool`: `ls, cat, grep, rg, find, sed -n, head, tail, wc, diff, tsc, eslint, prettier --check, ruff, mypy`.
 - Always denied: `sudo`, `su`, `docker`, `ssh`, `scp`, `curl`/`wget` (outside install), `git` (use git tools), `nc`, `chmod +s`, writes outside `/workspace` and `/tmp`.
-- Limits per command: timeout (default 10 min test, 15 min install, 60s tool), output capture capped at 2 MB per stream, with full output stored as an artifact and truncated in the tool result.
+- Limits per command: timeout (default 10 min test, 15 min install, 10 min lock, 60s tool), output capture capped at 2 MB per stream, with full output stored as an artifact and truncated in the tool result.
 
 ## 8. Evidence capture
 

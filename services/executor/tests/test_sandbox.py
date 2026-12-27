@@ -341,6 +341,28 @@ async def test_install_without_proxy_is_upstream_error(storage: Storage) -> None
         await run(m, new_id(), new_id(), ["npm", "ci"], phase="install")
 
 
+async def test_lock_uses_the_install_network_session(storage: Storage) -> None:
+    """IN-126: the lock phase reaches registries the way install does: its own network and the egress allowlist."""
+    d = FakeDocker()
+    e = FakeEgress()
+    m = manager(storage, d, e)
+    wid = new_id()
+    result = await run(m, wid, new_id(), ["uv", "lock"], phase="lock")
+    order = [c[0] for c in d.calls]
+    assert order[:4] == ["create_network", "connect", "create", "start"]
+    [(_, _, allow)] = e.opened
+    assert allow == sorted({*DEFAULT_ALLOW, "npm.pkg.github.com"})
+    assert e.closed == [e.opened[0][0]]
+    assert d.containers == {} and d.networks == {}
+    assert result.egress is not None
+
+
+async def test_lock_without_proxy_is_upstream_error(storage: Storage) -> None:
+    m = manager(storage, FakeDocker())
+    with pytest.raises(Upstream, match="egress proxy"):
+        await run(m, new_id(), new_id(), ["uv", "lock"], phase="lock")
+
+
 async def test_paused_pauses_and_unpauses_on_error(storage: Storage) -> None:
     d = FakeDocker()
     m = manager(storage, d)

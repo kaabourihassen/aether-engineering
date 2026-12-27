@@ -119,7 +119,12 @@
         "workerId": "executor-1", "startup": true, "containersRemoved": 2, "missing": ["0193f2c1-7b2a-7cc0-8f00-0000000000e1"],
         "orphans": [{ "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "branch": "aether/t-1", "headSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "unpushedCommits": 1, "dirty": false, "action": "kept" }]
       }
-    }
+    },
+    {
+      "contract": "ExecutionProfile",
+      "payload": { "sandboxImage": "polyglot", "suites": { "unit": { "argv": ["pnpm", "test"] } }, "install": [{ "argv": ["pnpm", "install", "--frozen-lockfile"] }, { "argv": ["uv", "sync", "--frozen"] }] }
+    },
+    { "contract": "ExecRequest", "payload": { "argv": ["uv", "lock"], "phase": "lock" } }
   ],
   "invalid": [
     {
@@ -241,6 +246,16 @@
         "workerId": "executor-1", "startup": false, "containersRemoved": 0, "missing": [],
         "orphans": [{ "workspaceId": "0193f2c1-7b2a-7cc0-8f00-0000000000e1", "unpushedCommits": 0, "dirty": false, "action": "deleted" }]
       }
+    },
+    {
+      "contract": "ExecutionProfile",
+      "reason": "more than 5 install commands",
+      "payload": { "sandboxImage": "polyglot", "suites": { "unit": { "argv": ["pnpm", "test"] } }, "install": [{ "argv": ["npm", "ci"] }, { "argv": ["npm", "ci"] }, { "argv": ["npm", "ci"] }, { "argv": ["npm", "ci"] }, { "argv": ["npm", "ci"] }, { "argv": ["npm", "ci"] }] }
+    },
+    {
+      "contract": "ExecutionProfile",
+      "reason": "empty install list",
+      "payload": { "sandboxImage": "polyglot", "suites": { "unit": { "argv": ["pnpm", "test"] } }, "install": [] }
     }
   ]
 }

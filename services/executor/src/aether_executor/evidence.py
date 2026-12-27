@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from .command_policy import PHASE_TIMEOUTS, Decision
+from .command_policy import PHASE_TIMEOUTS, Decision, install_commands
 from .errors import InstallFailed, Upstream
 
 if TYPE_CHECKING:
@@ -144,19 +144,23 @@ async def _fresh_tree(
         )
         if result.exit_code != 0:
             raise Upstream(f"removing the ignored files failed (exit {result.exit_code})")
-    if profile.install is None:
-        return
-    install = Decision(
-        argv=[a.root for a in profile.install.argv], timeout_s=PHASE_TIMEOUTS["install"], shell_text=None
-    )
-    result = await sandbox.run(
-        workspace_id, run_id, install, phase="install", cwd=None, profile=profile, project_id=project_id, active=active
-    )
-    if result.exit_code != 0 or result.timed_out:
-        raise InstallFailed(
-            f"the profile's install failed (exit {result.exit_code}{', timed out' if result.timed_out else ''}); "
-            f"stdout artifact {result.artifacts.stdout}"
+    for argv in install_commands(profile):  # IN-126: every install command, in order; the first failure stops it
+        install = Decision(argv=argv, timeout_s=PHASE_TIMEOUTS["install"], shell_text=None)
+        result = await sandbox.run(
+            workspace_id,
+            run_id,
+            install,
+            phase="install",
+            cwd=None,
+            profile=profile,
+            project_id=project_id,
+            active=active,
         )
+        if result.exit_code != 0 or result.timed_out:
+            raise InstallFailed(
+                f"the profile's install `{' '.join(argv)}` failed (exit {result.exit_code}"
+                f"{', timed out' if result.timed_out else ''}); stdout artifact {result.artifacts.stdout}"
+            )
 
 
 async def run_suite_record(
