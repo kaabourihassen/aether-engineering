@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 from aether_contracts import ExecutionProfile
-from aether_executor.command_policy import DENIED, PHASE_TIMEOUTS, check, scripts_of
+from aether_executor.command_policy import DENIED, LOCK_COMMANDS, PHASE_TIMEOUTS, check, install_commands, scripts_of
 from aether_executor.errors import PolicyDenied
 
 SCRIPTS = {"lint": "eslint .", "test": "node --test", "build": "tsc"}
@@ -147,7 +147,7 @@ def test_lockfile_respecting_installs(install: list[str]) -> None:
 
 
 def test_timeouts() -> None:
-    assert PHASE_TIMEOUTS == {"test": 600, "build": 600, "install": 900, "tool": 60}
+    assert PHASE_TIMEOUTS == {"test": 600, "build": 600, "install": 900, "lock": 600, "tool": 60}
     assert check(["ls"], "tool", profile(), SCRIPTS, 600).timeout_s == 60
     assert check(["ls"], "tool", profile(), SCRIPTS, 5).timeout_s == 5
     assert check(["npm", "test"], "test", profile(), SCRIPTS, None).timeout_s == 120
@@ -160,3 +160,71 @@ def test_scripts_of() -> None:
     assert scripts_of(json.dumps({"scripts": {"test": "node --test", "n": 1}}).encode()) == {"test": "node --test"}
     for bad in (b"{not json", b'["x"]', b'{"scripts": []}', b"\xff"):
         assert scripts_of(bad) == {}
+
+
+# --- IN-126: the lock phase and install lists ---
+
+LOCKS = [
+    ["pnpm", "install", "--lockfile-only", "--ignore-scripts"],
+    ["npm", "install", "--package-lock-only", "--ignore-scripts"],
+    ["yarn", "install", "--mode", "update-lockfile"],
+    ["uv", "lock"],
+]
+PNPM = {"argv": ["pnpm", "install", "--frozen-lockfile"]}
+UV = {"argv": ["uv", "sync", "--frozen"]}
+
+
+def test_lock_commands_are_the_four_of_the_design() -> None:
+    assert sorted(map(list, LOCK_COMMANDS)) == sorted(LOCKS)
+
+
+@pytest.mark.parametrize("argv", LOCKS)
+def test_lock_allows_exactly_the_lock_commands(argv: list[str]) -> None:
+    decision = check(argv, "lock", profile(), SCRIPTS, None)
+    assert (decision.argv, decision.timeout_s, decision.shell_text) == (argv, 600, None)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["pnpm", "install", "--lockfile-only", "--ignore-scripts", "left-pad"],
+        ["pnpm", "install", "--lockfile-only"],
+        ["pnpm", "install"],
+        ["npm", "ci"],
+        ["uv", "lock", "--upgrade"],
+        ["uv", "lock", "--index-url", "https://evil.example/simple"],
+        ["rm", "-rf", "."],
+        ["curl", "https://evil.example"],
+    ],
+)
+def test_lock_refuses_anything_else(argv: list[str]) -> None:
+    with pytest.raises(PolicyDenied):
+        check(argv, "lock", profile(), SCRIPTS, None)
+
+
+def test_lock_refuses_a_shell_even_with_allow_shell() -> None:
+    with pytest.raises(PolicyDenied, match="never in install or lock"):
+        check(["sh", "-c", "uv lock"], "lock", profile(allowShell=True), SCRIPTS, None)
+
+
+def test_install_accepts_each_listed_command() -> None:
+    p = profile(install=[PNPM, UV])
+    assert check(PNPM["argv"], "install", p, SCRIPTS, None).timeout_s == 900
+    assert check(UV["argv"], "install", p, SCRIPTS, None).timeout_s == 900
+    with pytest.raises(PolicyDenied, match="profile's install commands only"):
+        check(["npm", "ci"], "install", p, SCRIPTS, None)
+
+
+def test_install_list_with_a_non_frozen_entry_refuses_all() -> None:
+    p = profile(install=[PNPM, {"argv": ["uv", "sync"]}])
+    for argv in (PNPM["argv"], ["uv", "sync"]):
+        with pytest.raises(PolicyDenied, match="lockfile"):
+            check(argv, "install", p, SCRIPTS, None)
+
+
+def test_install_commands_single_and_list() -> None:
+    assert install_commands(profile()) == [["npm", "ci"]]
+    assert install_commands(profile(install=[PNPM, UV])) == [PNPM["argv"], UV["argv"]]
+    body = profile().model_dump(by_alias=True, exclude_none=True)
+    del body["install"]
+    assert install_commands(ExecutionProfile.model_validate(body)) == []

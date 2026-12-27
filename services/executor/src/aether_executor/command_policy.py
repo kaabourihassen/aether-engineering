@@ -15,7 +15,7 @@ from aether_contracts import ExecutionProfile
 
 from .errors import PolicyDenied
 
-PHASE_TIMEOUTS = {"test": 600, "build": 600, "install": 900, "tool": 60}
+PHASE_TIMEOUTS = {"test": 600, "build": 600, "install": 900, "lock": 600, "tool": 60}
 
 DENIED = frozenset(
     {"sudo", "su", "docker", "ssh", "scp", "curl", "wget", "git", "nc", "ncat", "netcat", "chmod", "mount"}
@@ -28,6 +28,15 @@ LOCKFILE_INSTALLS = (
     ("yarn", "install", "--immutable"),
     ("uv", "sync", "--frozen"),
     ("pip", "install", "--require-hashes"),
+)
+
+# IN-126: the lock phase writes lockfiles after an agent edits a manifest. Exactly these argv, nothing added: package
+# names, registries and scripts never reach the command line (install scripts are off where the tool has the switch).
+LOCK_COMMANDS = (
+    ("pnpm", "install", "--lockfile-only", "--ignore-scripts"),
+    ("npm", "install", "--package-lock-only", "--ignore-scripts"),
+    ("yarn", "install", "--mode", "update-lockfile"),
+    ("uv", "lock"),
 )
 
 NPX_BINS = frozenset({"jest", "vitest", "mocha", "tsc", "eslint", "prettier", "tsx"})
@@ -72,14 +81,30 @@ def _suites(profile: ExecutionProfile) -> dict[tuple[str, ...], int | None]:
     return {tuple(_argv(s.argv)): s.timeout_sec for s in (profile.suites or {}).values()}
 
 
+def install_commands(profile: ExecutionProfile) -> list[list[str]]:
+    """IN-126: the profile's install commands in order ([] when it has none); `install` is one command or a list."""
+    install = profile.install
+    if install is None:
+        return []
+    items = getattr(install, "root", install)
+    return [_argv(c.argv) for c in (items if isinstance(items, list) else [items])]
+
+
 def _check_install(argv: list[str], profile: ExecutionProfile) -> None:
-    if profile.install is None:
+    installs = install_commands(profile)
+    if not installs:
         raise _deny("the repository profile has no install command")
-    install = _argv(profile.install.argv)
-    if not any(tuple(install[: len(p)]) == p for p in LOCKFILE_INSTALLS):
-        raise _deny(f"install command {install!r} is not lockfile-respecting")
-    if argv != install:
-        raise _deny("the install phase runs the profile's install command only")
+    for install in installs:  # one non-frozen entry invalidates the profile as a whole
+        if not any(tuple(install[: len(p)]) == p for p in LOCKFILE_INSTALLS):
+            raise _deny(f"install command {install!r} is not lockfile-respecting")
+    if argv not in installs:
+        raise _deny("the install phase runs the profile's install commands only")
+
+
+def _check_lock(argv: list[str]) -> None:
+    if tuple(argv) not in LOCK_COMMANDS:
+        allowed = " | ".join(" ".join(c) for c in LOCK_COMMANDS)
+        raise _deny(f"the lock phase runs exactly one of: {allowed}")
 
 
 def _check_test_or_build(name: str, argv: list[str], phase: str, scripts: Mapping[str, str]) -> None:
@@ -148,13 +173,15 @@ def check(
     default = PHASE_TIMEOUTS[phase]
     shell_text: str | None = None
     if name in ("sh", "bash"):
-        if not profile.allow_shell or phase == "install":
-            raise _deny("shell commands need allowShell in the repository profile (and never in install)")
+        if not profile.allow_shell or phase in ("install", "lock"):
+            raise _deny("shell commands need allowShell in the repository profile (and never in install or lock)")
         if len(argv) != 3 or argv[1] != "-c":
             raise _deny("a shell is allowed only as `sh -c <command>`")
         shell_text = argv[2]
     elif phase == "install":
         _check_install(argv, profile)
+    elif phase == "lock":
+        _check_lock(argv)
     elif phase in ("test", "build"):
         suites = _suites(profile)
         if tuple(argv) in suites:
