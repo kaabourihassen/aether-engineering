@@ -49,4 +49,13 @@ export class ApprovalsController {
     const { note, totpCode } = parseBody(DecisionBody, body ?? {});
     return this.approvals.decide(id, 'reject', sessionUserId(req), note, totpCode);
   }
+
+  @Roles('owner') // IN-141: only the PO takes back an approved merge, before GitHub merges it
+  @Post(':id/withdraw')
+  @HttpCode(200)
+  @ApiContract({ summary: 'Withdraw an approved merge before it is merged (owner; TOTP; note required)', body: DecisionBody, response: R.ApprovalResponse })
+  withdraw(@Req() req: Request, @Param('id', uuid) id: string, @Body() body: unknown) {
+    const { note, totpCode } = parseBody(DecisionBody, body ?? {});
+    return this.approvals.withdraw(id, sessionUserId(req), note, totpCode);
+  }
 }

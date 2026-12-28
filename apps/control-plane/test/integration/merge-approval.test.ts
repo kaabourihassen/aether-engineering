@@ -95,6 +95,37 @@ describe('deciding a merge approval (IN-108; M5 AC 6)', () => {
     expect((await taskRow(f.task.id)).status).toBe('AWAITING_HUMAN_APPROVAL'); // the PO merges on GitHub (doc 12 §5)
   });
 
+  it('the PO can withdraw an approved merge before GitHub merges it: the task goes back to the developer with the note (IN-141)', async () => {
+    const f = await awaitingApproval();
+    expect((await approve(f.approval.id)).status).toBe(200);
+    const withdraw = (body: Record<string, unknown>) => po.agent.post(`/api/v1/approvals/${f.approval.id}/withdraw`).set('x-csrf-token', po.csrf).send(body);
+    expect((await withdraw({ totpCode: totp(secret) })).status).toBe(400); // a note is needed for the developer
+    const noCode = await withdraw({ note: 'Resolve all the comments first.' });
+    expect(noCode.status).toBe(401);
+    expect(noCode.body.code).toBe('MFA_REQUIRED');
+    const res = await withdraw({ note: 'Resolve all the comments first.', totpCode: totp(secret) });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ id: f.approval.id, status: 'rejected', decisionNote: 'Resolve all the comments first.' });
+    expect(await q("SELECT action FROM audit.events WHERE subject_id = $1 AND action = 'approval.withdrawn'", [f.approval.id])).toHaveLength(1);
+    await h.relay();
+    expect((await taskRow(f.task.id)).status).toBe('IN_PROGRESS');
+    const dev = await runsOf(f.task.id, 'implementation');
+    expect(dev.at(-1)!.input).toMatchObject({ mergeRejection: { note: 'Resolve all the comments first.', headSha: H } });
+    // Once withdrawn it can't be withdrawn again, and a GitHub merge now is an unapproved one.
+    expect((await withdraw({ note: 'again', totpCode: totp(secret) })).status).toBe(409);
+  });
+
+  it('a pending approval is rejected, not withdrawn; a merged pull request can no longer be withdrawn (IN-141)', async () => {
+    const f = await awaitingApproval();
+    await enrolled();
+    const withdraw = (id: string) => po.agent.post(`/api/v1/approvals/${id}/withdraw`).set('x-csrf-token', po.csrf).send({ note: 'stop', totpCode: totp(secret) });
+    expect((await withdraw(f.approval.id)).body).toMatchObject({ status: 409, code: 'INVALID_TRANSITION' });
+    expect((await approve(f.approval.id)).status).toBe(200);
+    await mergeOnGithub(f.pr.id);
+    expect((await withdraw(f.approval.id)).status).toBe(409);
+    expect((await mergeApprovals(f.task.id))[0]).toMatchObject({ status: 'approved' });
+  });
+
   it('GitHub merging the approved SHA → MERGED (T17, with the approval as evidence), then DONE', async () => {
     const f = await awaitingApproval();
     expect((await approve(f.approval.id)).status).toBe(200);
