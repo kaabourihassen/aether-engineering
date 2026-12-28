@@ -18,6 +18,12 @@
       "acceptanceCriteria": [
         "Requests without a valid cookie get 401."
       ],
+      "likelyPaths": [
+        "apps/api/src/session.ts"
+      ],
+      "testExpectations": [
+        "supertest: 401 without a cookie"
+      ],
       "reason": "ADR-002 now chooses Express."
     }
   ]

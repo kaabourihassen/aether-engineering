@@ -3017,6 +3017,8 @@ export const contractsBundle = {
               "title",
               "objective",
               "acceptanceCriteria",
+              "likelyPaths",
+              "testExpectations",
               "reason"
             ],
             "properties": {
@@ -3038,6 +3040,18 @@ export const contractsBundle = {
                 "items": {
                   "type": "string",
                   "minLength": 1
+                }
+              },
+              "likelyPaths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "testExpectations": {
+                "type": "array",
+                "items": {
+                  "type": "string"
                 }
               },
               "reason": {

@@ -32,15 +32,24 @@ const docStatus = async (id: string) => (await q<{ status: string; supersedes_id
 async function brokenDown() {
   const { projectId } = await readyForBreakdown(po, { repositories: 1 });
   const [first] = (await po.runs(projectId, 'tech-lead')).filter((r) => r.purpose === 'breakdown');
-  const breakdown = { ...fixture<TaskBreakdown>('TaskBreakdown.sample-shop'), storyId: first!.task_id! };
-  await runToCompletion(t, first!.id, breakdown, 'outputs/TaskBreakdown@1');
+  const breakdown = (storyId: string): TaskBreakdown => ({ ...fixture<TaskBreakdown>('TaskBreakdown.sample-shop'), storyId });
+  await runToCompletion(t, first!.id, breakdown(first!.task_id!) as never, 'outputs/TaskBreakdown@1');
+  // Planning ends: every story is broken down (review I1: a revision waits for that).
+  for (;;) {
+    const next = (await po.runs(projectId, 'tech-lead')).find((r) => r.purpose === 'breakdown' && r.status === 'QUEUED');
+    if (!next) break;
+    await runToCompletion(t, next.id, breakdown(next.task_id!) as never, 'outputs/TaskBreakdown@1');
+  }
   const adrs = await po.approvals(projectId, 'architecture');
   return { projectId, adr: adrs[0]!, other: adrs[1]!, tasks: await storyTasks(first!.task_id!) };
 }
 
 const revision = (changes: Array<{ taskId: string; title: string }>): AdrRevision => ({
   adr: { title: 'Express for the servers', context: 'The requirements fix Express.', decision: 'Use Express.', alternatives: ['Fastify'], consequences: ['Middleware, not plugins.'] },
-  taskChanges: changes.map((c) => ({ ...c, objective: `${c.title}: objective`, acceptanceCriteria: [`${c.title} works`, 'it is tested'], reason: 'ADR revised' })),
+  taskChanges: changes.map((c) => ({
+    ...c, objective: `${c.title}: objective`, acceptanceCriteria: [`${c.title} works`, 'it is tested'], likelyPaths: ['apps/api/src/express/'],
+    testExpectations: ['supertest against the Express app'], reason: 'ADR revised',
+  })),
 });
 
 describe('revising an approved ADR (IN-128)', () => {
@@ -117,7 +126,9 @@ describe('revising an approved ADR (IN-128)', () => {
     expect(await docStatus(proposal.subject_id)).toEqual({ status: 'active', supersedes_id: adr.subject_id });
     const [n1, n2, n3] = await storyTasks(t1!.parent_id);
     expect(n1).toMatchObject({ title: 'Products table (Express)', description: 'Products table (Express): objective', version: t1!.version + 1 });
-    expect(n1!.spec).toMatchObject({ objective: 'Products table (Express): objective', planRef: 'T1' });
+    expect(n1!.spec).toMatchObject({
+      objective: 'Products table (Express): objective', planRef: 'T1', likelyPaths: ['apps/api/src/express/'], testExpectations: ['supertest against the Express app'],
+    });
     expect(await criteria(t1!.id)).toEqual([{ ref: 'AC-1', text: 'Products table (Express) works' }, { ref: 'AC-2', text: 'it is tested' }]);
     expect(n2).toMatchObject({ title: t2!.title, version: t2!.version });
     expect(n3!.title).toBe(t3!.title);
@@ -134,8 +145,10 @@ describe('revising an approved ADR (IN-128)', () => {
   it('a rejected replacement changes nothing and starts no architecture run (Review Focus 3)', async () => {
     const { projectId, adr, tasks } = await brokenDown();
     await po.post(`/api/v1/approvals/${adr.id}/revise`, { note: 'Use Express' });
-    const [run] = await revisions(projectId);
-    await runToCompletion(t, run!.id, revision([{ taskId: tasks[0]!.id, title: 'Changed' }]) as never, 'outputs/AdrRevision@1');
+    const bad = revision([{ taskId: '00000000-0000-4000-8000-000000000009', title: 'Nope' }]);
+    for (const i of [0, 1]) await runToCompletion(t, (await revisions(projectId))[i]!.id, bad as never, 'outputs/AdrRevision@1');
+    const third = (await revisions(projectId))[2]!;
+    await runToCompletion(t, third.id, revision([{ taskId: tasks[0]!.id, title: 'Changed' }]) as never, 'outputs/AdrRevision@1');
     const [proposal] = (await po.approvals(projectId, 'architecture')).filter((a) => a.status === 'pending');
     expect((await po.post(`/api/v1/approvals/${proposal!.id}/revise`, { note: 'x' })).status).toBe(409);
 
@@ -145,7 +158,19 @@ describe('revising an approved ADR (IN-128)', () => {
     expect((await storyTasks(tasks[0]!.parent_id))[0]!.title).toBe(tasks[0]!.title);
     expect(await architectureRuns(projectId)).toHaveLength(1);
 
-    // The PO can ask again.
+    // The PO can ask again, and the new request gets its own retries (review I2).
     expect((await po.post(`/api/v1/approvals/${adr.id}/revise`, { note: 'Use Express + TypeScript' })).status).toBe(202);
+    await runToCompletion(t, (await revisions(projectId))[3]!.id, bad as never, 'outputs/AdrRevision@1');
+    expect(await revisions(projectId)).toHaveLength(5);
+  });
+
+  it('waits until the Tech Lead has finished planning (review I1)', async () => {
+    const { projectId } = await readyForBreakdown(po, { repositories: 1 });
+    const [adr] = await po.approvals(projectId, 'architecture');
+    const res = await po.post(`/api/v1/approvals/${adr!.id}/revise`, { note: 'Use Express' });
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ code: 'GUARD_FAILED' });
+    expect(res.body.detail).toContain('still planning');
+    expect(await revisions(projectId)).toEqual([]);
   });
 });

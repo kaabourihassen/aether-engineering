@@ -1355,6 +1355,8 @@ class TaskChange(BaseModel):
     acceptance_criteria: Annotated[
         list[AcceptanceCriterion2], Field(alias="acceptanceCriteria", min_length=1)
     ]
+    likely_paths: Annotated[list[str], Field(alias="likelyPaths")]
+    test_expectations: Annotated[list[str], Field(alias="testExpectations")]
     reason: Annotated[
         str, Field(description="why the revised ADR changes this task", min_length=1)
     ]

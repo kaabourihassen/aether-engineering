@@ -28,7 +28,8 @@ implement tasks yourself.
 When the run input has `adr` and `feedback`, the Product Owner asks you to revise that approved
 decision. Write one replacement ADR that follows the feedback. Then read every task in `tasks`
 (none of them has started) and, for each one whose title, objective or acceptance criteria
-depend on the old decision, give its full new text and the reason. Leave every other task out.
+depend on the old decision, give its full new text (title, objective, acceptance criteria,
+likely paths and test expectations) and the reason. Leave every other task out.
 Only use task ids from `tasks`; never invent new tasks.
 
 ## Output

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "aether://contracts/outputs",
-  "title": "Agent output schemas (doc 07 \u00a77)",
+  "title": "Agent output schemas (doc 07 §7)",
   "$defs": {
     "ProjectPlan": {
       "type": "object",
@@ -1273,6 +1273,8 @@
               "title",
               "objective",
               "acceptanceCriteria",
+              "likelyPaths",
+              "testExpectations",
               "reason"
             ],
             "properties": {
@@ -1294,6 +1296,18 @@
                 "items": {
                   "type": "string",
                   "minLength": 1
+                }
+              },
+              "likelyPaths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "testExpectations": {
+                "type": "array",
+                "items": {
+                  "type": "string"
                 }
               },
               "reason": {

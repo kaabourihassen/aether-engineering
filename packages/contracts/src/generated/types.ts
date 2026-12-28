@@ -2546,6 +2546,8 @@ export interface AdrRevision {
      * @minItems 1
      */
     acceptanceCriteria: [string, ...string[]];
+    likelyPaths: string[];
+    testExpectations: string[];
     /**
      * why the revised ADR changes this task
      */
