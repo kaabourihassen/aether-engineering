@@ -1,7 +1,7 @@
 import { Global, Injectable, Module } from '@nestjs/common';
 import type { AgentRunResult } from '@aether/contracts';
 import type { Tx } from '../database/database.module.js';
-import type { AgentRunRow, ApprovalRow, TaskRow, TaskStatus } from '../database/schema.js';
+import type { AgentRunRow, ApprovalRow, RepositoryRow, TaskRow, TaskStatus } from '../database/schema.js';
 
 export interface RunError {
   class: 'TRANSIENT_INFRA' | 'LIMIT_EXCEEDED' | 'OUTPUT_SCHEMA_VIOLATION' | 'POLICY_DENIED' | 'AGENT_BLOCKED' | 'FATAL';
@@ -23,6 +23,8 @@ export type RunClaimedHook = (tx: Tx, run: AgentRunRow) => Promise<void>;
 export type BeforeCompleteHook = (run: AgentRunRow, result: AgentRunResult) => Promise<void>;
 /** In its own transaction, after a task's write workspace became READY (IN-64). */
 export type WorkspaceReadyHook = (tx: Tx, taskId: string) => Promise<void>;
+/** Inside the enabling transaction, after a repository became enabled (IN-129). */
+export type RepositoryEnabledHook = (tx: Tx, repository: RepositoryRow) => Promise<void>;
 /** A dispatched `workflow:<type>` outbox effect (after commit, outside any transaction). A throw makes the relay retry. */
 export type EffectHandler = (payload: Record<string, unknown>) => Promise<void>;
 
@@ -40,6 +42,16 @@ export class WorkflowHooks {
   private readonly claimed: RunClaimedHook[] = [];
   private readonly beforeCompleting: BeforeCompleteHook[] = [];
   private readonly ready: WorkspaceReadyHook[] = [];
+  private readonly repoEnabled: RepositoryEnabledHook[] = [];
+
+  onRepositoryEnabled(hook: RepositoryEnabledHook): () => void {
+    this.repoEnabled.push(hook);
+    return () => this.repoEnabled.splice(this.repoEnabled.indexOf(hook), 1);
+  }
+
+  async repositoryEnabled(tx: Tx, repository: RepositoryRow): Promise<void> {
+    for (const hook of [...this.repoEnabled]) await hook(tx, repository);
+  }
 
   onRunClaimed(hook: RunClaimedHook): () => void {
     this.claimed.push(hook);

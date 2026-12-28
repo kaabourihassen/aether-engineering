@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { validatorFor } from '@aether/contracts';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { ApprovalsService } from '../approvals/approvals.service.js';
@@ -43,6 +44,7 @@ export class RepositoriesService {
     private readonly installations: InstallationsService,
     private readonly audit: AuditService,
     private readonly approvals: ApprovalsService,
+    private readonly hooks: WorkflowHooks,
   ) {}
 
   private readonly logger = new Logger(RepositoriesService.name);
@@ -96,6 +98,7 @@ export class RepositoriesService {
         if (current.enabled) return current;
         const row = await this.setEnabled(tx, id, { enabled: true });
         await this.audit.append(tx, { actor, action: 'repository.enabled', projectId: row.projectId, subject: { type: 'repository', id }, data: { source: 'local' } });
+        await this.hooks.repositoryEnabled(tx, row);
         return row;
       });
     }
@@ -116,6 +119,7 @@ export class RepositoriesService {
         actor, action: 'repository.enabled', projectId: row.projectId, subject: { type: 'repository', id },
         data: { source: 'github', protected: check.protected, findings: check.findings, overrideApprovalId },
       });
+      if (!current.enabled) await this.hooks.repositoryEnabled(tx, row);
       return { row };
     });
     if ('row' in outcome) return outcome.row;
@@ -265,6 +269,7 @@ export class RepositoriesService {
           actor, action: 'repository.registered', projectId, subject: { type: 'repository', id: row!.id },
           data: { fullName: row!.fullName, enabled: row!.enabled, cloneUrl: row!.cloneUrl },
         });
+        if (row!.enabled) await this.hooks.repositoryEnabled(tx, row!);
         return row!;
       });
     } catch (err) {
