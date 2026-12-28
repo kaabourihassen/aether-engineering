@@ -74,7 +74,7 @@ export const TaskResponse = z.strictObject({
   id, projectId: id, key: z.string(), kind: z.enum(['epic', 'story', 'task']), type: z.enum(['feature', 'bugfix', 'infrastructure']).nullable(),
   parentId: id.nullable(), title: z.string(), description: z.string(), priority: z.enum(['P0', 'P1', 'P2', 'P3']),
   requiredRole: z.enum(['backend', 'frontend', 'ai', 'devops']).nullable(), repositoryId: id.nullable(), status: TaskStatus,
-  statusBeforeBlock: TaskStatus.nullable(), blockedReason: z.string().nullable(), reviewCycles: z.number().int(), qaCycles: z.number().int(),
+  statusBeforeBlock: TaskStatus.nullable(), blockedReason: z.string().nullable(), reviewCycles: z.number().int(), qaCycles: z.number().int(), commentRounds: z.number().int(),
   spec: json, planApprovalId: id.nullable(), createdByActor: json, createdAt: ts, updatedAt: ts, version: z.number().int(),
 });
 export const CriterionResponse = z.strictObject({ id, taskId: id, ref: z.string(), text: z.string(), position: z.number().int() });

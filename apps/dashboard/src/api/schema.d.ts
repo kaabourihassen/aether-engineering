@@ -3311,6 +3311,7 @@ export interface operations {
                             blockedReason: string | null;
                             reviewCycles: number;
                             qaCycles: number;
+                            commentRounds: number;
                             spec: {
                                 [key: string]: unknown;
                             };
@@ -3396,6 +3397,7 @@ export interface operations {
                         blockedReason: string | null;
                         reviewCycles: number;
                         qaCycles: number;
+                        commentRounds: number;
                         spec: {
                             [key: string]: unknown;
                         };
@@ -4877,6 +4879,7 @@ export interface operations {
                             blockedReason: string | null;
                             reviewCycles: number;
                             qaCycles: number;
+                            commentRounds: number;
                             spec: {
                                 [key: string]: unknown;
                             };
@@ -4921,6 +4924,7 @@ export interface operations {
                             blockedReason: string | null;
                             reviewCycles: number;
                             qaCycles: number;
+                            commentRounds: number;
                             spec: {
                                 [key: string]: unknown;
                             };
@@ -4956,6 +4960,7 @@ export interface operations {
                             blockedReason: string | null;
                             reviewCycles: number;
                             qaCycles: number;
+                            commentRounds: number;
                             spec: {
                                 [key: string]: unknown;
                             };
@@ -5260,6 +5265,7 @@ export interface operations {
                         blockedReason: string | null;
                         reviewCycles: number;
                         qaCycles: number;
+                        commentRounds: number;
                         spec: {
                             [key: string]: unknown;
                         };

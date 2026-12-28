@@ -36,7 +36,7 @@ export const boardItem = (over: Partial<BoardItem> = {}): BoardItem => {
   return {
     id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, projectId: P1, key: `SHOP-${n}`, kind: 'task', type: 'feature', parentId: null,
     title: `Task ${n}`, description: '', priority: 'P2', requiredRole: 'backend', repositoryId: null, status: 'READY', statusBeforeBlock: null,
-    blockedReason: null, reviewCycles: 0, qaCycles: 0, spec: {}, planApprovalId: null, createdByActor: { type: 'system', component: 'planning' },
+    blockedReason: null, reviewCycles: 0, qaCycles: 0, commentRounds: 0, spec: {}, planApprovalId: null, createdByActor: { type: 'system', component: 'planning' },
     createdAt: AT, updatedAt: AT, version: 0, derivedStatus: null, ...over,
   };
 };

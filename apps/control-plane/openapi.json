@@ -6599,6 +6599,11 @@
                             "minimum": -9007199254740991,
                             "maximum": 9007199254740991
                           },
+                          "commentRounds": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
                           "spec": {
                             "type": "object",
                             "propertyNames": {
@@ -6673,6 +6678,7 @@
                           "blockedReason",
                           "reviewCycles",
                           "qaCycles",
+                          "commentRounds",
                           "spec",
                           "planApprovalId",
                           "createdByActor",
@@ -6966,6 +6972,11 @@
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
                     },
+                    "commentRounds": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
                     "spec": {
                       "type": "object",
                       "propertyNames": {
@@ -7025,6 +7036,7 @@
                     "blockedReason",
                     "reviewCycles",
                     "qaCycles",
+                    "commentRounds",
                     "spec",
                     "planApprovalId",
                     "createdByActor",
@@ -12873,6 +12885,11 @@
                           "minimum": -9007199254740991,
                           "maximum": 9007199254740991
                         },
+                        "commentRounds": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
                         "spec": {
                           "type": "object",
                           "propertyNames": {
@@ -12932,6 +12949,7 @@
                         "blockedReason",
                         "reviewCycles",
                         "qaCycles",
+                        "commentRounds",
                         "spec",
                         "planApprovalId",
                         "createdByActor",
@@ -13147,6 +13165,11 @@
                             "minimum": -9007199254740991,
                             "maximum": 9007199254740991
                           },
+                          "commentRounds": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
                           "spec": {
                             "type": "object",
                             "propertyNames": {
@@ -13206,6 +13229,7 @@
                           "blockedReason",
                           "reviewCycles",
                           "qaCycles",
+                          "commentRounds",
                           "spec",
                           "planApprovalId",
                           "createdByActor",
@@ -13385,6 +13409,11 @@
                             "minimum": -9007199254740991,
                             "maximum": 9007199254740991
                           },
+                          "commentRounds": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
                           "spec": {
                             "type": "object",
                             "propertyNames": {
@@ -13444,6 +13473,7 @@
                           "blockedReason",
                           "reviewCycles",
                           "qaCycles",
+                          "commentRounds",
                           "spec",
                           "planApprovalId",
                           "createdByActor",
@@ -14360,6 +14390,11 @@
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
                     },
+                    "commentRounds": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
                     "spec": {
                       "type": "object",
                       "propertyNames": {
@@ -14419,6 +14454,7 @@
                     "blockedReason",
                     "reviewCycles",
                     "qaCycles",
+                    "commentRounds",
                     "spec",
                     "planApprovalId",
                     "createdByActor",
