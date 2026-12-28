@@ -28,6 +28,7 @@ export interface ContractTypes {
   ProjectPlan: T.ProjectPlan;
   ArchitectureProposal: T.ArchitectureProposal;
   TaskBreakdown: T.TaskBreakdown;
+  AdrRevision: T.AdrRevision;
   ImplementationReport: T.ImplementationReport;
   ReviewReport: T.ReviewReport;
   QAReport: T.QAReport;

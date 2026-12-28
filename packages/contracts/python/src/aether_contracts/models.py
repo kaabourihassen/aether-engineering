@@ -1326,6 +1326,53 @@ class BugReproductionReport(BaseModel):
     results: list[Result]
 
 
+class Adr(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    title: str
+    context: str
+    decision: str
+    alternatives: list[str]
+    consequences: list[str]
+
+
+class AcceptanceCriterion2(RootModel[str]):
+    root: Annotated[str, Field(min_length=1)]
+
+
+class TaskChange(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    task_id: Annotated[
+        str, Field(alias="taskId", description="UUID: one of the run input's tasks")
+    ]
+    title: Annotated[str, Field(min_length=1)]
+    objective: Annotated[str, Field(min_length=1)]
+    acceptance_criteria: Annotated[
+        list[AcceptanceCriterion2], Field(alias="acceptanceCriteria", min_length=1)
+    ]
+    likely_paths: Annotated[list[str], Field(alias="likelyPaths")]
+    test_expectations: Annotated[list[str], Field(alias="testExpectations")]
+    reason: Annotated[
+        str, Field(description="why the revised ADR changes this task", min_length=1)
+    ]
+
+
+class AdrRevision(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    adr: Adr
+    task_changes: Annotated[
+        list[TaskChange], Field(alias="taskChanges", max_length=200)
+    ]
+
+
 class AgentRunJob(BaseModel):
     model_config = ConfigDict(
         extra="forbid",

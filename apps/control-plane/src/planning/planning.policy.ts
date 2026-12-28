@@ -15,7 +15,7 @@ import { PLANNING_ACTOR, PlanningService } from './planning.service.js';
 const MESSAGE_MAX = 4000; // RunError.message maxLength (runs.schema.json)
 
 /** Schema check first (the runtime's check is not trusted), then the IN-33 semantic checks. */
-export function outputErrors<T>(contract: 'ProjectPlan' | 'TaskBreakdown' | 'ArchitectureProposal', output: unknown, semantic: (o: T) => string[]): { value?: T; errors: string[] } {
+export function outputErrors<T>(contract: 'ProjectPlan' | 'TaskBreakdown' | 'ArchitectureProposal' | 'AdrRevision', output: unknown, semantic: (o: T) => string[]): { value?: T; errors: string[] } {
   try {
     const value = assertContract(contract, output) as T;
     return { value, errors: semantic(value) };

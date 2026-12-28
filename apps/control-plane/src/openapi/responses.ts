@@ -67,6 +67,7 @@ export const RequirementDocumentResponse = z.strictObject({
   createdBy: id, createdAt: ts,
 });
 export const SubmitResponse = RequirementDocumentResponse.extend({ runId: id });
+export const ReviseResponse = z.strictObject({ runId: id });
 export const ResumeResponse = z.strictObject({ planId: id, step: z.enum(['architecture', 'breakdown']), runId: id });
 
 export const TaskResponse = z.strictObject({

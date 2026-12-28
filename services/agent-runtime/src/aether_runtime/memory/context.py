@@ -39,6 +39,8 @@ def memory_query(purpose: str, task_input: dict[str, Any]) -> str | None:
         if purpose == "breakdown":
             story = task_input["story"]
             return "\n".join([story["title"], *(c["text"] for c in story.get("acceptanceCriteria", []))])
+        if purpose == "adr_revision":
+            return f"{task_input['adr']['title']}\n{task_input['feedback']}"
     except (KeyError, TypeError):
         return None
     return None

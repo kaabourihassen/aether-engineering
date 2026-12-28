@@ -1,4 +1,6 @@
-import { Controller, Get, HttpCode, Module, Param, ParseIntPipe, ParseUUIDPipe, Post, Req } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Module, Param, ParseIntPipe, ParseUUIDPipe, Post, Req } from '@nestjs/common';
+import { z } from 'zod';
+import { parseBody } from '../common/problem.js';
 import type { Request } from 'express';
 import { ApprovalsModule } from '../approvals/approvals.module.js';
 import { Auth, Roles } from '../auth/auth.types.js';
@@ -6,6 +8,7 @@ import { sessionActor } from '../common/session.js';
 import { MemoryModule } from '../memory/memory.module.js';
 import { RunsModule } from '../runs/runs.module.js';
 import { TasksModule } from '../tasks/tasks.module.js';
+import { AdrRevisionPolicy } from './adr-revision.policy.js';
 import { ArchitecturePolicy } from './architecture.policy.js';
 import { BreakdownPolicy } from './breakdown.policy.js';
 import { ReadinessService } from './readiness.service.js';
@@ -52,10 +55,27 @@ export class PlanningController {
   }
 }
 
+const ReviseBody = z.object({ note: z.string().max(2000) });
+
+/** IN-128: the PO asks the TL to revise an approved ADR; the replacement comes back as an approval. */
+@Auth('session')
+@Controller('api/v1/approvals')
+export class AdrRevisionController {
+  constructor(private readonly revisions: AdrRevisionPolicy) {}
+
+  @Roles('owner') // only the PO decides architecture (doc 13)
+  @Post(':id/revise')
+  @HttpCode(202)
+  @ApiContract({ summary: 'Revise an approved ADR (IN-128): the TL proposes a replacement', body: ReviseBody, response: R.ReviseResponse })
+  revise(@Req() req: Request, @Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) {
+    return this.revisions.revise(id, parseBody(ReviseBody, body ?? {}).note, sessionActor(req));
+  }
+}
+
 @Module({
   imports: [RunsModule, ApprovalsModule, TasksModule, MemoryModule, WorkflowModule],
-  controllers: [PlanningController],
-  providers: [PlanningService, PlanningPolicy, PlanRunsService, ArchitecturePolicy, ReadinessService, BreakdownPolicy, TlRecoveryService, PlansReadService],
+  controllers: [PlanningController, AdrRevisionController],
+  providers: [PlanningService, PlanningPolicy, PlanRunsService, ArchitecturePolicy, ReadinessService, BreakdownPolicy, TlRecoveryService, PlansReadService, AdrRevisionPolicy],
   exports: [PlanningService, ReadinessService],
 })
 export class PlanningModule {}

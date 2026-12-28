@@ -11,6 +11,8 @@ import { DecisionForm } from './DecisionForm';
 import { DocumentReview } from './DocumentReview';
 import { KIND_LABEL } from './kinds';
 import { PlanReview } from './PlanReview';
+import { ReviseForm } from './ReviseForm';
+import { revisionOf, RevisionReview } from './RevisionReview';
 
 export function ApprovalPage() {
   const { approvalId = '' } = useParams();
@@ -20,6 +22,8 @@ export function ApprovalPage() {
   });
   const [conflict, setConflict] = useState<string | null>(null);
   const a = detail.data;
+  const revision = a ? revisionOf(a.details) : null;
+  const revisable = a?.kind === 'architecture' && a.status === 'approved' && a.subject?.type === 'memory_document' && a.subject.status === 'active';
   return (
     <>
       <p>
@@ -58,7 +62,9 @@ export function ApprovalPage() {
               </>
             ) : null}
           </dl>
+          {revision ? <RevisionReview revision={revision} /> : null}
           {a.status === 'pending' ? <DecisionForm approvalId={a.id} onConflict={setConflict} /> : null}
+          {revisable ? <ReviseForm approvalId={a.id} /> : null}
           {a.subject?.type === 'project_plan' ? <PlanReview plan={a.subject.plan as unknown as ProjectPlan} /> : null}
           {a.subject?.type === 'memory_document' ? <DocumentReview doc={a.subject} /> : null}
         </>

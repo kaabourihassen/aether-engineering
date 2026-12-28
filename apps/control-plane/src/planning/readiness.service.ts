@@ -24,7 +24,7 @@ export class ReadinessService implements OnModuleInit {
       if (a.kind === 'architecture') await this.promote(tx, a.projectId);
     });
     this.hooks.onRunCompleted(async (tx, run) => {
-      if (run.agentKey === 'tech-lead' && run.purpose === 'architecture' && run.projectId) await this.promote(tx, run.projectId);
+      if (run.agentKey === 'tech-lead' && (run.purpose === 'architecture' || run.purpose === 'adr_revision') && run.projectId) await this.promote(tx, run.projectId);
     });
     this.hooks.onTaskTransitioned(async (tx, task) => {
       if (task.status === 'MERGED' || task.status === 'DONE') await this.promote(tx, task.projectId);

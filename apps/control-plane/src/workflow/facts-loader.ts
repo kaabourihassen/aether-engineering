@@ -70,7 +70,7 @@ export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Pro
     }
   }
 
-  // IN-35: the project's architecture is undecided while an ADR awaits the PO or a TL architecture run is unfinished.
+  // IN-35: the project's architecture is undecided while an ADR awaits the PO or a TL architecture (or ADR revision) run is unfinished.
   const [architecture] = await tx
     .select({ n: sql<number>`count(*)::int` })
     .from(approvals)
@@ -82,7 +82,7 @@ export async function loadFacts(tx: Tx, task: TaskRow, approvalId?: string): Pro
       and(
         eq(agentRuns.projectId, task.projectId),
         eq(agentRuns.agentKey, 'tech-lead'),
-        eq(agentRuns.purpose, 'architecture'),
+        inArray(agentRuns.purpose, ['architecture', 'adr_revision']), // IN-128: a revision of an approved ADR too
         inArray(agentRuns.status, ['QUEUED', 'CLAIMED', 'RUNNING', 'PAUSED']),
       ),
     );
