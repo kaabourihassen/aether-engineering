@@ -146,7 +146,11 @@ export class DevelopmentPolicy implements OnModuleInit {
   }
 
   private async requestedChanges(tx: Tx, taskId: string): Promise<{ review?: Record<string, unknown>; securityFindings?: Record<string, unknown>[] }> {
-    return { ...(await this.codeChanges(tx, taskId)), ...(await this.securityChanges(tx, taskId)), ...(await this.mergeRejection(tx, taskId)) };
+    // IN-139: after a merge rejection the PO may ask for any comment to be addressed, so every open finding of the
+    // latest reviews travels with the note, also when the reviews passed (APPROVED_WITH_COMMENTS, PASS_WITH_FINDINGS).
+    const rejection = await this.mergeRejection(tx, taskId);
+    const all = rejection.mergeRejection !== undefined;
+    return { ...(await this.codeChanges(tx, taskId, all)), ...(await this.securityChanges(tx, taskId, all)), ...rejection };
   }
 
   /** IN-108: the PO's note when the latest merge approval of the task was rejected (T18). */
@@ -156,15 +160,16 @@ export class DevelopmentPolicy implements OnModuleInit {
   }
 
   /** IN-106: a security BLOCK's open findings, CRITICAL/HIGH first, for the developer to fix. */
-  private async securityChanges(tx: Tx, taskId: string): Promise<{ securityFindings?: Record<string, unknown>[] }> {
+  private async securityChanges(tx: Tx, taskId: string, all = false): Promise<{ securityFindings?: Record<string, unknown>[] }> {
     const review = await latestReview(tx, taskId, 'security');
-    if (review?.outcome !== 'BLOCK') return {};
+    if (!review || (review.outcome !== 'BLOCK' && !all)) return {};
     const rows = await tx
       .select()
       .from(securityFindings)
       .where(and(eq(securityFindings.reviewId, review.id), eq(securityFindings.status, 'open')));
     const rank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 } as const;
     rows.sort((a, b) => rank[a.severity] - rank[b.severity]);
+    if (rows.length === 0) return {};
     return {
       securityFindings: rows.map((f) => ({
         severity: f.severity, cwe: f.cwe, file: f.file, line: f.line, title: f.title, remediation: remediationOf(f.details), source: f.source,
@@ -172,17 +177,18 @@ export class DevelopmentPolicy implements OnModuleInit {
     };
   }
 
-  private async codeChanges(tx: Tx, taskId: string): Promise<{ review?: Record<string, unknown> }> {
+  private async codeChanges(tx: Tx, taskId: string, all = false): Promise<{ review?: Record<string, unknown> }> {
     const review = await latestReview(tx, taskId, 'code');
-    if (review?.outcome !== 'CHANGES_REQUESTED') return {};
+    if (!review || (review.outcome !== 'CHANGES_REQUESTED' && !all)) return {};
     const findings = await tx
       .select({
         severity: reviewFindings.severity, category: reviewFindings.category, file: reviewFindings.file, line: reviewFindings.line, title: reviewFindings.title,
         rationale: reviewFindings.rationale, suggestion: reviewFindings.suggestion, blocking: reviewFindings.blocking,
       })
       .from(reviewFindings)
-      .where(eq(reviewFindings.reviewId, review.id));
-    return { review: { headSha: review.headSha, summary: review.summary, findings } };
+      .where(and(eq(reviewFindings.reviewId, review.id), eq(reviewFindings.status, 'open')));
+    if (all && review.outcome !== 'CHANGES_REQUESTED' && findings.length === 0) return {};
+    return { review: { headSha: review.headSha, outcome: review.outcome, summary: review.summary, findings } };
   }
 
   private async onClaimed(tx: Tx, run: AgentRunRow): Promise<void> {
