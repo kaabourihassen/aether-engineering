@@ -75,7 +75,7 @@ describe('agent definitions', () => {
   it('the tech lead revises an approved ADR with its own output (IN-128)', () => {
     const tl = defs.find((d) => d.def.key === 'tech-lead')!.def;
     expect(tl.purposes?.adr_revision).toBe('outputs/AdrRevision@1');
-    const validate = validatorFor('AdrRevision' as never);
+    const validate = validatorFor('AdrRevision');
     const sample = JSON.parse(readFileSync(join(outputFixturesDir, 'AdrRevision.json'), 'utf8')) as { taskChanges: Array<Record<string, unknown>> };
     const noCriteria = { ...sample, taskChanges: [{ ...sample.taskChanges[0], acceptanceCriteria: [] }] };
     expect(validate(noCriteria)).toBe(false);
