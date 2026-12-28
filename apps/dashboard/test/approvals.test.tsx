@@ -82,6 +82,7 @@ describe('approval centre (Task 7)', () => {
   });
 
   it('asks for a TOTP code on MFA_REQUIRED and retries with it', async () => {
+    server.use(http.get(url('/api/v1/auth/me'), () => HttpResponse.json({ ...ME, user: { ...ME.user, mfaEnabled: true } })));
     const bodies = serve(() => planApproval({ kind: 'merge' }), (_k, body) =>
       body.totpCode ? HttpResponse.json(approval({ status: 'approved' })) : problem(401, 'MFA_REQUIRED', 'TOTP required', 'TOTP code required for this decision'),
     );

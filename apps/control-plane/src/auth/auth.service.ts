@@ -20,6 +20,8 @@ export interface LoginResult {
   session: { token: string; csrfToken: string; expiresAt: Date };
 }
 
+const wrongCode = () => new ProblemException(401, 'MFA_REQUIRED', 'Invalid TOTP code', 'Enter the current 6-digit code from your authenticator app');
+
 @Injectable()
 export class AuthService {
   private readonly loginLimiter = new RateLimiter(10, 15 * 60_000);
@@ -95,7 +97,8 @@ export class AuthService {
     }
     if (!verifyTotp(open(this.config.kek, user.totpSecretEnc, TOTP_AAD(user.id)), code)) {
       await this.audit.record({ actor: { type: 'human', userId }, action: 'auth.mfa_failed', data: { context: 'step_up' } });
-      throw problems.unauthenticated('Invalid TOTP code');
+      // IN-138: the session is valid, only the code is wrong: UNAUTHENTICATED would log the dashboard out.
+      throw wrongCode();
     }
     this.stepUpLimiter.reset(key);
     return true;
@@ -115,7 +118,7 @@ export class AuthService {
   async confirmTotp(user: SessionUser, sessionId: string, code: string): Promise<void> {
     const [row] = await this.db.select().from(users).where(eq(users.id, user.id)).limit(1);
     if (!row?.totpSecretEnc || row.totpEnabledAt) throw problems.conflict('POLICY_DENIED', 'No pending TOTP enrolment');
-    if (!verifyTotp(open(this.config.kek, row.totpSecretEnc, TOTP_AAD(user.id)), code)) throw problems.unauthenticated('Invalid TOTP code');
+    if (!verifyTotp(open(this.config.kek, row.totpSecretEnc, TOTP_AAD(user.id)), code)) throw wrongCode();
     await this.db.transaction(async (tx) => {
       const now = new Date();
       await tx.update(users).set({ totpEnabledAt: now, updatedAt: now }).where(eq(users.id, user.id));

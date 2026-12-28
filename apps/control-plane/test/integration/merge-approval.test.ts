@@ -85,7 +85,9 @@ describe('deciding a merge approval (IN-108; M5 AC 6)', () => {
     if (!secret) expect((await decide(f.approval.id, 'approve')).body).toMatchObject({ code: 'MFA_REQUIRED' });
     await enrolled();
     expect((await decide(f.approval.id, 'approve')).status).toBe(401);
-    expect((await decide(f.approval.id, 'approve', { totpCode: totp(secret) === '000000' ? '111111' : '000000' })).status).toBe(401);
+    const wrong = await decide(f.approval.id, 'approve', { totpCode: totp(secret) === '000000' ? '111111' : '000000' });
+    expect(wrong.status).toBe(401);
+    expect(wrong.body.code).toBe('MFA_REQUIRED'); // IN-138: the session stays valid
     expect((await mergeApprovals(f.task.id))[0]).toMatchObject({ status: 'pending' });
     const res = await approve(f.approval.id);
     expect(res.status, JSON.stringify(res.body)).toBe(200);

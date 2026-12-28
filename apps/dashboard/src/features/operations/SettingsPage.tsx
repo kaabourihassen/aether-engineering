@@ -3,6 +3,7 @@ import { type FormEvent, useState } from 'react';
 import { api, unwrap } from '../../api/client';
 import { ErrorAlert } from '../../components/ErrorAlert';
 import { Field } from '../../components/Field';
+import { TwoFactor } from './TwoFactor';
 
 const SECRET_LABELS = {
   githubAppPrivateKey: 'GitHub App private key',
@@ -79,6 +80,7 @@ export function SettingsPage() {
   return (
     <>
       <h1>Settings</h1>
+      <TwoFactor />
       <ErrorAlert error={settings.error ?? prices.error} />
       {s ? (
         <>

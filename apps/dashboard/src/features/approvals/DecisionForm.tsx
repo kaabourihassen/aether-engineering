@@ -1,8 +1,9 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
-import { useNavigate } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { api, unwrap } from '../../api/client';
 import { ApiError } from '../../api/errors';
+import { useAuth } from '../../app/auth';
 import { ErrorAlert } from '../../components/ErrorAlert';
 
 type Decision = 'approve' | 'reject';
@@ -20,6 +21,8 @@ export function DecisionForm({ approvalId, onConflict }: { approvalId: string; o
   const inFlight = useRef(false);
   const qc = useQueryClient();
   const navigate = useNavigate();
+  // IN-138: without an enrolled authenticator a code can't be given: point to the setup instead of asking.
+  const enrolled = useAuth().user?.mfaEnabled === true;
 
   const decide = useMutation({
     mutationFn: (kind: Decision) => {
@@ -32,7 +35,7 @@ export function DecisionForm({ approvalId, onConflict }: { approvalId: string; o
       void navigate('/approvals');
     },
     onError: async (error) => {
-      if (error instanceof ApiError && error.code === 'MFA_REQUIRED') setNeedTotp(true);
+      if (error instanceof ApiError && error.code === 'MFA_REQUIRED' && enrolled) setNeedTotp(true);
       if (error instanceof ApiError && error.status === 409) {
         // Decided elsewhere (another tab, superseded by a new revision): show why, then the current state.
         onConflict(error.display);
@@ -75,6 +78,12 @@ export function DecisionForm({ approvalId, onConflict }: { approvalId: string; o
           Authenticator code
           <input inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" maxLength={6} value={totp} onChange={(e) => setTotp(e.target.value)} autoFocus />
         </label>
+      ) : null}
+      {mfaError && !enrolled ? (
+        <p role="alert" className="field-error">
+          Approving this needs two-factor authentication, and your account doesn't have it yet.{' '}
+          <Link to="/settings#two-factor">Set up two-factor in Settings</Link>, then come back to approve.
+        </p>
       ) : null}
       <ErrorAlert error={mfaError ? null : decide.error} />
       <div className="row">

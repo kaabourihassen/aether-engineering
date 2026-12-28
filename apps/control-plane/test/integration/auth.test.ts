@@ -56,7 +56,10 @@ describe('authentication (M1 AC: PO login with password + TOTP; CSRF enforced)',
     expect(enroll.body.otpauthUri).toMatch(/^otpauth:\/\/totp\//);
     const secret = enroll.body.secret as string;
 
-    expect((await agent.post('/api/v1/auth/totp/verify').set('x-csrf-token', csrf).send({ code: '000000' })).status).toBe(401);
+    // IN-138: a wrong code is MFA_REQUIRED, not UNAUTHENTICATED: the session is fine, so the dashboard must not log out.
+    const wrong = await agent.post('/api/v1/auth/totp/verify').set('x-csrf-token', csrf).send({ code: totp(secret) === '000000' ? '111111' : '000000' });
+    expect(wrong.status).toBe(401);
+    expect(wrong.body.code).toBe('MFA_REQUIRED');
     expect((await agent.post('/api/v1/auth/totp/verify').set('x-csrf-token', csrf).send({ code: totp(secret) })).status).toBe(204);
 
     const withoutCode = await t.http.post('/api/v1/auth/login').send({ email: OWNER.email, password: OWNER.password });
