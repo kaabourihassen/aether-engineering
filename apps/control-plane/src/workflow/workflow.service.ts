@@ -82,6 +82,7 @@ export class WorkflowService {
         blockedReason: entersBlock ? (decision.blockedReason ?? input.reason ?? null) : null,
         reviewCycles: decision.resetCounters?.includes('reviewCycles') ? 0 : task.reviewCycles + (decision.increments?.reviewCycles ?? 0),
         qaCycles: decision.resetCounters?.includes('qaCycles') ? 0 : task.qaCycles + (decision.increments?.qaCycles ?? 0),
+        commentRounds: task.commentRounds + (decision.increments?.commentRounds ?? 0),
         updatedAt: sql`now()`,
         version,
       })

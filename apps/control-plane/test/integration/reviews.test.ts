@@ -43,6 +43,9 @@ describe('review records and the review fact (IN-87)', () => {
     const { task, pr, runId } = await openTask();
     await setStatus(task.id, 'IN_REVIEW');
     await review(pr.id, runId, { findings: [finding()] });
+    // IN-140: an open comment goes back to the developer first (T9C) while comment rounds are left.
+    await expect(approve(task.id)).rejects.toMatchObject({ detail: expect.stringContaining('open review comments to resolve') });
+    await q('UPDATE tasks SET comment_rounds = 2 WHERE id = $1', [task.id]);
     await approve(task.id);
     expect((await taskRow(task.id)).status).toBe('REVIEW_APPROVED');
   });
@@ -290,6 +293,32 @@ describe('posting reviews (IN-91)', () => {
     expect(h.fake.reviews[0]).toMatchObject({ event: 'REQUEST_CHANGES', commit_id: H, comments: [{ path: 'src/export.ts', line: 1 }] });
     expect(h.fake.reviews[0]!.body).toContain('**Aether code review: CHANGES_REQUESTED**');
     expect((await q<{ github_review_id: string }>('SELECT github_review_id FROM reviews WHERE run_id = $1', [run.id]))[0]!.github_review_id).toBe('5001');
+  });
+
+  it('comments on an approving review go back to the developer twice, then on to QA, never escalating (IN-140)', async () => {
+    const { task, pr, run, workspace } = await underReview();
+    const LOW: Finding = { ...HIGH, severity: 'LOW', blocking: false, title: 'name the magic number' };
+    const status = async () => (await q<{ status: string; review_cycles: number; comment_rounds: number }>('SELECT status, review_cycles, comment_rounds FROM tasks WHERE id = $1', [task.id]))[0]!;
+    await finishReview(run.id, reportFor(pr.id, { outcome: 'APPROVED_WITH_COMMENTS', findings: [LOW] }));
+    await h.relay();
+    expect(await status()).toMatchObject({ status: 'IN_PROGRESS', review_cycles: 0, comment_rounds: 1 });
+    const [dev] = await q<{ input: Record<string, unknown> }>(
+      "SELECT input FROM agent_runs WHERE task_id = $1 AND purpose = 'implementation' ORDER BY queued_at DESC LIMIT 1", [task.id]);
+    expect(dev!.input).toMatchObject({ review: { outcome: 'APPROVED_WITH_COMMENTS', findings: [expect.objectContaining({ title: 'name the magic number', blocking: false })] } });
+
+    const heads = [H2, 'e'.repeat(40)];
+    for (const [i, head] of heads.entries()) {
+      await finishDev(task.id, workspace.id, head);
+      await deliver();
+      await deliver();
+      const rerun = (await reviewRuns(task.id)).at(-1)!;
+      await finishReview(rerun.id, reportFor(pr.id, { outcome: 'APPROVED_WITH_COMMENTS', headSha: head, findings: [LOW] }));
+      await h.relay();
+      if (i === 0) expect(await status()).toMatchObject({ status: 'IN_PROGRESS', comment_rounds: 2 });
+    }
+    // The third review's comments go on to QA with the PO's merge approval: no third round, no escalation.
+    expect((await status()).status).toMatch(/^(REVIEW_APPROVED|QA_IN_PROGRESS)$/);
+    expect(await status()).toMatchObject({ review_cycles: 0, comment_rounds: 2 });
   });
 
   it('an APPROVED_WITH_COMMENTS review is posted as COMMENT, never APPROVE', async () => {

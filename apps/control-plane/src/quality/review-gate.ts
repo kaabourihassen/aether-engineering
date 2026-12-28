@@ -1,11 +1,12 @@
 import { Injectable } from '@nestjs/common';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import type { Tx } from '../database/database.module.js';
-import { pullRequests, tasks } from '../database/schema.js';
+import { pullRequests, reviewFindings, tasks } from '../database/schema.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
 import { latestReview } from './reviews.repo.js';
-import { latestSecurityReview, openBlockingSecurityFindings } from './security.repo.js';
+import { MAX_COMMENT_ROUNDS } from '../workflow/task-state-machine.js';
+import { latestSecurityReview, openBlockingSecurityFindings, openSecurityFindings } from './security.repo.js';
 
 /**
  * M5c (IN-105; doc 12 T8, T9; doc 05 §4 "in parallel with the reviewer"): the code review and, when the head needs
@@ -29,8 +30,18 @@ export class ReviewGate {
     const sec = await latestSecurityReview(tx, taskId, pr.headSha);
     if (pr.securitySha === pr.headSha && !sec) return null; // the security review is still running
     const blocks = !!sec && (sec.outcome === 'BLOCK' || (await openBlockingSecurityFindings(tx, sec.id)) > 0);
-    const to = code.outcome === 'CHANGES_REQUESTED' || blocks ? 'CHANGES_REQUESTED' : 'REVIEW_APPROVED';
+    // IN-140: passing reviews that leave open comments go back to the developer while comment rounds are left (T9C).
+    const comments = task.commentRounds < MAX_COMMENT_ROUNDS && (await openFindings(tx, code.id)) + (sec ? await openSecurityFindings(tx, sec.id) : 0) > 0;
+    const to = code.outcome === 'CHANGES_REQUESTED' || blocks || comments ? 'CHANGES_REQUESTED' : 'REVIEW_APPROVED';
     await this.workflow.transition({ taskId, to, actor, expectedVersion: task.version, reason }, tx);
     return to;
   }
+}
+
+async function openFindings(tx: Tx, reviewId: string): Promise<number> {
+  const [row] = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(reviewFindings)
+    .where(and(eq(reviewFindings.reviewId, reviewId), eq(reviewFindings.status, 'open')));
+  return row?.n ?? 0;
 }

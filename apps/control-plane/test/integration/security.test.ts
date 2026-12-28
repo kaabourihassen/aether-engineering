@@ -154,7 +154,9 @@ describe('the security review gates REVIEW_APPROVED (IN-104, IN-105)', () => {
     await finish(f.review.id, codeReport(f.pr.id), REVIEW);
     const medium = { ...HIGH, ruleId: 'aether.js-weak-hash', severity: 'MEDIUM', cwe: 'CWE-328', line: 3 };
     await finish(f.security!.id, secReport(f.pr.id, await scanAll(f, [medium])), SEC);
-    expect(await reached(f.task.id, 'REVIEW_APPROVED')).toBe(1);
+    // IN-140: it does not block, but its finding goes back to the developer as a comment round (T9C), not a review cycle.
+    expect(await reached(f.task.id, 'CHANGES_REQUESTED')).toBe(1);
+    expect(await q('SELECT review_cycles, comment_rounds FROM tasks WHERE id = $1', [f.task.id])).toEqual([{ review_cycles: 0, comment_rounds: 1 }]);
     expect((await q<{ outcome: string }>('SELECT outcome FROM reviews WHERE run_id = $1', [f.security!.id]))[0]!.outcome).toBe('PASS_WITH_FINDINGS');
 
     const g = await underReview(AUTH_DIFF);

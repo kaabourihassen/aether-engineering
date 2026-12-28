@@ -15,6 +15,15 @@ export async function latestSecurityReview(tx: Tx, taskId: string, headSha: stri
 }
 
 /** Doc 05 §5.9: the review's open CRITICAL/HIGH findings. Only a human status change closes one (IN-104). */
+/** IN-140: every open finding of a security review, whatever its severity (the comments to resolve). */
+export async function openSecurityFindings(tx: Tx, reviewId: string): Promise<number> {
+  const [row] = await tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(securityFindings)
+    .where(and(eq(securityFindings.reviewId, reviewId), eq(securityFindings.status, 'open')));
+  return row?.n ?? 0;
+}
+
 export async function openBlockingSecurityFindings(tx: Tx, reviewId: string): Promise<number> {
   const [row] = await tx
     .select({ n: sql<number>`count(*)::int` })

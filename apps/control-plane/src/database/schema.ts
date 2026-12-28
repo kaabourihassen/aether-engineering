@@ -300,6 +300,7 @@ export const tasks = pgTable('tasks', {
   blockedReason: text('blocked_reason'),
   reviewCycles: integer('review_cycles').notNull().default(0),
   qaCycles: integer('qa_cycles').notNull().default(0),
+  commentRounds: integer('comment_rounds').notNull().default(0),
   spec: jsonb('spec').$type<Record<string, unknown>>().notNull().default({}),
   planApprovalId: uuid('plan_approval_id'),
   createdByActor: jsonb('created_by_actor').$type<Record<string, unknown>>().notNull(),
