@@ -2,7 +2,7 @@ import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import type { ApprovalDetail } from '../src/api/types';
 import { axeViolations } from './axe';
-import { A1, adrApproval, approval, planApproval, project } from './fixtures';
+import { A1, adrApproval, approval, planApproval, project, R1 } from './fixtures';
 import { ME, problem, url } from './handlers';
 import { renderApp } from './render';
 import { server } from './server';
@@ -135,5 +135,64 @@ describe('approval centre (Task 7)', () => {
     const { container } = renderApp(`/approvals/${A1}`);
     await screen.findByText('Manage products');
     expect(await axeViolations(container)).toEqual([]);
+  });
+  describe('revising an approved ADR (IN-128)', () => {
+    const revisions = () => {
+      const bodies: Record<string, unknown>[] = [];
+      server.use(
+        http.post(url(`/api/v1/approvals/${A1}/revise`), async ({ request }) => {
+          bodies.push((await request.json()) as Record<string, unknown>);
+          return HttpResponse.json({ runId: '00000000-0000-4000-8000-0000000000e1' }, { status: 202 });
+        }),
+      );
+      return bodies;
+    };
+    const approved = (status: string) => adrApproval('## Decision\n\nFastify.', {
+      status: 'approved', subject: { type: 'memory_document', kind: 'adr', title: 'ADR: Use Postgres', status, bodyMd: '## Decision\n\nFastify.' },
+    });
+
+    it('asks the Tech Lead to revise an approved ADR, once, with a note', async () => {
+      serve(() => approved('active'), () => HttpResponse.json(approval()));
+      const bodies = revisions();
+      const { user } = renderApp(`/approvals/${A1}`);
+      const button = await screen.findByRole('button', { name: 'Ask the Tech Lead to revise' });
+      expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument();
+      await user.click(button);
+      expect(await screen.findByText(/say what should change/i)).toBeInTheDocument();
+      expect(bodies).toEqual([]);
+      await user.type(screen.getByLabelText('What should change?'), 'Use Express, not Fastify');
+      await user.dblClick(screen.getByRole('button', { name: 'Ask the Tech Lead to revise' }));
+      expect(await screen.findByRole('status')).toHaveTextContent('The Tech Lead is revising this decision');
+      expect(bodies).toEqual([{ note: 'Use Express, not Fastify' }]);
+    });
+
+    it('does not offer to revise an ADR that was already replaced', async () => {
+      serve(() => approved('superseded'), () => HttpResponse.json(approval()));
+      renderApp(`/approvals/${A1}`);
+      expect(await screen.findByRole('heading', { name: 'Decision' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Ask the Tech Lead to revise' })).not.toBeInTheDocument();
+    });
+
+    it('shows a proposed revision with each task change before and after', async () => {
+      const revision = {
+        supersedesDocumentId: '00000000-0000-4000-8000-0000000000f1', approvalId: '00000000-0000-4000-8000-0000000000f2', runId: R1,
+        feedback: 'Use Express, not Fastify', adr: {},
+        taskChanges: [{
+          taskId: '00000000-0000-4000-8000-0000000000f3', key: 'LW-86', title: 'Session middleware for Express', objective: 'Verify the cookie in Express.',
+          acceptanceCriteria: ['401 without a cookie'], reason: 'Express replaces Fastify',
+          before: { title: 'Session Fastify plugin', objective: 'Verify the cookie in a Fastify plugin.', acceptanceCriteria: ['401 without a cookie'] },
+        }],
+      };
+      serve(() => adrApproval('## Decision\n\nExpress.', { details: { revision } }), () => HttpResponse.json(approval()));
+      const { container } = renderApp(`/approvals/${A1}`);
+      const changes = await screen.findByRole('table', { name: 'Task changes' });
+      expect(changes).toHaveTextContent('LW-86');
+      expect(changes).toHaveTextContent('Session Fastify plugin');
+      expect(changes).toHaveTextContent('Session middleware for Express');
+      expect(changes).toHaveTextContent('Express replaces Fastify');
+      expect(screen.getByText('Use Express, not Fastify')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+      expect(await axeViolations(container)).toEqual([]);
+    });
   });
 });
