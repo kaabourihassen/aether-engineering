@@ -189,3 +189,11 @@ def test_ws_exec_describes_the_lock_phase() -> None:
     ):
         assert text in ws_exec.description
     assert "lock" in ws_exec.input_schema["properties"]["phase"]["enum"]
+
+
+def test_ws_exec_says_what_each_phase_runs() -> None:
+    """IN-130: an agent that guesses a phase gets denied; three denials stop the run, so the rules are spelled out."""
+    [ws_exec] = [s for s in tools(lambda r: httpx.Response(200, json={})).specs() if s.name == "ws_exec"]
+    phrases = ("`tool`", "`build`", "`test`", "read-only", "`--version`", "package.json scripts", "`node`", "no shell")
+    for text in phrases:
+        assert text in ws_exec.description

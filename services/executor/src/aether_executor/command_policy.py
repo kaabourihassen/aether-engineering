@@ -50,6 +50,9 @@ TOOLS = frozenset(
     {"ls", "cat", "grep", "rg", "find", "sed", "head", "tail", "wc", "diff"}
     | {"tsc", "eslint", "prettier", "ruff", "mypy"}
 )
+# IN-130: `<runtime> --version` is read-only; agents probe it before writing a toolchain config.
+VERSION_PROBES = frozenset({"node", "npm", "npx", "pnpm", "yarn", "uv", "python", "python3"})
+VERSION_FLAGS = (["--version"], ["-v"], ["-V"])
 FIND_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"})
 SED_SCRIPT = re.compile(r"^\d+(,\d+)?p$")
 SYSTEM_BIN = re.compile(r"^/(usr/(local/)?)?s?bin/[^/]+$")
@@ -142,6 +145,8 @@ def _check_test_or_build(name: str, argv: list[str], phase: str, scripts: Mappin
 
 
 def _check_tool(name: str, argv: list[str]) -> None:
+    if name in VERSION_PROBES and argv[1:] in VERSION_FLAGS:
+        return
     if name not in TOOLS:
         raise _deny(f"{name!r} is not allowed in the tool phase")
     args = argv[1:]

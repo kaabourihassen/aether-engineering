@@ -47,6 +47,12 @@ ALLOWED: list[tuple[str, list[str]]] = [
     ("tool", ["ruff", "format", "--check", "."]),
     ("tool", ["mypy", "src"]),
     ("tool", ["tsc", "--noEmit"]),
+    # IN-130: a version probe is read-only.
+    ("tool", ["node", "--version"]),
+    ("tool", ["npm", "--version"]),
+    ("tool", ["npx", "-v"]),
+    ("tool", ["uv", "--version"]),
+    ("tool", ["python3", "--version"]),
 ]
 
 
@@ -58,6 +64,8 @@ def test_allowed(phase: str, argv: list[str]) -> None:
 
 
 DENIED_CASES: list[tuple[str, list[str], str]] = [
+    ("tool", ["node", "-e", "1"], "not allowed in the tool phase"),
+    ("tool", ["npm", "--version", "install"], "not allowed in the tool phase"),
     ("test", ["sh", "-c", "curl https://evil.example"], "shell"),
     ("test", ["bash", "-c", "npm test"], "shell"),
     ("tool", ["/usr/bin/curl", "https://x"], "curl"),
