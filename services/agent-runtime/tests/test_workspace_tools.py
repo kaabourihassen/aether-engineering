@@ -195,6 +195,6 @@ def test_ws_exec_says_what_each_phase_runs() -> None:
     """IN-130: an agent that guesses a phase gets denied; three denials stop the run, so the rules are spelled out."""
     [ws_exec] = [s for s in tools(lambda r: httpx.Response(200, json={})).specs() if s.name == "ws_exec"]
     phrases = ("`tool`", "`build`", "`test`", "read-only", "`--version`", "package.json scripts", "`node`", "no shell")
-    phrases += ("lockfile is not committed yet",)
+    phrases += ("neither its manifest nor its lockfile",)
     for text in phrases:
         assert text in ws_exec.description

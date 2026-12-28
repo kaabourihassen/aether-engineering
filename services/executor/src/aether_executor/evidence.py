@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from .command_policy import PHASE_TIMEOUTS, Decision, install_commands, install_lockfiles
+from .command_policy import PHASE_TIMEOUTS, Decision, install_commands, install_inputs
 from .errors import InstallFailed, Upstream
 
 if TYPE_CHECKING:
@@ -125,6 +125,7 @@ RM_BATCH = 200
 
 
 async def _fresh_tree(
+    base: str,
     git: WorkspaceGit,
     sandbox: SandboxManager,
     workspace_id: str,
@@ -148,9 +149,11 @@ async def _fresh_tree(
         if result.exit_code != 0:
             raise Upstream(f"removing the ignored files failed (exit {result.exit_code})")
     for argv in install_commands(profile):  # IN-126: every install command, in order; the first failure stops it
-        lockfiles = install_lockfiles(argv)
-        if lockfiles is not None and not await _committed_any(git, workspace_id, lockfiles):
-            log.info("fresh suite: skipping `%s`: none of %s is committed yet (IN-131)", " ".join(argv), lockfiles)
+        inputs = install_inputs(argv)
+        if inputs is not None and not await _committed_any(git, workspace_id, ("HEAD", base), inputs):
+            log.info(
+                "fresh suite: nothing to install for `%s`: none of %s is committed (IN-131)", " ".join(argv), inputs
+            )
             continue
         install = Decision(argv=argv, timeout_s=PHASE_TIMEOUTS["install"], shell_text=None)
         result = await sandbox.run(
@@ -170,10 +173,13 @@ async def _fresh_tree(
             )
 
 
-async def _committed_any(git: WorkspaceGit, workspace_id: str, paths: list[str]) -> bool:
-    for path in paths:
-        if await git.exists(workspace_id, "HEAD", path):
-            return True
+async def _committed_any(git: WorkspaceGit, workspace_id: str, commits: tuple[str, ...], paths: list[str]) -> bool:
+    """IN-131: whether any of `paths` is in any of `commits`. The base counts too, so deleting a manifest or lockfile
+    the repository had never turns its install off."""
+    for commit in commits:
+        for path in paths:
+            if await git.exists(workspace_id, commit, path):
+                return True
     return False
 
 
@@ -199,7 +205,7 @@ async def run_suite_record(
     so ignored files an agent changed (node_modules, build output) cannot shape the result."""
     head0, dirty0 = await git.head(workspace_id), await git.is_dirty(workspace_id)
     if fresh:
-        await _fresh_tree(git, sandbox, workspace_id, run_id, profile, project_id, active)
+        await _fresh_tree(base, git, sandbox, workspace_id, run_id, profile, project_id, active)
     argv = [a.root for a in suite.argv]
     decision = Decision(argv=argv, timeout_s=suite.timeout_sec or PHASE_TIMEOUTS["test"], shell_text=None)
     started = datetime.now(UTC)

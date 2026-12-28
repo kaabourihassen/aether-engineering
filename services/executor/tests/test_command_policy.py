@@ -13,7 +13,7 @@ from aether_executor.command_policy import (
     PHASE_TIMEOUTS,
     check,
     install_commands,
-    install_lockfiles,
+    install_inputs,
     scripts_of,
 )
 from aether_executor.errors import PolicyDenied
@@ -61,6 +61,7 @@ ALLOWED: list[tuple[str, list[str]]] = [
     ("tool", ["npx", "-v"]),
     ("tool", ["uv", "--version"]),
     ("tool", ["python3", "--version"]),
+    ("tool", ["python", "-V"]),
 ]
 
 
@@ -74,6 +75,9 @@ def test_allowed(phase: str, argv: list[str]) -> None:
 DENIED_CASES: list[tuple[str, list[str], str]] = [
     ("tool", ["node", "-e", "1"], "not allowed in the tool phase"),
     ("tool", ["npm", "--version", "install"], "not allowed in the tool phase"),
+    ("tool", ["npm", "-v", "--foo"], "not allowed in the tool phase"),
+    ("tool", ["yarn", "-v"], "not allowed in the tool phase"),  # yarn honours a repo yarnPath
+    ("tool", ["pnpm", "--version"], "not allowed in the tool phase"),
     ("test", ["sh", "-c", "curl https://evil.example"], "shell"),
     ("test", ["bash", "-c", "npm test"], "shell"),
     ("tool", ["/usr/bin/curl", "https://x"], "curl"),
@@ -271,19 +275,31 @@ def test_lock_needs_an_install_with_the_same_tool() -> None:
 
 
 @pytest.mark.parametrize(
-    ("argv", "lockfiles"),
+    ("argv", "inputs"),
     [
-        (["npm", "ci"], ["package-lock.json", "npm-shrinkwrap.json"]),
-        (["pnpm", "install", "--frozen-lockfile"], ["pnpm-lock.yaml"]),
-        (["yarn", "install", "--immutable"], ["yarn.lock"]),
-        (["uv", "sync", "--frozen"], ["uv.lock"]),
-        (["uv", "sync", "--frozen", "--project", "services/analytics"], ["services/analytics/uv.lock"]),
-        (["uv", "sync", "--frozen", "--project=services/analytics/"], ["services/analytics/uv.lock"]),
-        (["uv", "sync", "--frozen", "--directory", "svc"], ["svc/uv.lock"]),
+        (["npm", "ci"], ["package.json", "package-lock.json", "npm-shrinkwrap.json"]),
+        (["pnpm", "install", "--frozen-lockfile"], ["package.json", "pnpm-lock.yaml"]),
+        (["yarn", "install", "--immutable"], ["package.json", "yarn.lock"]),
+        (["uv", "sync", "--frozen"], ["pyproject.toml", "uv.lock"]),
+        (
+            ["uv", "sync", "--frozen", "--project", "services/analytics"],
+            ["services/analytics/pyproject.toml", "services/analytics/uv.lock"],
+        ),
+        (
+            ["uv", "sync", "--frozen", "--project=services/analytics/"],
+            ["services/analytics/pyproject.toml", "services/analytics/uv.lock"],
+        ),
+        (["uv", "sync", "--frozen", "--directory", "./svc"], ["svc/pyproject.toml", "svc/uv.lock"]),
+        (["uv", "sync", "--frozen", "--project", "/abs/x"], None),
+        (["uv", "sync", "--frozen", "--project", "../x"], None),
+        (["npm", "ci", "--prefix", "sub"], None),
+        (["pnpm", "install", "--frozen-lockfile", "-C", "sub"], None),
+        (["yarn", "install", "--immutable", "--cwd=sub"], None),
         (["pip", "install", "--require-hashes", "-r", "requirements.txt"], ["requirements.txt"]),
+        (["pip", "install", "--require-hashes", "-r", "../r.txt"], None),
         (["pip", "install", "--require-hashes", "x"], None),
     ],
 )
-def test_lockfiles_an_install_needs(argv: list[str], lockfiles: list[str] | None) -> None:
-    """IN-131: the committed files an install command reads; None when it cannot be told."""
-    assert install_lockfiles(argv) == lockfiles
+def test_files_an_install_reads(argv: list[str], inputs: list[str] | None) -> None:
+    """IN-131: the committed files an install reads; None (never skipped) when that cannot be told."""
+    assert install_inputs(argv) == inputs

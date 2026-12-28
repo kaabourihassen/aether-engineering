@@ -57,7 +57,7 @@ TOOLS: tuple[_Tool, ...] = (
         "it). Each phase runs only its own commands, and repeated denials stop the run, so pick the phase first. "
         "`tool`: read-only inspection (ls, cat, grep, rg, find, head, tail, wc, diff, `sed -n <N[,M]>p`, "
         "`tsc`, `eslint` without --fix, `prettier --check`, `ruff check`, `mypy`) and `--version` of node, npm, "
-        "npx, pnpm, yarn, uv or python. `build` and `test`: the profile's suites, `node` with a script file, "
+        "npx, uv or python. `build` and `test`: the profile's suites, `node` with a script file, "
         "`npx <tsc|vitest|jest|mocha|eslint|prettier|tsx>`, `python -m pytest`, and package.json scripts "
         "(`npm test`, `npm run <script>`; the script must exist). Phase `install` runs the profile's install "
         "commands. To add or change a dependency, edit the manifest (package.json, pyproject.toml), then run phase "
@@ -65,8 +65,8 @@ TOOLS: tuple[_Tool, ...] = (
         "`npm install --package-lock-only --ignore-scripts`, `yarn install --mode update-lockfile --no-immutable`, "
         "`uv lock` (only for a tool the repository's profile installs with); then phase `install`. `install` and "
         "`lock` reach the package registries through an allowlist; `build` and `test` have no network. A "
-        "fresh suite skips an install whose lockfile is not committed yet (a new repository): create the manifest, "
-        "run `lock`, commit, then run the suite.",
+        "fresh suite skips an install only while the repository has neither its manifest nor its lockfile (a new "
+        "repository); once you add a manifest, run `lock` and commit the lockfile with it.",
     ),
     _Tool(
         "ws_git_status",

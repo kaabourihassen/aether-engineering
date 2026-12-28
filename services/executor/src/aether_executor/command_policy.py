@@ -51,7 +51,7 @@ TOOLS = frozenset(
     | {"tsc", "eslint", "prettier", "ruff", "mypy"}
 )
 # IN-130: `<runtime> --version` is read-only; agents probe it before writing a toolchain config.
-VERSION_PROBES = frozenset({"node", "npm", "npx", "pnpm", "yarn", "uv", "python", "python3"})
+VERSION_PROBES = frozenset({"node", "npm", "npx", "uv", "python", "python3"})  # not yarn: `yarn -v` honours yarnPath
 VERSION_FLAGS = (["--version"], ["-v"], ["-V"])
 FIND_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"})
 SED_SCRIPT = re.compile(r"^\d+(,\d+)?p$")
@@ -109,23 +109,37 @@ def _option(args: list[str], *names: str) -> str | None:
     return None
 
 
-def install_lockfiles(argv: list[str]) -> list[str] | None:
-    """IN-131: the committed file(s) an install reads, any one of which suffices; None when it cannot be told.
+DIR_FLAGS = ("--prefix", "-C", "--dir", "--cwd", "--directory", "--project")
 
-    In a new repository the first tasks create these; until one is committed, the install has nothing to do."""
+
+def install_inputs(argv: list[str]) -> list[str] | None:
+    """IN-131: the committed files an install reads (manifest and lockfile); None when that cannot be told.
+
+    When none of them is in the commit a fresh suite verifies, there is nothing to install (a new repository whose
+    first tasks have not created them yet). A manifest without its lockfile still runs the install, which fails."""
     name, args = argv[0], argv[1:]
-    if name == "npm":
-        return ["package-lock.json", "npm-shrinkwrap.json"]
-    if name == "pnpm":
-        return ["pnpm-lock.yaml"]
-    if name == "yarn":
-        return ["yarn.lock"]
+    if name in PACKAGE_MANAGERS:
+        if any(a == f or a.startswith(f + "=") for a in args for f in DIR_FLAGS):
+            return None  # installs elsewhere than the root: never skipped
+        lock = {"npm": ["package-lock.json", "npm-shrinkwrap.json"], "pnpm": ["pnpm-lock.yaml"], "yarn": ["yarn.lock"]}
+        return ["package.json", *lock[name]]
     if name == "uv":
-        base = (_option(args, "--project", "--directory") or "").strip("/")
-        return [f"{base}/uv.lock" if base else "uv.lock"]
+        if any(a.startswith("--") and a.split("=", 1)[0] in ("--project", "--directory") for a in args):
+            base = _option(args, "--project", "--directory") or ""
+            if not base or base.startswith("/") or ".." in base.split("/"):
+                return None
+            base = base.strip("/").removeprefix("./")
+            return (
+                [f"{base}/pyproject.toml", f"{base}/uv.lock"]
+                if base not in ("", ".")
+                else ["pyproject.toml", "uv.lock"]
+            )
+        return ["pyproject.toml", "uv.lock"]
     if name == "pip":
         requirements = _option(args, "-r", "--requirement")
-        return [requirements] if requirements else None
+        if not requirements or requirements.startswith("/") or ".." in requirements.split("/"):
+            return None
+        return [requirements]
     return None
 
 

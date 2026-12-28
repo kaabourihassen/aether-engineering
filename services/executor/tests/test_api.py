@@ -800,18 +800,41 @@ def test_fresh_suite_skips_an_install_whose_lockfile_is_not_committed(
 def test_a_lockfile_only_in_the_worktree_does_not_count(
     sandboxed: tuple[TestClient, Storage, FakeSandbox, str],
 ) -> None:
-    """IN-131: what counts is the commit the suite verifies, not an uncommitted file (that run is not fresh anyway)."""
+    """IN-131: what counts is a commit, not an untracked file in the worktree."""
     c, storage, fake, _ = sandboxed
     url = seed_source(storage, name="uncommitted", files={"README.md": "hi\n"})
     wid = new_id()
     assert c.post("/v1/admin/workspaces", json=provision_body(url, wid), headers=ADMIN).status_code == 200
-    (storage.workspace(wid) / ".gitignore").write_bytes(b"package-lock.json\n")
-    commit = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "chore: ignore"}, headers=commit_auth(wid))
-    assert commit.status_code == 200, commit.text
+    (storage.workspace(wid) / "package.json").write_bytes(b"{}\n")  # untracked, not ignored: survives the clean
     (storage.workspace(wid) / "package-lock.json").write_bytes(b"{}\n")
     resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
     assert resp.status_code == 200, resp.text
     assert [a for p, a in _phases(fake) if p == "install"] == []
+
+
+def test_deleting_the_manifest_and_lockfile_does_not_skip_the_install(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str],
+) -> None:
+    """IN-131 review: files the base had still count, so a commit cannot switch the fresh install off."""
+    c, storage, fake, wid = sandboxed
+    for name in ("package.json", "package-lock.json"):
+        (storage.workspace(wid) / name).unlink()
+    resp = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "chore: drop"}, headers=commit_auth(wid))
+    assert resp.status_code == 200, resp.text
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
+    assert [a for p, a in _phases(fake) if p == "install"] == [["npm", "ci"]]
+
+
+def test_a_manifest_without_its_lockfile_still_installs(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str],
+) -> None:
+    """IN-131 review: a committed package.json without package-lock.json is not "nothing to install"."""
+    c, storage, fake, _ = sandboxed
+    url = seed_source(storage, name="manifest-only", files={"README.md": "hi\n", "package.json": "{}\n"})
+    wid = new_id()
+    assert c.post("/v1/admin/workspaces", json=provision_body(url, wid), headers=ADMIN).status_code == 200
+    c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
+    assert [a for p, a in _phases(fake) if p == "install"] == [["npm", "ci"]]
 
 
 def test_unfresh_suite_records_false(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
