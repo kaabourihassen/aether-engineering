@@ -180,6 +180,16 @@ class WorkspaceGit:
             }
         )
 
+    async def exists(self, workspace_id: str, commit: str, path: str) -> bool:
+        """Whether `path` is a file in `commit`'s tree (IN-131: a committed manifest or lockfile). A git failure
+        raises: it never reads as "not there", which would skip an install."""
+        out = await self._out(checked_id(workspace_id, "workspaceId"), "ls-tree", "-z", commit, "--", path)
+        for entry in (e for e in out.split("\0") if e):
+            meta, _, name = entry.partition("\t")
+            if name == path and meta.split(" ")[1] == "blob":
+                return True
+        return False
+
     async def show(self, workspace_id: str, commit: str, path: str, *, max_bytes: int = 1024 * 1024) -> bytes | None:
         """A file's content at a commit, or None when it does not exist there (bounded)."""
         wid = checked_id(workspace_id, "workspaceId")

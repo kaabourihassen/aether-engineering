@@ -50,6 +50,9 @@ TOOLS = frozenset(
     {"ls", "cat", "grep", "rg", "find", "sed", "head", "tail", "wc", "diff"}
     | {"tsc", "eslint", "prettier", "ruff", "mypy"}
 )
+# IN-130: `<runtime> --version` is read-only; agents probe it before writing a toolchain config.
+VERSION_PROBES = frozenset({"node", "npm", "npx", "uv", "python", "python3"})  # not yarn: `yarn -v` honours yarnPath
+VERSION_FLAGS = (["--version"], ["-v"], ["-V"])
 FIND_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"})
 SED_SCRIPT = re.compile(r"^\d+(,\d+)?p$")
 SYSTEM_BIN = re.compile(r"^/(usr/(local/)?)?s?bin/[^/]+$")
@@ -93,6 +96,51 @@ def install_commands(profile: ExecutionProfile) -> list[list[str]]:
     if isinstance(install, InstallCommand):
         return [_argv(install.argv)]
     return [_argv(c.argv) for c in install.root]
+
+
+def _option(args: list[str], *names: str) -> str | None:
+    """The value of `--name value` or `--name=value`, for the first of `names` present."""
+    for i, a in enumerate(args):
+        for n in names:
+            if a == n and i + 1 < len(args):
+                return args[i + 1]
+            if a.startswith(n + "="):
+                return a[len(n) + 1 :]
+    return None
+
+
+DIR_FLAGS = ("--prefix", "-C", "--dir", "--cwd", "--directory", "--project")
+
+
+def install_inputs(argv: list[str]) -> list[str] | None:
+    """IN-131: the committed files an install reads (manifest and lockfile); None when that cannot be told.
+
+    When none of them is in the commit a fresh suite verifies, there is nothing to install (a new repository whose
+    first tasks have not created them yet). A manifest without its lockfile still runs the install, which fails."""
+    name, args = argv[0], argv[1:]
+    if name in PACKAGE_MANAGERS:
+        if any(a == f or a.startswith(f + "=") for a in args for f in DIR_FLAGS):
+            return None  # installs elsewhere than the root: never skipped
+        lock = {"npm": ["package-lock.json", "npm-shrinkwrap.json"], "pnpm": ["pnpm-lock.yaml"], "yarn": ["yarn.lock"]}
+        return ["package.json", *lock[name]]
+    if name == "uv":
+        if any(a.startswith("--") and a.split("=", 1)[0] in ("--project", "--directory") for a in args):
+            base = _option(args, "--project", "--directory") or ""
+            if not base or base.startswith("/") or ".." in base.split("/"):
+                return None
+            base = base.strip("/").removeprefix("./")
+            return (
+                [f"{base}/pyproject.toml", f"{base}/uv.lock"]
+                if base not in ("", ".")
+                else ["pyproject.toml", "uv.lock"]
+            )
+        return ["pyproject.toml", "uv.lock"]
+    if name == "pip":
+        requirements = _option(args, "-r", "--requirement")
+        if not requirements or requirements.startswith("/") or ".." in requirements.split("/"):
+            return None
+        return [requirements]
+    return None
 
 
 def _check_install(argv: list[str], profile: ExecutionProfile) -> None:
@@ -142,6 +190,8 @@ def _check_test_or_build(name: str, argv: list[str], phase: str, scripts: Mappin
 
 
 def _check_tool(name: str, argv: list[str]) -> None:
+    if name in VERSION_PROBES and argv[1:] in VERSION_FLAGS:
+        return
     if name not in TOOLS:
         raise _deny(f"{name!r} is not allowed in the tool phase")
     args = argv[1:]
