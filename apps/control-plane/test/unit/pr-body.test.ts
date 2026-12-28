@@ -62,6 +62,14 @@ describe('renderPrBody (doc 10 §6)', () => {
     expect(body).not.toContain('0000000000ff');
   });
 
+  it('a run whose test scripts this pull request created counts, and the body says so (IN-135)', () => {
+    const body = renderPrBody(input({
+      testRuns: [{ id: '0193f2c1-7b2a-7cc0-8f00-0000000000e1', suite: 'unit', headSha: HEAD, exitCode: 0, passed: 1, failed: 0, skipped: 0, scriptsCreated: true }],
+    }));
+    expect(body).toContain('| unit | `a1b2c3d` | ✅ 1 passed, 0 failed (test scripts created in this PR) | test-run 0193f2c1-7b2a-7cc0-8f00-0000000000e1 |');
+    expect(body).toContain('> This pull request creates the package.json test scripts the suites run: review them before merging.');
+  });
+
   it("a suite with no run on the head shows '— not run on <sha7>'", () => {
     const body = renderPrBody(input({
       testRuns: [{ id: '0193f2c1-7b2a-7cc0-8f00-0000000000e9', suite: 'integration', headSha: 'f'.repeat(40), exitCode: 0, passed: 1, failed: 0, skipped: 0 }],

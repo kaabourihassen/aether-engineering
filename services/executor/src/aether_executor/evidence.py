@@ -59,7 +59,16 @@ def scripts_changed(base_json: bytes | None, head_json: bytes | None) -> bool:
     def scripts(data: bytes | None) -> dict[str, str] | None:
         return None if data is None else scripts_of(data)
 
+    if base_json is None:
+        return False  # IN-135: nothing to change from; a first package.json is scripts_created
     return scripts(base_json) != scripts(head_json)
+
+
+def scripts_created(base_json: bytes | None, head_json: bytes | None) -> bool:
+    """IN-135: the base has no package.json and HEAD's defines scripts (a new repository's first manifest)."""
+    from .command_policy import scripts_of
+
+    return base_json is None and head_json is not None and bool(scripts_of(head_json))
 
 
 class EvidenceClient:
@@ -213,9 +222,10 @@ async def run_suite_record(
         workspace_id, run_id, decision, phase="test", cwd=None, profile=profile, project_id=project_id, active=active
     )
     head1, dirty1 = await git.head(workspace_id), await git.is_dirty(workspace_id)
-    changed = scripts_changed(
-        await git.show(workspace_id, base, "package.json"), await git.show(workspace_id, head0, "package.json")
-    )
+    base_manifest = await git.show(workspace_id, base, "package.json")
+    head_manifest = await git.show(workspace_id, head0, "package.json")
+    changed = scripts_changed(base_manifest, head_manifest)
+    created = scripts_created(base_manifest, head_manifest)
 
     def ref(sha: str) -> dict[str, Any]:
         # Review I2: the store reuses a file from whatever month it was first written; record where it really is.
@@ -242,6 +252,7 @@ async def run_suite_record(
         "timedOut": result.timed_out,
         "dirty": dirty0 or dirty1 or head0 != head1,
         "scriptsChanged": changed,
+        "scriptsCreated": created,
         "freshInstall": fresh,
         "artifacts": {"stdout": ref(str(result.artifacts.stdout)), "stderr": ref(str(result.artifacts.stderr))},
     }

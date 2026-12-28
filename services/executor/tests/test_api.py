@@ -628,7 +628,24 @@ def test_run_suite_flags_changed_scripts(sandboxed: tuple[TestClient, Storage, F
     assert committed.status_code == 200, committed.text
     resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
     assert resp.status_code == 200, resp.text
-    assert (resp.json()["scriptsChanged"], resp.json()["dirty"]) == (True, False)
+    assert (resp.json()["scriptsChanged"], resp.json()["dirty"], resp.json()["scriptsCreated"]) == (True, False, False)
+
+
+def test_a_first_package_json_is_created_not_changed(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str],
+) -> None:
+    """IN-135: in a new repository the first package.json defines the scripts; there is nothing they changed from, so
+    the run counts as evidence, and the record says the scripts were created so reviewers look at them."""
+    c, storage, _, _ = sandboxed
+    url = seed_source(storage, name="first-manifest", files={"README.md": "hi\n"})
+    wid = new_id()
+    assert c.post("/v1/admin/workspaces", json=provision_body(url, wid), headers=ADMIN).status_code == 200
+    (storage.workspace(wid) / "package.json").write_text('{"scripts": {"test": "vitest run"}}\n', encoding="utf-8")
+    committed = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "chore: init"}, headers=commit_auth(wid))
+    assert committed.status_code == 200, committed.text
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["scriptsChanged"], resp.json()["scriptsCreated"]) == (False, True)
 
 
 def test_run_suite_evidence_post_failure_is_502(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:

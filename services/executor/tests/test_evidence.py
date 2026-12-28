@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from aether_executor.evidence import canonical_json, scripts_changed, sign
+from aether_executor.evidence import canonical_json, scripts_changed, scripts_created, sign
 
 VECTOR = json.loads(
     (Path(__file__).resolve().parents[3] / "packages" / "contracts" / "fixtures" / "evidence-signature.json").read_text(
@@ -41,4 +41,9 @@ def test_scripts_changed() -> None:
     assert scripts_changed(base, b'{"scripts": {"test": "exit 0"}}') is True
     assert scripts_changed(base, b'{"scripts": {"test": "node --test"}, "version": "2.0.0"}') is False
     assert scripts_changed(None, None) is False
-    assert scripts_changed(None, base) is True
+    # IN-135: a base without package.json has no scripts to change; creating them is flagged as scriptsCreated.
+    assert scripts_changed(None, base) is False
+    assert scripts_created(None, base) is True
+    assert scripts_created(None, None) is False
+    assert scripts_created(base, base) is False
+    assert scripts_created(None, b'{"name": "x"}') is False

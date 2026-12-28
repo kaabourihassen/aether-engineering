@@ -16,6 +16,8 @@ export interface PrBodyInput {
     id: string; suite: string; headSha: string; exitCode: number; passed: number; failed: number; skipped: number;
     /** The T5 evidence predicates (IN-63); a run failing one is shown ❌ with why. Absent = acceptable. */
     dirty?: boolean; timedOut?: boolean; scriptsChanged?: boolean; freshInstall?: boolean;
+    /** IN-135: the branch created the package.json scripts the suite ran (a new repository): reviewers must read them. */
+    scriptsCreated?: boolean;
   }[];
   headSha: string;
 }
@@ -59,10 +61,13 @@ function testsTable(input: PrBodyInput): string {
     const run = onHead.find((r) => !unacceptable(r)) ?? onHead[0];
     if (!run) return `| ${cell(suite)} | \`${sha7}\` | — not run on ${sha7} | — |`;
     const why = unacceptable(run);
-    const result = why ? `❌ ${why}` : `${run.exitCode === 0 && run.failed === 0 ? '✅' : '❌'} ${run.passed} passed, ${run.failed} failed`;
+    const created = run.scriptsCreated ? ' (test scripts created in this PR)' : '';
+    const result = why ? `❌ ${why}` : `${run.exitCode === 0 && run.failed === 0 ? '✅' : '❌'} ${run.passed} passed, ${run.failed} failed${created}`;
     return `| ${cell(suite)} | \`${sha7}\` | ${result} | test-run ${run.id} |`;
   });
-  return ['| Suite | Head SHA | Result | Evidence |', '| --- | --- | --- | --- |', ...rows].join('\n');
+  const table = ['| Suite | Head SHA | Result | Evidence |', '| --- | --- | --- | --- |', ...rows].join('\n');
+  const creates = input.testRuns.some((r) => r.headSha === input.headSha && r.scriptsCreated);
+  return creates ? `${table}\n\n> This pull request creates the package.json test scripts the suites run: review them before merging.` : table;
 }
 
 function criteriaList(input: PrBodyInput): string {
