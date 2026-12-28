@@ -81,6 +81,7 @@ export class RepositoriesService {
         .returning();
       if (!row) throw problems.conflict('VERSION_CONFLICT', `Repository is at version ${current.version}, not ${expectedVersion}`);
       await this.audit.append(tx, { actor, action: 'repository.updated', projectId: row.projectId, subject: { type: 'repository', id }, data: { fields } });
+      await this.hooks.repositoryUpdated(tx, row, fields);
       return row;
     });
   }

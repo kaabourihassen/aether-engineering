@@ -143,6 +143,13 @@ def install_inputs(argv: list[str]) -> list[str] | None:
     return None
 
 
+def validate_profile(profile: ExecutionProfile) -> None:
+    """IN-136: refuses, when a profile replaces a workspace's, what every exec would refuse (a non-frozen install)."""
+    for install in install_commands(profile):
+        if not any(tuple(install[: len(p)]) == p for p in LOCKFILE_INSTALLS):
+            raise _deny(f"install command {install!r} is not lockfile-respecting")
+
+
 def _check_install(argv: list[str], profile: ExecutionProfile) -> None:
     installs = install_commands(profile)
     if not installs:

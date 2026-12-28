@@ -166,6 +166,17 @@ class Workspaces:
             raise NotFound(f"workspace {wid} is not ready")
         return admin
 
+    async def replace_profile(self, workspace_id: str, profile: ExecutionProfile) -> None:
+        """IN-136: the repository's profile changed; the workspace runs with the new one from its next call. The file
+        is replaced atomically, so a call reading it sees the old profile or the new one, never a mix."""
+        wid = checked_id(workspace_id, "workspaceId")
+        async with self._workspace_lock(wid):
+            admin = self._ready_admin(wid)
+            data = json.dumps(profile.model_dump(mode="json", by_alias=True, exclude_none=True))
+            tmp = admin / f"{PROFILE_FILE}.tmp"
+            tmp.write_text(data, encoding="utf-8")
+            os.replace(tmp, admin / PROFILE_FILE)
+
     def profile(self, workspace_id: str) -> ExecutionProfile:
         """The execution profile snapshotted at provisioning (IN-49)."""
         admin = self._ready_admin(workspace_id)

@@ -38,7 +38,7 @@ const q = async <T = Record<string, unknown>>(text: string, params: unknown[] = 
 const PROFILE = { sandboxImage: 'node', suites: { unit: { argv: ['npm', 'test'] } } };
 const SHA = 'c'.repeat(40);
 const ok: Reply = (s) => {
-  if (s.method === 'DELETE') return { status: 204 };
+  if (s.method === 'DELETE' || s.method === 'PUT') return { status: 204 };
   const body = s.body as { workspaceId: string; branch: string };
   return { status: 200, body: { workspaceId: body.workspaceId, branch: body.branch, baseSha: SHA, hostPath: `/var/lib/aether/workspaces/${body.workspaceId}` } };
 };
@@ -292,5 +292,37 @@ describe('capability claims and revocations (IN-48)', () => {
     expect((await events())[0]!.data.diskUsedPct).toBe(90);
     await beat(60);
     expect((await events()).map((e) => e.action)).toEqual(['executor.disk_watermark', 'executor.disk_recovered']);
+  });
+});
+
+describe('a repository profile change reaches its live workspaces (IN-136)', () => {
+  const profileCalls = () => seen.filter((s) => s.method === 'PUT' && s.path.endsWith('/execution-profile'));
+  const NEW = { ...PROFILE, suites: { ...PROFILE.suites, typecheck: { argv: ['npm', 'run', 'typecheck'] } } };
+  const repoVersion = async (id: string) => (await q<{ version: number }>('SELECT version FROM repositories WHERE id = $1', [id]))[0]!.version;
+
+  it('pushes the new profile to each ready workspace of the repository, and retries an outage', async () => {
+    const task = await assignedTask();
+    await relay();
+    const ws = await workspaceOf(task.id);
+    expect(ws.status).toBe('READY');
+    seen.length = 0;
+    await t.app.get(RepositoriesService).update(task.repositoryId!, { executionProfile: NEW }, await repoVersion(task.repositoryId!), po);
+    replies.push(problem(503, 'busy'));
+    await relay();
+    await dueNow();
+    await relay();
+    const calls = profileCalls();
+    expect(calls.map((c) => c.path)).toEqual([`/v1/admin/workspaces/${ws.id}/execution-profile`, `/v1/admin/workspaces/${ws.id}/execution-profile`]);
+    expect(calls[1]!.body).toEqual(NEW);
+    expect(calls[1]!.auth).toBe(bearer(t.config.serviceTokens.executor).Authorization);
+  });
+
+  it('an update that leaves the profile alone pushes nothing', async () => {
+    const task = await assignedTask();
+    await relay();
+    seen.length = 0;
+    await t.app.get(RepositoriesService).update(task.repositoryId!, { sensitivePaths: ['infra/**'] }, await repoVersion(task.repositoryId!), po);
+    await relay();
+    expect(profileCalls()).toEqual([]);
   });
 });
