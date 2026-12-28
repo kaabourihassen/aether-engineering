@@ -48,6 +48,7 @@ export type ErrorCode =
   | 'QA_REFUSED'
   | 'SECURITY_REFUSED'
   | 'STALE_APPROVAL'
+  | 'REVISION_IN_PROGRESS'
   | 'APPROVAL_NOT_DECIDABLE'
   | 'INTERNAL';
 

@@ -158,6 +158,7 @@ export class ArchitecturePolicy implements OnModuleInit {
   private async onAdrDecided(tx: Tx, approval: ApprovalRow): Promise<void> {
     if (approval.kind !== 'architecture' || approval.subjectType !== 'memory_document') return;
     if (approval.status !== 'approved' && approval.status !== 'rejected') return;
+    if ((approval.details as { revision?: unknown }).revision) return; // IN-128: AdrRevisionPolicy owns revisions
     const { planId, runId } = approval.details as { planId?: string; runId?: string };
     await this.memory.setStatus(approval.subjectId, approval.status === 'approved' ? 'active' : 'archived', PLANNING_ACTOR, tx);
     const [plan] = planId ? await tx.select().from(projectPlans).where(eq(projectPlans.id, planId)).for('update') : [];

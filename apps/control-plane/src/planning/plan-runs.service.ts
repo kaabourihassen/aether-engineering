@@ -110,6 +110,16 @@ export class PlanRunsService {
     );
   }
 
+  /** IN-128: the TL revises an approved ADR (the input is built by AdrRevisionPolicy). */
+  async startAdrRevision(tx: Tx, projectId: string, documentId: string, input: Record<string, unknown>, actor: Actor): Promise<AgentRunRow | null> {
+    const n = await this.count(tx, `adr_revision:${documentId}`);
+    return this.runs.createForWorkflow(
+      tx,
+      { agentKey: 'tech-lead', purpose: 'adr_revision', projectId, idempotencyKey: `adr_revision:${documentId}:${n + 1}`, input: { context: await this.context(tx, projectId), ...input } },
+      actor,
+    );
+  }
+
   /**
    * One breakdown at a time, in story order: starts the first story that has had no breakdown run yet, unless one is
    * still unfinished. Returns the run started, if any.

@@ -60,9 +60,9 @@ describe('agents API (M2 AC 1)', () => {
   it('shows one agent with its definition, prompt text and version history; unknown key → 404', async () => {
     const res = await agent.get('/api/v1/agents/tech-lead');
     expect(res.status).toBe(200);
-    expect(res.body.definition.purposes).toEqual({ breakdown: 'outputs/TaskBreakdown@1' });
+    expect(res.body.definition.purposes).toEqual({ breakdown: 'outputs/TaskBreakdown@1', adr_revision: 'outputs/AdrRevision@1' });
     expect(res.body.prompt).toContain('# Role: Tech Lead');
-    expect(res.body.versions).toEqual([expect.objectContaining({ version: '1.0.0', active: true })]);
+    expect(res.body.versions).toEqual([expect.objectContaining({ version: '1.1.0', active: true })]);
     expect((await agent.get('/api/v1/agents/nobody')).status).toBe(404);
   });
 
