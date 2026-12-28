@@ -115,6 +115,11 @@ describe('review runs (IN-88, IN-89)', () => {
       workspace: { id: workspace.id, branch: expect.any(String), baseRef: 'main' },
     });
     expect(JSON.stringify(run.input)).not.toMatch(/ghs_/);
+    // IN-137: the executor-signed test runs on the PR head are evidence the reviewer can rely on.
+    expect(run.input).toMatchObject({
+      evidence: { testRuns: [{ suite: 'unit', headSha: H, exitCode: 0, timedOut: false, dirty: false, freshInstall: true, scriptsChanged: false }] },
+      productOwnerNotes: [],
+    });
   });
 
   it('claiming the review run moves the task to IN_REVIEW (T7)', async () => {
@@ -220,6 +225,30 @@ describe('change cycles (IN-90)', () => {
       review: { headSha: H, summary: 'AC1 is not met.', findings: [{ severity: 'HIGH', file: 'src/export.ts', line: 1, title: 'no header row', blocking: true }] },
     });
     expect(dev[1]!.input).not.toHaveProperty('deliveryMode');
+  });
+
+  it("the Product Owner's notes on the task reach the developer and the re-review (IN-137)", async () => {
+    const { task, pr, run, workspace } = await underReview();
+    const [po] = await q<{ id: string }>("SELECT id FROM users ORDER BY created_at LIMIT 1");
+    await q(
+      `INSERT INTO task_transitions (id, task_id, from_status, to_status, actor, reason, task_version, occurred_at)
+       VALUES (gen_random_uuid(), $1, 'BLOCKED', 'IN_PROGRESS', $2, 'Keep the placeholder workspace; remove it in T2.', 1, now()),
+              (gen_random_uuid(), $1, 'PLANNING', 'READY', '{"type":"system","component":"planning"}', 'not a PO note', 1, now())`,
+      [task.id, JSON.stringify({ type: 'human', userId: po!.id })],
+    );
+    const note = { note: 'Keep the placeholder workspace; remove it in T2.', fromStatus: 'BLOCKED', toStatus: 'IN_PROGRESS' };
+    await finishReview(run.id, reportFor(pr.id, { outcome: 'CHANGES_REQUESTED', findings: [HIGH] }));
+    await h.relay();
+    const [dev] = await q<{ input: Record<string, unknown> }>(
+      "SELECT input FROM agent_runs WHERE task_id = $1 AND purpose = 'implementation' ORDER BY queued_at DESC LIMIT 1", [task.id]);
+    expect(dev!.input.productOwnerNotes).toEqual([expect.objectContaining(note)]);
+    await finishDev(task.id, workspace.id, H2);
+    await deliver(); // ensure pushes H2 → T6 → runs.review → the review job
+    await deliver();
+    const runs = await reviewRuns(task.id);
+    expect(runs).toHaveLength(2);
+    const rerun = runs[1]!;
+    expect(rerun.input.productOwnerNotes).toEqual([expect.objectContaining(note)]);
   });
 
   it('after the developer completes again, the re-review targets the new SHA', async () => {

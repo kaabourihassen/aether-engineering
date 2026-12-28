@@ -6,12 +6,14 @@ import { ProblemException } from '../common/problem.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import {
   acceptanceCriteria, type AgentRunRow, agentRuns, agents, projects, pullRequests, type PullRequestRow, repositories, reviewFindings, reviews, securityFindings, type TaskRow, tasks, workspaces,
+  testRuns,
 } from '../database/schema.js';
 import { GithubSyncQueue } from '../github/github-sync.queue.js';
 import { GithubSyncWorker } from '../github/github-sync.worker.js';
 import { PullRequestReviewsService } from '../github/pull-request-reviews.service.js';
 import { PullRequestsService } from '../github/pull-requests.service.js';
 import { OutboxService } from '../outbox/outbox.service.js';
+import { productOwnerNotes } from '../tasks/po-notes.js';
 import { countRuns, UNFINISHED_RUN } from '../planning/plan-runs.service.js';
 import { RunsService } from '../runs/runs.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
@@ -231,8 +233,26 @@ export class ReviewPolicy implements OnModuleInit {
       criteria,
       // Doc 05 §5.7: the developer's report is context, never evidence.
       developerReport: { unverifiedClaim: true, report: impl?.output ?? null },
+      // IN-137: what the executor recorded and signed on this head: the reviewer may rely on it (unlike the report).
+      evidence: { note: 'executor-signed test runs on the PR head; freshInstall: the gitignored files were removed and the profile install ran first', testRuns: ws ? await this.headTestRuns(tx, ws.id, pr.headSha) : [] },
+      // IN-137: the Product Owner's decisions on the task.
+      productOwnerNotes: await productOwnerNotes(tx, task.id),
       ...(ws ? { workspace: { id: ws.id, branch: ws.branch, baseRef: repo!.defaultBranch } } : {}),
     };
+  }
+
+  private async headTestRuns(tx: Tx, workspaceId: string, headSha: string): Promise<Record<string, unknown>[]> {
+    const rows = await tx
+      .select()
+      .from(testRuns)
+      .where(and(eq(testRuns.workspaceId, workspaceId), eq(testRuns.headSha, headSha)))
+      .orderBy(desc(testRuns.startedAt))
+      .limit(20);
+    return rows.map((r) => ({
+      testRunId: r.id, suite: r.suite, argv: r.argv, headSha: r.headSha, exitCode: r.exitCode, timedOut: r.timedOut, dirty: r.dirty,
+      scriptsChanged: r.scriptsChanged, freshInstall: r.freshInstall, scriptsCreated: (r.record as { scriptsCreated?: unknown }).scriptsCreated === true,
+      startedAt: r.startedAt.toISOString(),
+    }));
   }
 
   private async onClaimed(tx: Tx, run: AgentRunRow): Promise<void> {
