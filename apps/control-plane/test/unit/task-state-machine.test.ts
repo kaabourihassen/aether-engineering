@@ -3,12 +3,12 @@ import { actorClass } from '../../src/workflow/actor-class.js';
 import { decide, type EvidenceFacts, type TaskFacts, TERMINAL } from '../../src/workflow/task-state-machine.js';
 
 type Over = Partial<TaskFacts['task']> & Partial<Omit<TaskFacts, 'task'>>;
-const TASK_KEYS = ['kind', 'status', 'statusBeforeBlock', 'blockedReason', 'reviewCycles', 'qaCycles', 'requiredRole', 'createdByPO'];
+const TASK_KEYS = ['kind', 'status', 'statusBeforeBlock', 'blockedReason', 'reviewCycles', 'qaCycles', 'commentRounds', 'requiredRole', 'createdByPO'];
 
 /** Minimal facts under which every M2-reachable guard passes; tests override one thing at a time. */
 function f(over: Over = {}): TaskFacts {
   const facts: TaskFacts = {
-    task: { kind: 'task', status: 'CREATED', statusBeforeBlock: null, blockedReason: null, reviewCycles: 0, qaCycles: 0, requiredRole: 'backend', createdByPO: true },
+    task: { kind: 'task', status: 'CREATED', statusBeforeBlock: null, blockedReason: null, reviewCycles: 0, qaCycles: 0, commentRounds: 0, requiredRole: 'backend', createdByPO: true },
     parentPlanApproved: false,
     criteriaCount: 1,
     repository: { enabled: true },
@@ -37,8 +37,8 @@ function ev(over: Partial<EvidenceFacts> = {}): EvidenceFacts {
     testRunsGreenOnHead: true,
     prExistsOnHead: true,
     ciFailingOnHead: false,
-    review: { outcome: 'APPROVED', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0 },
-    security: { required: false, verdict: null, headSha: null, blockingFindings: 0 },
+    review: { outcome: 'APPROVED', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0, openFindings: 0 },
+    security: { required: false, verdict: null, headSha: null, blockingFindings: 0, openFindings: 0 },
     qa: { verdict: 'PASSED', headSha: SHA, allCriteriaVerified: true, bugCount: 0 },
     merge: { mergedSha: SHA, approvalBoundSha: SHA, approvedByHuman: true },
     ...over,
@@ -145,9 +145,9 @@ describe('decide — transition table (doc 12 §2)', () => {
   it('T8 IN_REVIEW → REVIEW_APPROVED: no self-approval, same SHA, no blockers, security not blocking', () => {
     const s = { status: 'IN_REVIEW' as const };
     expect(decide(f({ ...s, evidence: ev() }), 'REVIEW_APPROVED', 'SYS')).toMatchObject({ ...ok('REVIEW_APPROVED'), transition: 'T8' });
-    const self = ev({ review: { outcome: 'APPROVED', headSha: SHA, reviewer: 'backend-developer', author: 'backend-developer', blockingFindings: 0 } });
+    const self = ev({ review: { outcome: 'APPROVED', headSha: SHA, reviewer: 'backend-developer', author: 'backend-developer', blockingFindings: 0, openFindings: 0 } });
     expect(decide(f({ ...s, evidence: self }), 'REVIEW_APPROVED', 'SYS')).toMatchObject(denied('GUARD_FAILED'));
-    const stale = ev({ review: { outcome: 'APPROVED', headSha: 'b'.repeat(40), reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0 } });
+    const stale = ev({ review: { outcome: 'APPROVED', headSha: 'b'.repeat(40), reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0, openFindings: 0 } });
     expect(decide(f({ ...s, evidence: stale }), 'REVIEW_APPROVED', 'SYS').ok).toBe(false);
     const blocking = ev({ review: { outcome: 'APPROVED_WITH_COMMENTS', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 1 } });
     expect(decide(f({ ...s, evidence: blocking }), 'REVIEW_APPROVED', 'SYS').ok).toBe(false);
@@ -189,19 +189,35 @@ describe('decide — transition table (doc 12 §2)', () => {
   });
 
   it('T9 IN_REVIEW → CHANGES_REQUESTED increments review_cycles', () => {
-    const cr = ev({ review: { outcome: 'CHANGES_REQUESTED', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 2 } });
+    const cr = ev({ review: { outcome: 'CHANGES_REQUESTED', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 2, openFindings: 2 } });
     expect(decide(f({ status: 'IN_REVIEW', evidence: cr }), 'CHANGES_REQUESTED', 'SYS')).toMatchObject({ ...ok('CHANGES_REQUESTED'), transition: 'T9', increments: { reviewCycles: 1 } });
     expect(decide(f({ status: 'IN_REVIEW', evidence: ev() }), 'CHANGES_REQUESTED', 'SYS').ok).toBe(false);
   });
 
+  it('T9C: open comments on passing reviews send the task back, at most twice, without counting a review cycle (IN-140)', () => {
+    const commented = ev({ review: { outcome: 'APPROVED_WITH_COMMENTS', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0, openFindings: 3 } });
+    expect(decide(f({ status: 'IN_REVIEW', evidence: commented }), 'CHANGES_REQUESTED', 'SYS')).toMatchObject({ ...ok('CHANGES_REQUESTED'), transition: 'T9C', increments: { commentRounds: 1 } });
+    const t8 = decide(f({ status: 'IN_REVIEW', evidence: commented }), 'REVIEW_APPROVED', 'SYS');
+    expect(t8).toMatchObject(denied('GUARD_FAILED'));
+    expect(JSON.stringify(t8)).toContain('open review comments to resolve');
+    const secComments = ev({ security: { required: true, verdict: 'PASS_WITH_FINDINGS', headSha: SHA, blockingFindings: 0, openFindings: 1 } });
+    expect(decide(f({ status: 'IN_REVIEW', evidence: secComments }), 'CHANGES_REQUESTED', 'SYS')).toMatchObject({ transition: 'T9C' });
+    // After two rounds the remaining comments go on to QA and the PO's approval.
+    expect(decide(f({ status: 'IN_REVIEW', evidence: commented, commentRounds: 2 }), 'CHANGES_REQUESTED', 'SYS').ok).toBe(false);
+    expect(decide(f({ status: 'IN_REVIEW', evidence: commented, commentRounds: 2 }), 'REVIEW_APPROVED', 'SYS')).toMatchObject({ ...ok('REVIEW_APPROVED'), transition: 'T8' });
+    // A review on another head does not count.
+    const old = ev({ review: { outcome: 'APPROVED_WITH_COMMENTS', headSha: 'b'.repeat(40), reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0, openFindings: 3 } });
+    expect(decide(f({ status: 'IN_REVIEW', evidence: old }), 'CHANGES_REQUESTED', 'SYS').ok).toBe(false);
+  });
+
   it('T10 IN_REVIEW → REJECTED needs PO confirmation', () => {
-    const rej = ev({ review: { outcome: 'REJECTED', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0 } });
+    const rej = ev({ review: { outcome: 'REJECTED', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0, openFindings: 0 } });
     expect(decide(f({ status: 'IN_REVIEW', evidence: rej, approval: approved('scope_change') }), 'REJECTED', 'SYS')).toMatchObject({ ...ok('REJECTED'), transition: 'T10' });
     expect(decide(f({ status: 'IN_REVIEW', evidence: rej }), 'REJECTED', 'SYS').ok).toBe(false);
   });
 
   it('T10 tears the workspace down (doc 11 §3: REJECTED → TEARING_DOWN)', () => {
-    const rej = ev({ review: { outcome: 'REJECTED', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0 } });
+    const rej = ev({ review: { outcome: 'REJECTED', headSha: SHA, reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0, openFindings: 0 } });
     const d = decide(f({ status: 'IN_REVIEW', evidence: rej, approval: approved('scope_change') }), 'REJECTED', 'SYS');
     expect(d.ok && d.effects).toContainEqual({ type: 'workspace.teardown' });
   });
@@ -314,7 +330,7 @@ describe('decide — transition table (doc 12 §2)', () => {
       expect(decide(f(blocked(s)), s, 'PO'), s).toMatchObject(denied('GUARD_FAILED'));
       expect(decide(f({ ...blocked(s), evidence: ev() }), s, 'PO').ok, s).toBe(true);
     }
-    const selfReviewed = ev({ review: { outcome: 'APPROVED', headSha: SHA, reviewer: 'backend-developer', author: 'backend-developer', blockingFindings: 0 } });
+    const selfReviewed = ev({ review: { outcome: 'APPROVED', headSha: SHA, reviewer: 'backend-developer', author: 'backend-developer', blockingFindings: 0, openFindings: 0 } });
     expect(decide(f({ ...blocked('REVIEW_APPROVED'), evidence: selfReviewed }), 'REVIEW_APPROVED', 'PO').ok).toBe(false);
   });
 
@@ -361,7 +377,7 @@ describe('decide — global rules', () => {
   });
 
   describe('approvals are bound to their purpose (final review, Important 1)', () => {
-    const rej = ev({ review: { outcome: 'REJECTED', headSha: 'a'.repeat(40), reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0 } });
+    const rej = ev({ review: { outcome: 'REJECTED', headSha: 'a'.repeat(40), reviewer: 'code-reviewer', author: 'backend-developer', blockingFindings: 0, openFindings: 0 } });
     it('T10 needs an approved scope_change', () => {
       expect(decide(f({ status: 'IN_REVIEW', evidence: rej, approval: approved('merge') }), 'REJECTED', 'SYS')).toMatchObject(denied('GUARD_FAILED'));
     });

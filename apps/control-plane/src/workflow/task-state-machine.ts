@@ -17,12 +17,13 @@ export interface EvidenceFacts {
   prExistsOnHead: boolean;
   /** IN-85: a stored check suite on the head SHA concluded failure, timed_out, cancelled or action_required. */
   ciFailingOnHead: boolean;
-  review: { outcome: string; headSha: string; reviewer: string; author: string; blockingFindings: number } | null;
+  /** IN-140: `openFindings` counts every open finding of the review, blocking or not (comments to resolve). */
+  review: { outcome: string; headSha: string; reviewer: string; author: string; blockingFindings: number; openFindings?: number } | null;
   /**
    * M5c (IN-102, IN-105): `required` when the PR's current head was classified security-sensitive; the latest
    * non-stale security review's verdict and head, and its open CRITICAL/HIGH findings.
    */
-  security: { required: boolean; verdict: 'PASS' | 'PASS_WITH_FINDINGS' | 'BLOCK' | null; headSha: string | null; blockingFindings: number };
+  security: { required: boolean; verdict: 'PASS' | 'PASS_WITH_FINDINGS' | 'BLOCK' | null; headSha: string | null; blockingFindings: number; openFindings?: number };
   qa: { verdict: 'PASSED' | 'FAILED'; headSha: string; allCriteriaVerified: boolean; bugCount: number } | null;
   merge: { mergedSha: string; approvalBoundSha: string; approvedByHuman: boolean } | null;
 }
@@ -35,6 +36,8 @@ export interface TaskFacts {
     blockedReason: string | null;
     reviewCycles: number;
     qaCycles: number;
+    /** IN-140: rounds in which passing reviews' comments went back to the developer (T9C). */
+    commentRounds?: number;
     requiredRole: string | null;
     createdByPO: boolean;
   };
@@ -61,7 +64,7 @@ export interface TaskFacts {
   } | null;
 }
 
-export type TransitionId = `T${number}` | 'REOPEN';
+export type TransitionId = `T${number}` | 'T9C' | 'REOPEN';
 export interface Effect {
   type: string;
   payload?: Record<string, unknown>;
@@ -73,7 +76,7 @@ export type Decision =
       to: TaskStatus;
       effects: Effect[];
       /** Counters the transition increments (T9, T14). */
-      increments?: { reviewCycles?: number; qaCycles?: number };
+      increments?: { reviewCycles?: number; qaCycles?: number; commentRounds?: number };
       /** Set when the transition lands in BLOCKED (T21, or the T11/T15 escalation redirect). */
       blockedReason?: string;
       /** Counters reset to 0: the PO resuming an ESCALATED block restarts the cycle that escalated it (T22). */
@@ -84,6 +87,8 @@ export type Decision =
 export const TERMINAL: ReadonlySet<TaskStatus> = new Set<TaskStatus>(['DONE', 'REJECTED', 'CANCELLED']);
 export const MAX_CYCLES = 3;
 export const ESCALATED = 'ESCALATED';
+/** IN-140: comment rounds before the remaining comments go on to QA and the PO's merge approval. */
+export const MAX_COMMENT_ROUNDS = 2;
 /** A task blocked because its task or project budget is spent (M7c, TH10): the PO owns budgets, so only the PO lifts it. */
 export const BUDGET_EXCEEDED = 'BUDGET_EXCEEDED';
 
@@ -98,7 +103,7 @@ interface TransitionDef {
   actors: readonly ActorClass[];
   guards: readonly Guard[];
   effects: readonly Effect[];
-  increments?: { reviewCycles?: number; qaCycles?: number };
+  increments?: { reviewCycles?: number; qaCycles?: number; commentRounds?: number };
   /** Counter that redirects the transition to BLOCKED(ESCALATED) once it reaches MAX_CYCLES (T11, T15). */
   escalateOn?: 'reviewCycles' | 'qaCycles';
   /** Applies to epics and stories as well as tasks. */
@@ -135,6 +140,18 @@ const prOnHead: Guard = (f) => need(ev(f)?.prExistsOnHead === true, 'no pull req
 /** Doc 05 §5.9: a BLOCK, or any open CRITICAL/HIGH finding, at the head blocks REVIEW_APPROVED. */
 const securityBlocks = (e: EvidenceFacts): boolean =>
   e.security.headSha === e.headSha && (e.security.verdict === 'BLOCK' || e.security.blockingFindings > 0);
+/**
+ * IN-140 (PO decision, 2026-12-28): passing reviews that leave open comments (APPROVED_WITH_COMMENTS findings, a
+ * PASS_WITH_FINDINGS security review's findings) send the task back to the developer before QA, for up to
+ * MAX_COMMENT_ROUNDS rounds; after that the remaining comments go on to QA and the PO's merge approval.
+ */
+const hasCommentsToResolve = (f: TaskFacts): boolean => {
+  const e = f.evidence;
+  if (!e?.review || e.review.headSha !== e.headSha) return false;
+  if ((f.task.commentRounds ?? 0) >= MAX_COMMENT_ROUNDS) return false;
+  const security = e.security.headSha === e.headSha ? (e.security.openFindings ?? 0) : 0;
+  return (e.review.openFindings ?? 0) + security > 0;
+};
 const reviewApproved: Guard = (f) => {
   const e = ev(f);
   if (!e?.review) return noEvidence;
@@ -146,7 +163,14 @@ const reviewApproved: Guard = (f) => {
   if (securityBlocks(e)) return 'security review blocks';
   // Doc 12 T8: "if security review required: SEC verdict ∈ {PASS, PASS_WITH_FINDINGS} at same SHA".
   if (e.security.required && (e.security.headSha !== e.headSha || e.security.verdict === null)) return 'security review pending';
+  if (hasCommentsToResolve(f)) return 'open review comments to resolve first (T9C)';
   return null;
+};
+/** T9C: the reviews pass (T8's other guards hold) but leave comments, and comment rounds are left. */
+const commentsToResolve: Guard = (f) => {
+  if (!hasCommentsToResolve(f)) return 'no review comments to resolve';
+  const approvedOtherwise = reviewApproved({ ...f, task: { ...f.task, commentRounds: MAX_COMMENT_ROUNDS } });
+  return approvedOtherwise;
 };
 const changesRequested: Guard = (f) => {
   const e = ev(f);
@@ -233,6 +257,10 @@ const TABLE: readonly TransitionDef[] = [
   {
     id: 'T9', from: 'IN_REVIEW', to: 'CHANGES_REQUESTED', actors: ['SYS'], guards: [changesRequested],
     effects: [{ type: 'workflow.changes_requested' }], increments: { reviewCycles: 1 },
+  },
+  {
+    id: 'T9C', from: 'IN_REVIEW', to: 'CHANGES_REQUESTED', actors: ['SYS'], guards: [commentsToResolve],
+    effects: [{ type: 'workflow.changes_requested' }], increments: { commentRounds: 1 },
   },
   { id: 'T10', from: 'IN_REVIEW', to: 'REJECTED', actors: ['SYS'], guards: [reviewRejected, scopeChangeApproved], effects: [{ type: 'github.pr.close' }, { type: 'notify.tl' }, { type: 'workspace.teardown' }] },
   { id: 'T11', from: 'CHANGES_REQUESTED', to: 'IN_PROGRESS', actors: ['SYS'], guards: [], effects: [{ type: 'runs.dev' }], escalateOn: 'reviewCycles' },
