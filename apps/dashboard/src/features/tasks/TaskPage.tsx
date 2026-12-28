@@ -7,13 +7,16 @@ import { ErrorAlert } from '../../components/ErrorAlert';
 import { formatDateTime } from '../../components/format';
 import { Markdown } from '../../components/Markdown';
 import { humanize, StatusBadge } from '../../components/StatusBadge';
+import { useAuth } from '../../app/auth';
 import { Timeline } from './Timeline';
+import { UnblockForm } from './UnblockForm';
 
 export function TaskPage() {
   const { taskId = '' } = useParams();
   const path = { params: { path: { id: taskId } } };
   const detail = useQuery({ queryKey: ['task', taskId], queryFn: () => unwrap(api.GET('/api/v1/tasks/{id}', path)), refetchInterval: 5000 });
   const t = detail.data?.task;
+  const owner = useAuth().user?.role === 'owner';
   return (
     <>
       <ErrorAlert error={detail.error} />
@@ -38,6 +41,7 @@ export function TaskPage() {
             <dt>Updated</dt>
             <dd>{formatDateTime(t.updatedAt)}</dd>
           </dl>
+          {owner ? <UnblockForm key={t.id} task={t} /> : null}
           {t.description ? (
             <section aria-label="Description" className="card">
               <Markdown source={t.description} />
