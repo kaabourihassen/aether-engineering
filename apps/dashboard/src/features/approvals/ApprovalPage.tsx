@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { api, unwrap } from '../../api/client';
+import { useAuth } from '../../app/auth';
 import { actorLabel } from '../../components/actor';
 import { ErrorAlert } from '../../components/ErrorAlert';
 import { formatDateTime } from '../../components/format';
@@ -13,6 +14,7 @@ import { KIND_LABEL } from './kinds';
 import { PlanReview } from './PlanReview';
 import { ReviseForm } from './ReviseForm';
 import { revisionOf, RevisionReview } from './RevisionReview';
+import { WithdrawForm } from './WithdrawForm';
 
 export function ApprovalPage() {
   const { approvalId = '' } = useParams();
@@ -21,6 +23,8 @@ export function ApprovalPage() {
     queryFn: () => unwrap(api.GET('/api/v1/approvals/{id}', { params: { path: { id: approvalId } } })),
   });
   const [conflict, setConflict] = useState<string | null>(null);
+  const owner = useAuth().user?.role === 'owner';
+  const [withdrawn, setWithdrawn] = useState(false);
   const a = detail.data;
   const revision = a ? revisionOf(a.details) : null;
   const revisable = a?.kind === 'architecture' && a.status === 'approved' && a.subject?.type === 'memory_document' && a.subject.status === 'active';
@@ -65,6 +69,12 @@ export function ApprovalPage() {
           {revision ? <RevisionReview revision={revision} /> : null}
           {a.status === 'pending' ? <DecisionForm approvalId={a.id} onConflict={setConflict} /> : null}
           {revisable ? <ReviseForm approvalId={a.id} /> : null}
+          {a.kind === 'merge' && a.status === 'approved' && owner ? <WithdrawForm approvalId={a.id} onWithdrawn={() => setWithdrawn(true)} /> : null}
+          {withdrawn ? (
+            <p role="status" className="card">
+              Approval withdrawn: the task goes back to the developer with your note and the open review comments.
+            </p>
+          ) : null}
           {a.subject?.type === 'project_plan' ? <PlanReview plan={a.subject.plan as unknown as ProjectPlan} /> : null}
           {a.subject?.type === 'memory_document' ? <DocumentReview doc={a.subject} /> : null}
         </>

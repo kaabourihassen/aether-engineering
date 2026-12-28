@@ -158,6 +158,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/approvals/{id}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Withdraw an approved merge before it is merged (owner; TOTP; note required) */
+        post: operations["Approvals.withdraw"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/artifacts/{id}": {
         parameters: {
             query?: never;
@@ -1781,6 +1798,64 @@ export interface operations {
                     "application/json": {
                         /** Format: uuid */
                         runId: string;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    "Approvals.withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    note?: string;
+                    totpCode?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: uuid */
+                        id: string;
+                        /** Format: uuid */
+                        projectId: string;
+                        /** @enum {string} */
+                        kind: "requirements" | "plan" | "architecture" | "scope_change" | "sensitive_operation" | "merge" | "release" | "deployment" | "resume_escalated";
+                        subjectType: string;
+                        /** Format: uuid */
+                        subjectId: string;
+                        boundSha: string | null;
+                        summary: string;
+                        details: {
+                            [key: string]: unknown;
+                        };
+                        evidence: unknown[];
+                        requestedBy: {
+                            [key: string]: unknown;
+                        };
+                        /** @enum {string} */
+                        status: "pending" | "approved" | "rejected" | "expired" | "superseded";
+                        decidedBy: string | null;
+                        decidedAt: string | null;
+                        decisionNote: string | null;
+                        mfaVerified: boolean;
+                        expiresAt: string | null;
+                        /** Format: date-time */
+                        createdAt: string;
                     };
                 };
             };

@@ -106,6 +106,38 @@ export class ApprovalsService {
   }
 
   /**
+   * IN-141: the PO takes back an approved merge before GitHub merges it, with a note for the developer and a fresh
+   * TOTP code. The approval becomes rejected (the audit keeps it as `approval.withdrawn`, after `approval.approved`)
+   * and the task goes back to the developer as after a rejection (T18). A GitHub merge afterwards is unapproved.
+   */
+  async withdraw(id: string, userId: string, note: string | undefined, totpCode?: string): Promise<ApprovalRow> {
+    const current = await this.get(id);
+    if (current.kind !== 'merge') throw problems.conflict('INVALID_TRANSITION', 'Only a merge approval can be withdrawn');
+    if (current.status !== 'approved') {
+      throw problems.conflict('INVALID_TRANSITION', `Approval is ${current.status}: ${current.status === 'pending' ? 'reject it instead' : 'there is nothing to withdraw'}`);
+    }
+    if (!note?.trim()) throw problems.validation([{ path: 'note', message: 'withdrawing a merge approval needs a note for the developer' }]);
+    await this.auth.verifyStepUp(userId, totpCode);
+    return retryOnConflict(() => this.db.transaction(async (tx) => {
+      const check = await this.mergeCheck(tx, current);
+      const reason = check.stale ?? check.wait;
+      if (reason) throw problems.conflict('APPROVAL_NOT_DECIDABLE', `${reason}: the approval can no longer be withdrawn`);
+      const [row] = await tx
+        .update(approvals)
+        .set({ status: 'rejected', decidedBy: userId, decidedAt: new Date(), decisionNote: note, mfaVerified: true })
+        .where(and(eq(approvals.id, id), eq(approvals.status, 'approved')))
+        .returning();
+      if (!row) throw problems.conflict('INVALID_TRANSITION', 'Approval changed concurrently');
+      await this.audit.append(tx, {
+        actor: { type: 'human', userId }, action: 'approval.withdrawn', projectId: row.projectId, subject: { type: 'approval', id },
+        data: { kind: row.kind, subjectType: row.subjectType, subjectId: row.subjectId, mfaVerified: true, note },
+      });
+      await this.hooks.approvalDecided(tx, row);
+      return row;
+    }));
+  }
+
+  /**
    * Whether a merge approval can be decided now. `stale`: it can never apply (the task ended, or the PR head is not its
    * bound SHA: T20 asks again for the new head). `wait`: the task does not await it now (blocked, or the PR is not open);
    * the approval stays pending for a restore (T22). Final review I1, M1.
