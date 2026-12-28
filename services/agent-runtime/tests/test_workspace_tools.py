@@ -12,7 +12,7 @@ import pytest
 from aether_runtime.agents.base import LeaseLost
 from aether_runtime.clients.executor import ExecutorClient, ExecutorProblem, ExecutorUnavailable
 from aether_runtime.llm.client import ToolCall
-from aether_runtime.tools.workspace import RESULT_CAP, WorkspaceTools
+from aether_runtime.tools.workspace import MAX_DENIALS, RESULT_CAP, WorkspaceTools
 
 WID = "0193a000-0000-7000-8000-000000000001"
 
@@ -105,7 +105,13 @@ async def test_policy_denied_is_a_tool_error_and_counted() -> None:
     ws = tools(lambda r: problem(403, "POLICY_DENIED", "curl is not allowed"))
     out = await ws.run(ToolCall(id="1", name="ws_exec", input={"argv": ["curl", "x"], "phase": "build"}))
     assert out.is_error
-    assert json.loads(out.content) == {"code": "POLICY_DENIED", "detail": "curl is not allowed"}
+    assert json.loads(out.content) == {
+        "code": "POLICY_DENIED",
+        "detail": "curl is not allowed",
+        "denied": {"phase": "build", "argv": ["curl", "x"]},
+        "denialsLeft": 2,
+        "note": "2 more refusal(s) and the run stops; follow the detail above exactly",
+    }
     assert ws.denials == 1
     other = await tools(lambda r: problem(400, "INVALID_INPUT", "bad path")).run(
         ToolCall(id="2", name="ws_read_file", input={"path": "../x"})
@@ -198,3 +204,14 @@ def test_ws_exec_says_what_each_phase_runs() -> None:
     phrases += ("neither its manifest nor its lockfile",)
     for text in phrases:
         assert text in ws_exec.description
+
+
+async def test_each_denial_counts_down_to_the_end_of_the_run() -> None:
+    """IN-134: the agent sees what was refused and how many refusals it has left (MAX_DENIALS end the run)."""
+    ws = tools(lambda r: problem(403, "POLICY_DENIED", "no"))
+    left = []
+    for i in range(MAX_DENIALS):
+        out = await ws.run(ToolCall(id=str(i), name="ws_exec", input={"argv": ["sh", "-c", "x"], "phase": "test"}))
+        left.append(json.loads(out.content)["denialsLeft"])
+    assert left == [MAX_DENIALS - 1 - i for i in range(MAX_DENIALS)]
+    assert "the run stops" in json.loads(out.content)["note"]

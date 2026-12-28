@@ -16,6 +16,7 @@ from aether_contracts.schemas import request_schema
 from aether_runtime.clients.executor import ExecutorClient, ExecutorProblem
 from aether_runtime.llm.client import ToolCall, ToolSpec
 
+MAX_DENIALS = 3  # refused workspace calls that end a run (NEEDS_HUMAN, POLICY_DENIALS)
 RESULT_CAP = 16_000
 
 
@@ -142,8 +143,24 @@ class WorkspaceTools:
         except ExecutorProblem as e:
             if e.code == "POLICY_DENIED":
                 self.denials += 1
+                body = _denial(call, e.detail, max(0, MAX_DENIALS - self.denials))
+                return ToolOutcome(_capped(json.dumps(body, ensure_ascii=False)), True, e.body)
             return ToolOutcome(json.dumps({"code": e.code, "detail": e.detail}), True, e.body)
         return ToolOutcome(_capped(json.dumps(raw, ensure_ascii=False)), False, raw)
+
+
+def _denial(call: ToolCall, detail: str | None, left: int) -> dict[str, Any]:
+    """IN-134: what was refused and how many refusals are left. Without both, an agent guesses again and the run ends
+    at MAX_DENIALS; the refused command also lands in the run's events, where a human can see it."""
+    body: dict[str, Any] = {"code": "POLICY_DENIED", "detail": detail}
+    if call.name == "ws_exec":
+        body["denied"] = {"phase": call.input.get("phase"), "argv": call.input.get("argv")}
+    body["denialsLeft"] = left
+    if left == 0:
+        body["note"] = "that was the last refusal allowed: the run stops"
+    else:
+        body["note"] = f"{left} more refusal(s) and the run stops; follow the detail above exactly"
+    return body
 
 
 def _capped(text: str) -> str:
