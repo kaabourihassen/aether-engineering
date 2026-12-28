@@ -239,7 +239,7 @@ def test_install_accepts_each_listed_command() -> None:
     p = profile(install=[PNPM, UV])
     assert check(PNPM["argv"], "install", p, SCRIPTS, None).timeout_s == 900
     assert check(UV["argv"], "install", p, SCRIPTS, None).timeout_s == 900
-    with pytest.raises(PolicyDenied, match="profile's install commands only"):
+    with pytest.raises(PolicyDenied, match="exactly the profile's install commands"):
         check(["npm", "ci"], "install", p, SCRIPTS, None)
 
 
@@ -303,3 +303,23 @@ def test_lock_needs_an_install_with_the_same_tool() -> None:
 def test_files_an_install_reads(argv: list[str], inputs: list[str] | None) -> None:
     """IN-131: the committed files an install reads; None (never skipped) when that cannot be told."""
     assert install_inputs(argv) == inputs
+
+
+@pytest.mark.parametrize(
+    ("phase", "argv", "says"),
+    [
+        # IN-133: three denials end a run, so each one says what would have been allowed.
+        ("install", ["npm", "install"], "`npm ci`"),
+        ("install", ["npm", "ci", "--no-audit"], "exactly"),
+        ("lock", ["npm", "install", "--package-lock-only"], "`npm install --package-lock-only --ignore-scripts`"),
+        ("tool", ["node", "-e", "1"], "phase `build` or `test`"),
+        ("tool", ["npm", "run", "lint"], "phase `build` or `test`"),
+        ("tool", ["jq", "."], "`tool` runs"),
+        ("test", ["make", "all"], "`build` and `test` run"),
+        ("test", ["sh", "-c", "npm test"], "as argv"),
+    ],
+)
+def test_a_denial_says_what_is_allowed(phase: str, argv: list[str], says: str) -> None:
+    with pytest.raises(PolicyDenied) as denied:
+        check(argv, phase, profile(), SCRIPTS, None)
+    assert says in str(denied.value)

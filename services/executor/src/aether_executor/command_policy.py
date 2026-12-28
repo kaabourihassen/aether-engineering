@@ -151,13 +151,16 @@ def _check_install(argv: list[str], profile: ExecutionProfile) -> None:
         if not any(tuple(install[: len(p)]) == p for p in LOCKFILE_INSTALLS):
             raise _deny(f"install command {install!r} is not lockfile-respecting")
     if argv not in installs:
-        raise _deny("the install phase runs the profile's install commands only")
+        listed = " or ".join(f"`{' '.join(i)}`" for i in installs)
+        raise _deny(f"the install phase runs exactly the profile's install commands: {listed}")
 
 
 def _check_lock(argv: list[str], profile: ExecutionProfile) -> None:
     if tuple(argv) not in LOCK_COMMANDS:
-        allowed = " | ".join(" ".join(c) for c in LOCK_COMMANDS)
-        raise _deny(f"the lock phase runs exactly one of: {allowed}")
+        tools = {install[0] for install in install_commands(profile)}
+        mine = [c for c in LOCK_COMMANDS if c[0] in tools] or list(LOCK_COMMANDS)
+        allowed = " or ".join(f"`{' '.join(c)}`" for c in mine)
+        raise _deny(f"the lock phase runs exactly {allowed}, nothing added")
     if argv[0] not in {install[0] for install in install_commands(profile)}:
         raise _deny(f"`{argv[0]}` locks only in a repository whose profile installs with {argv[0]}")
 
@@ -186,14 +189,26 @@ def _check_test_or_build(name: str, argv: list[str], phase: str, scripts: Mappin
         if script not in scripts:
             raise _deny(f"script {script!r} is not in package.json")
         return
-    raise _deny(f"{name!r} is not allowed in the {phase} phase")
+    raise _deny(
+        f"{name!r} is not allowed in the {phase} phase: `build` and `test` run the profile's suites, `node` with a "
+        f"script, `npx` with one of {sorted(NPX_BINS)}, `python -m pytest`, and package.json scripts "
+        "(`npm test`, `npm run <script>`)"
+    )
+
+
+RUNS_IN_BUILD_OR_TEST = frozenset({"node", "npx", "python", "python3", *PACKAGE_MANAGERS})
 
 
 def _check_tool(name: str, argv: list[str]) -> None:
     if name in VERSION_PROBES and argv[1:] in VERSION_FLAGS:
         return
     if name not in TOOLS:
-        raise _deny(f"{name!r} is not allowed in the tool phase")
+        if name in RUNS_IN_BUILD_OR_TEST:
+            raise _deny(
+                f"{name!r} is not allowed in the tool phase (only `{name} --version` is): run it in phase `build` or "
+                "`test`"
+            )
+        raise _deny(f"{name!r} is not allowed in the tool phase: `tool` runs {sorted(TOOLS)} and `--version` probes")
     args = argv[1:]
     if name == "sed":
         options = [a for a in args if a.startswith("-")]
@@ -231,7 +246,10 @@ def check(
     shell_text: str | None = None
     if name in ("sh", "bash"):
         if not profile.allow_shell or phase in ("install", "lock"):
-            raise _deny("shell commands need allowShell in the repository profile (and never in install or lock)")
+            raise _deny(
+                "shell commands need allowShell in the repository profile (and never in install or lock): "
+                "give the program and its arguments as argv, one command per call"
+            )
         if len(argv) != 3 or argv[1] != "-c":
             raise _deny("a shell is allowed only as `sh -c <command>`")
         shell_text = argv[2]
