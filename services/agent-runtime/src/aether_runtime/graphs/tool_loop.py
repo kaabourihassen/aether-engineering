@@ -18,7 +18,7 @@ from langgraph.graph import END, START, StateGraph
 
 from aether_runtime.agents.base import AgentError
 from aether_runtime.llm.client import ModelResponse, ToolCall
-from aether_runtime.tools.workspace import ToolOutcome
+from aether_runtime.tools.workspace import MAX_DENIALS, ToolOutcome
 
 SUITE_TOOL = "qa_run_suite"
 
@@ -50,7 +50,7 @@ class LoopDeps:
     # How one successful result of record_tool becomes records (a scan returns one per scanner).
     records_of: Callable[[dict[str, Any]], list[dict[str, Any]]] = lambda raw: [raw]
     max_verify: int = 2
-    max_denials: int = 3
+    max_denials: int = MAX_DENIALS
 
 
 def passing_records(status: dict[str, Any], records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:

@@ -36,7 +36,7 @@ from aether_runtime.graphs.tool_loop import (
 from aether_runtime.llm import LlmFatal, ModelClient, ModelRefused, ModelResponse
 from aether_runtime.llm.client import ToolCall, ToolSpec
 from aether_runtime.llm.tool_session import SessionResult, ToolResult, ToolSessionClient
-from aether_runtime.tools.workspace import ToolOutcome, WorkspaceTools
+from aether_runtime.tools.workspace import MAX_DENIALS, ToolOutcome, WorkspaceTools
 
 PREVIEW_MAX = 4000  # ToolCallFinishedEvent.outputPreview maxLength
 FINAL_PROMPT = (
@@ -246,7 +246,6 @@ class DeveloperAgent(LlmAgent):
 
 
 MAX_VERIFY = 2
-MAX_DENIALS = 3
 
 
 def _parse_object(text: str) -> dict[str, Any]:
