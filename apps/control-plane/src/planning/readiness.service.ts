@@ -1,8 +1,9 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { AuditService } from '../audit/audit.service.js';
 import { ProblemException } from '../common/problem.js';
 import type { Tx } from '../database/database.module.js';
-import { tasks } from '../database/schema.js';
+import { type RepositoryRow, repositories, tasks } from '../database/schema.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
 import { PLANNING_ACTOR } from './planning.service.js';
@@ -17,9 +18,11 @@ export class ReadinessService implements OnModuleInit {
   constructor(
     private readonly workflow: WorkflowService,
     private readonly hooks: WorkflowHooks,
+    private readonly audit: AuditService,
   ) {}
 
   onModuleInit(): void {
+    this.hooks.onRepositoryEnabled((tx, repo) => this.linkRepository(tx, repo));
     this.hooks.onApprovalDecided(async (tx, a) => {
       if (a.kind === 'architecture') await this.promote(tx, a.projectId);
     });
@@ -29,6 +32,29 @@ export class ReadinessService implements OnModuleInit {
     this.hooks.onTaskTransitioned(async (tx, task) => {
       if (task.status === 'MERGED' || task.status === 'DONE') await this.promote(tx, task.projectId);
     });
+  }
+
+  /**
+   * IN-129: a breakdown links a task to the project's repository only when exactly one is enabled. Tasks broken down
+   * before that (none enabled yet) get it when the first one is enabled, if they have not started; with several, the
+   * PO picks. Readiness is re-evaluated either way: repoEnabled may now hold.
+   */
+  private async linkRepository(tx: Tx, repo: RepositoryRow): Promise<void> {
+    const enabled = await tx.select({ id: repositories.id }).from(repositories).where(and(eq(repositories.projectId, repo.projectId), eq(repositories.enabled, true)));
+    if (enabled.length === 1 && enabled[0]!.id === repo.id) {
+      const linked = await tx
+        .update(tasks)
+        .set({ repositoryId: repo.id, updatedAt: new Date(), version: sql`${tasks.version} + 1` })
+        .where(and(eq(tasks.projectId, repo.projectId), eq(tasks.kind, 'task'), isNull(tasks.repositoryId), inArray(tasks.status, ['CREATED', 'PLANNING', 'READY'])))
+        .returning({ id: tasks.id });
+      if (linked.length > 0) {
+        await this.audit.append(tx, {
+          actor: PLANNING_ACTOR, action: 'tasks.repository_linked', projectId: repo.projectId, subject: { type: 'repository', id: repo.id },
+          data: { repositoryId: repo.id, tasks: linked.map((t) => t.id) },
+        });
+      }
+    }
+    await this.promote(tx, repo.projectId);
   }
 
   /** Returns the ids of the tasks that became READY. */

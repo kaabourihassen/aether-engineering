@@ -128,4 +128,30 @@ describe('TL breakdown → tasks → READY (M2 AC 5)', () => {
     await runToCompletion(t, second.id, breakdownFor(second.task_id!) as never, 'outputs/TaskBreakdown@1');
     expect((await storyTasks(second.task_id!)).map((x) => x.status)).toEqual(['PLANNING', 'PLANNING', 'PLANNING']);
   });
+
+  it('tasks broken down before any repository was enabled are linked when the only one is enabled (IN-129)', async () => {
+    const { projectId } = await readyForBreakdown({ repositories: 0 });
+    const [first] = await breakdowns(projectId);
+    await runToCompletion(t, first!.id, breakdownFor(first!.task_id!) as never, 'outputs/TaskBreakdown@1');
+    const before = await storyTasks(first!.task_id!);
+    expect(before.map((x) => [x.status, x.repository_id])).toEqual([['PLANNING', null], ['PLANNING', null], ['PLANNING', null]]);
+    await infra.ownerPool.query(`UPDATE tasks SET status = 'CANCELLED' WHERE id = $1`, [before[2]!.id]); // ended: left alone
+
+    const repo = await po.post(`/api/v1/projects/${projectId}/repositories`, { fullName: `acme/late-${projectId.slice(0, 6)}`, defaultBranch: 'main', enabled: false });
+    expect((await storyTasks(first!.task_id!)).every((x) => x.repository_id === null)).toBe(true); // registered, not enabled
+    expect((await po.post(`/api/v1/repositories/${repo.body.id as string}/enable`)).status).toBe(200);
+
+    const after = await storyTasks(first!.task_id!);
+    expect(after.map((x) => [x.status, x.repository_id])).toEqual([['READY', repo.body.id], ['PLANNING', repo.body.id], ['CANCELLED', null]]);
+    const [audit] = await q<{ data: { repositoryId: string; tasks: string[] } }>(`SELECT data FROM audit.events WHERE action = 'tasks.repository_linked' AND project_id = $1`, [projectId]);
+    expect(audit!.data).toEqual({ repositoryId: repo.body.id, tasks: expect.arrayContaining([before[0]!.id, before[1]!.id]) });
+
+    // A second enabled repository is ambiguous: nothing more is linked (the PO picks).
+    const [s2] = (await breakdowns(projectId)).filter((r) => r.status === 'QUEUED');
+    const other = await po.post(`/api/v1/projects/${projectId}/repositories`, { fullName: `acme/second-${projectId.slice(0, 6)}`, defaultBranch: 'main', enabled: false });
+    await po.post(`/api/v1/repositories/${other.body.id as string}/enable`);
+    await runToCompletion(t, s2!.id, breakdownFor(s2!.task_id!) as never, 'outputs/TaskBreakdown@1');
+    await po.post(`/api/v1/repositories/${other.body.id as string}/enable`);
+    expect((await storyTasks(s2!.task_id!)).every((x) => x.repository_id === null)).toBe(true);
+  });
 });
