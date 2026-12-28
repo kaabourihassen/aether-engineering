@@ -102,6 +102,8 @@ def test_queries_per_purpose() -> None:
     assert memory_query("architecture", {"plan": {"summary": "A shop"}}) == "A shop"
     story = {"title": "Cart", "acceptanceCriteria": [{"ref": "AC1", "text": "persists"}]}
     assert memory_query("breakdown", {"story": story}) == "Cart\npersists"
+    revision = {"adr": {"title": "ADR: Fastify for apps/api"}, "feedback": "Use Express"}
+    assert memory_query("adr_revision", revision) == "ADR: Fastify for apps/api\nUse Express"
     assert memory_query("test", {"goal": "x"}) is None
 
 

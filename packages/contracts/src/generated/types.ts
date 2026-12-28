@@ -2519,6 +2519,40 @@ export interface BugReproductionReport {
   }[];
 }
 /**
+ * IN-128: the TL's replacement for an approved ADR the PO asked to revise, and the text of the not-started tasks it changes.
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "AdrRevision".
+ */
+export interface AdrRevision {
+  adr: {
+    title: string;
+    context: string;
+    decision: string;
+    alternatives: string[];
+    consequences: string[];
+  };
+  /**
+   * @maxItems 200
+   */
+  taskChanges: {
+    /**
+     * UUID: one of the run input's tasks
+     */
+    taskId: string;
+    title: string;
+    objective: string;
+    /**
+     * @minItems 1
+     */
+    acceptanceCriteria: [string, ...string[]];
+    /**
+     * why the revised ADR changes this task
+     */
+    reason: string;
+  }[];
+}
+/**
  * BullMQ job payload on queue agent-runs. Identifiers only: no prompts, no secrets.
  *
  * This interface was referenced by `AetherContracts`'s JSON-Schema

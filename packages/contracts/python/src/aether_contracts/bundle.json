@@ -2960,6 +2960,93 @@
         }
       }
     },
+    "AdrRevision": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "IN-128: the TL's replacement for an approved ADR the PO asked to revise, and the text of the not-started tasks it changes.",
+      "required": [
+        "adr",
+        "taskChanges"
+      ],
+      "properties": {
+        "adr": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "title",
+            "context",
+            "decision",
+            "alternatives",
+            "consequences"
+          ],
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "context": {
+              "type": "string"
+            },
+            "decision": {
+              "type": "string"
+            },
+            "alternatives": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "consequences": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "taskChanges": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "taskId",
+              "title",
+              "objective",
+              "acceptanceCriteria",
+              "reason"
+            ],
+            "properties": {
+              "taskId": {
+                "type": "string",
+                "description": "UUID: one of the run input's tasks"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "objective": {
+                "type": "string",
+                "minLength": 1
+              },
+              "acceptanceCriteria": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "description": "why the revised ADR changes this task"
+              }
+            }
+          }
+        }
+      }
+    },
     "AgentRunJob": {
       "description": "BullMQ job payload on queue agent-runs. Identifiers only: no prompts, no secrets.",
       "type": "object",

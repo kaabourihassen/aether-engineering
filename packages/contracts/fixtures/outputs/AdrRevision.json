@@ -1,0 +1,24 @@
+{
+  "adr": {
+    "title": "Express for apps/api and apps/mock-ads",
+    "context": "The requirements fix Express (\u00a73).",
+    "decision": "Use Express with TypeScript for both servers.",
+    "alternatives": [
+      "Fastify"
+    ],
+    "consequences": [
+      "Middleware replaces Fastify plugins."
+    ]
+  },
+  "taskChanges": [
+    {
+      "taskId": "01900000-0000-7000-8000-000000000001",
+      "title": "Session middleware for Express",
+      "objective": "Read and verify the signed session cookie in an Express middleware.",
+      "acceptanceCriteria": [
+        "Requests without a valid cookie get 401."
+      ],
+      "reason": "ADR-002 now chooses Express."
+    }
+  ]
+}
