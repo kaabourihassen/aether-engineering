@@ -141,6 +141,32 @@ describe('deciding a merge approval (IN-108; M5 AC 6)', () => {
     expect(dev[1]!.input).toMatchObject({ mergeRejection: { note: 'Use streaming for large exports.', headSha: H } });
   });
 
+  it("a rejection carries the review's and the security review's open comments, though neither asked for changes (IN-139)", async () => {
+    const f = await awaitingApproval();
+    const [code] = await q<{ id: string; run_id: string; reviewer_agent_id: string; pull_request_id: string }>(
+      "SELECT r.id, r.run_id, r.reviewer_agent_id, r.pull_request_id FROM reviews r JOIN pull_requests p ON p.id = r.pull_request_id WHERE p.task_id = $1 AND r.kind = 'code'", [f.task.id]);
+    await q(
+      `INSERT INTO review_findings (id, review_id, severity, category, file, line, title, rationale, suggestion, blocking)
+       VALUES (gen_random_uuid(), $1, 'LOW', 'robustness', 'scripts/typecheck.mjs', 7, 'Wrapper hides spawn errors', 'A failed spawn exits 0.', 'Exit non-zero on error.', false)`, [code!.id]);
+    const [repo] = await q<{ repository_id: string }>('SELECT repository_id FROM pull_requests WHERE id = $1', [code!.pull_request_id]);
+    const [sec] = await q<{ id: string }>(
+      `INSERT INTO reviews (id, pull_request_id, run_id, reviewer_agent_id, kind, head_sha, outcome, summary, report)
+       VALUES (gen_random_uuid(), $1, $2, $3, 'security', $4, 'PASS_WITH_FINDINGS', 'minor findings', '{}') RETURNING id`,
+      [code!.pull_request_id, code!.run_id, code!.reviewer_agent_id, H]);
+    await q(
+      `INSERT INTO security_findings (id, review_id, repository_id, head_sha, source, severity, title, details)
+       VALUES (gen_random_uuid(), $1, $2, $3, 'manual', 'LOW', 'Caret range on typescript', '{"remediation":"Pin it."}')`, [sec!.id, repo!.repository_id, H]);
+    await enrolled();
+    expect((await decide(f.approval.id, 'reject', { totpCode: totp(secret), note: 'Resolve all the review and security comments.' })).status).toBe(200);
+    await h.relay();
+    const dev = await runsOf(f.task.id, 'implementation');
+    expect(dev[1]!.input).toMatchObject({
+      mergeRejection: { note: 'Resolve all the review and security comments.' },
+      review: { findings: [expect.objectContaining({ title: 'Wrapper hides spawn errors', blocking: false })] },
+      securityFindings: [expect.objectContaining({ title: 'Caret range on typescript', remediation: 'Pin it.' })],
+    });
+  });
+
   it('a developer cycle that ends on the head the PO declined fails NO_CHANGES_SINCE_REVIEW', async () => {
     const f = await awaitingApproval();
     await enrolled();
