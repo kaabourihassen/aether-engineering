@@ -98,6 +98,37 @@ def install_commands(profile: ExecutionProfile) -> list[list[str]]:
     return [_argv(c.argv) for c in install.root]
 
 
+def _option(args: list[str], *names: str) -> str | None:
+    """The value of `--name value` or `--name=value`, for the first of `names` present."""
+    for i, a in enumerate(args):
+        for n in names:
+            if a == n and i + 1 < len(args):
+                return args[i + 1]
+            if a.startswith(n + "="):
+                return a[len(n) + 1 :]
+    return None
+
+
+def install_lockfiles(argv: list[str]) -> list[str] | None:
+    """IN-131: the committed file(s) an install reads, any one of which suffices; None when it cannot be told.
+
+    In a new repository the first tasks create these; until one is committed, the install has nothing to do."""
+    name, args = argv[0], argv[1:]
+    if name == "npm":
+        return ["package-lock.json", "npm-shrinkwrap.json"]
+    if name == "pnpm":
+        return ["pnpm-lock.yaml"]
+    if name == "yarn":
+        return ["yarn.lock"]
+    if name == "uv":
+        base = (_option(args, "--project", "--directory") or "").strip("/")
+        return [f"{base}/uv.lock" if base else "uv.lock"]
+    if name == "pip":
+        requirements = _option(args, "-r", "--requirement")
+        return [requirements] if requirements else None
+    return None
+
+
 def _check_install(argv: list[str], profile: ExecutionProfile) -> None:
     installs = install_commands(profile)
     if not installs:

@@ -64,7 +64,9 @@ TOOLS: tuple[_Tool, ...] = (
         "`lock` with exactly one of `pnpm install --lockfile-only --ignore-scripts --no-frozen-lockfile`, "
         "`npm install --package-lock-only --ignore-scripts`, `yarn install --mode update-lockfile --no-immutable`, "
         "`uv lock` (only for a tool the repository's profile installs with); then phase `install`. `install` and "
-        "`lock` reach the package registries through an allowlist; `build` and `test` have no network.",
+        "`lock` reach the package registries through an allowlist; `build` and `test` have no network. A "
+        "fresh suite skips an install whose lockfile is not committed yet (a new repository): create the manifest, "
+        "run `lock`, commit, then run the suite.",
     ),
     _Tool(
         "ws_git_status",

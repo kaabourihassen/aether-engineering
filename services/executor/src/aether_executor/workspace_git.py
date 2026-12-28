@@ -180,6 +180,14 @@ class WorkspaceGit:
             }
         )
 
+    async def exists(self, workspace_id: str, commit: str, path: str) -> bool:
+        """Whether `path` is in `commit`'s tree (IN-131: a committed lockfile)."""
+        wid = checked_id(workspace_id, "workspaceId")
+        probe = await self.git.run(
+            [*self.tree_args(wid), "cat-file", "-e", f"{commit}:{path}"], cwd=self._root(wid), check=False
+        )
+        return probe.returncode == 0
+
     async def show(self, workspace_id: str, commit: str, path: str, *, max_bytes: int = 1024 * 1024) -> bytes | None:
         """A file's content at a commit, or None when it does not exist there (bounded)."""
         wid = checked_id(workspace_id, "workspaceId")

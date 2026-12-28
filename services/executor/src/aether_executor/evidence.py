@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -18,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from .command_policy import PHASE_TIMEOUTS, Decision, install_commands
+from .command_policy import PHASE_TIMEOUTS, Decision, install_commands, install_lockfiles
 from .errors import InstallFailed, Upstream
 
 if TYPE_CHECKING:
@@ -118,6 +119,8 @@ def scanner_run_record(
     return signed
 
 
+log = logging.getLogger(__name__)
+
 RM_BATCH = 200
 
 
@@ -145,6 +148,10 @@ async def _fresh_tree(
         if result.exit_code != 0:
             raise Upstream(f"removing the ignored files failed (exit {result.exit_code})")
     for argv in install_commands(profile):  # IN-126: every install command, in order; the first failure stops it
+        lockfiles = install_lockfiles(argv)
+        if lockfiles is not None and not await _committed_any(git, workspace_id, lockfiles):
+            log.info("fresh suite: skipping `%s`: none of %s is committed yet (IN-131)", " ".join(argv), lockfiles)
+            continue
         install = Decision(argv=argv, timeout_s=PHASE_TIMEOUTS["install"], shell_text=None)
         result = await sandbox.run(
             workspace_id,
@@ -161,6 +168,13 @@ async def _fresh_tree(
                 f"the profile's install `{' '.join(argv)}` failed (exit {result.exit_code}"
                 f"{', timed out' if result.timed_out else ''}); stdout artifact {result.artifacts.stdout}"
             )
+
+
+async def _committed_any(git: WorkspaceGit, workspace_id: str, paths: list[str]) -> bool:
+    for path in paths:
+        if await git.exists(workspace_id, "HEAD", path):
+            return True
+    return False
 
 
 async def run_suite_record(

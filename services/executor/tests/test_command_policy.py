@@ -7,7 +7,15 @@ from typing import Any
 
 import pytest
 from aether_contracts import ExecutionProfile
-from aether_executor.command_policy import DENIED, LOCK_COMMANDS, PHASE_TIMEOUTS, check, install_commands, scripts_of
+from aether_executor.command_policy import (
+    DENIED,
+    LOCK_COMMANDS,
+    PHASE_TIMEOUTS,
+    check,
+    install_commands,
+    install_lockfiles,
+    scripts_of,
+)
 from aether_executor.errors import PolicyDenied
 
 SCRIPTS = {"lint": "eslint .", "test": "node --test", "build": "tsc"}
@@ -260,3 +268,22 @@ def test_lock_needs_an_install_with_the_same_tool() -> None:
     hashed_pip = profile(install={"argv": ["pip", "install", "--require-hashes", "-r", "requirements.txt"]})
     with pytest.raises(PolicyDenied, match="installs with"):
         check(["uv", "lock"], "lock", hashed_pip, SCRIPTS, None)
+
+
+@pytest.mark.parametrize(
+    ("argv", "lockfiles"),
+    [
+        (["npm", "ci"], ["package-lock.json", "npm-shrinkwrap.json"]),
+        (["pnpm", "install", "--frozen-lockfile"], ["pnpm-lock.yaml"]),
+        (["yarn", "install", "--immutable"], ["yarn.lock"]),
+        (["uv", "sync", "--frozen"], ["uv.lock"]),
+        (["uv", "sync", "--frozen", "--project", "services/analytics"], ["services/analytics/uv.lock"]),
+        (["uv", "sync", "--frozen", "--project=services/analytics/"], ["services/analytics/uv.lock"]),
+        (["uv", "sync", "--frozen", "--directory", "svc"], ["svc/uv.lock"]),
+        (["pip", "install", "--require-hashes", "-r", "requirements.txt"], ["requirements.txt"]),
+        (["pip", "install", "--require-hashes", "x"], None),
+    ],
+)
+def test_lockfiles_an_install_needs(argv: list[str], lockfiles: list[str] | None) -> None:
+    """IN-131: the committed files an install command reads; None when it cannot be told."""
+    assert install_lockfiles(argv) == lockfiles

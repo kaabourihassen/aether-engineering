@@ -270,6 +270,7 @@ def sandboxed(tmp_path: Path) -> Iterator[tuple[TestClient, Storage, FakeSandbox
                 "README.md": "hi\n",
                 "src/index.js": "module.exports = 1;\n",
                 "package.json": '{"scripts": {"lint": "eslint ."}}\n',
+                "package-lock.json": "{}\n",
             },
         )
         wid = new_id()
@@ -745,7 +746,8 @@ UV = ["uv", "sync", "--frozen"]
 
 def _two_install_workspace(c: TestClient, storage: Storage) -> str:
     """IN-126: a second workspace whose profile lists two install commands."""
-    url = seed_source(storage, name="two-installs", files={"README.md": "hi\n"})
+    files = {"README.md": "hi\n", "pnpm-lock.yaml": "lockfileVersion: '9.0'\n", "uv.lock": "version = 1\n"}
+    url = seed_source(storage, name="two-installs", files=files)
     wid = new_id()
     body = {**provision_body(url, wid), "executionProfile": {**PROFILE, "install": [{"argv": PNPM}, {"argv": UV}]}}
     assert c.post("/v1/admin/workspaces", json=body, headers=ADMIN).status_code == 200
@@ -775,6 +777,41 @@ def test_fresh_suite_stops_at_the_first_failing_install(
     assert "pnpm install --frozen-lockfile" in resp.json()["detail"]
     assert [(p, a) for p, a in _phases(fake) if p == "install"] == [("install", PNPM)]  # uv never ran
     assert EVIDENCE == []
+
+
+def test_fresh_suite_skips_an_install_whose_lockfile_is_not_committed(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str],
+) -> None:
+    """IN-131: in a new repository the first tasks create the lockfiles; until one is committed, its install has
+    nothing to install and would only fail (`npm ci` needs package-lock.json)."""
+    c, storage, fake, _ = sandboxed
+    url = seed_source(storage, name="greenfield", files={"README.md": "hi\n", "services/api/uv.lock": "version = 1\n"})
+    wid = new_id()
+    uv_api = ["uv", "sync", "--frozen", "--project", "services/api"]
+    uv_web = ["uv", "sync", "--frozen", "--project", "services/web"]
+    install = [{"argv": ["npm", "ci"]}, {"argv": uv_api}, {"argv": uv_web}]
+    body = {**provision_body(url, wid), "executionProfile": {**PROFILE, "install": install}}
+    assert c.post("/v1/admin/workspaces", json=body, headers=ADMIN).status_code == 200
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
+    assert resp.status_code == 200, resp.text
+    assert [a for p, a in _phases(fake) if p == "install"] == [uv_api]  # npm ci and services/web: no lockfile yet
+
+
+def test_a_lockfile_only_in_the_worktree_does_not_count(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str],
+) -> None:
+    """IN-131: what counts is the commit the suite verifies, not an uncommitted file (that run is not fresh anyway)."""
+    c, storage, fake, _ = sandboxed
+    url = seed_source(storage, name="uncommitted", files={"README.md": "hi\n"})
+    wid = new_id()
+    assert c.post("/v1/admin/workspaces", json=provision_body(url, wid), headers=ADMIN).status_code == 200
+    (storage.workspace(wid) / ".gitignore").write_bytes(b"package-lock.json\n")
+    commit = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "chore: ignore"}, headers=commit_auth(wid))
+    assert commit.status_code == 200, commit.text
+    (storage.workspace(wid) / "package-lock.json").write_bytes(b"{}\n")
+    resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
+    assert resp.status_code == 200, resp.text
+    assert [a for p, a in _phases(fake) if p == "install"] == []
 
 
 def test_unfresh_suite_records_false(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
