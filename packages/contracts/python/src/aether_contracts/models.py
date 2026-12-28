@@ -625,9 +625,16 @@ class TestRunRecord(BaseModel):
         bool,
         Field(
             alias="scriptsChanged",
-            description="package.json scripts differ from the workspace's base: the suite's command may not be what it was.",
+            description="package.json scripts differ from the workspace's base: the suite's command may not be what it was. False when the base has no package.json (IN-135: see scriptsCreated).",
         ),
     ]
+    scripts_created: Annotated[
+        bool | None,
+        Field(
+            alias="scriptsCreated",
+            description="IN-135: the base has no package.json and HEAD's has scripts: this branch defines the suite's command, which reviewers must read. Absent on older records (false).",
+        ),
+    ] = None
     fresh_install: Annotated[
         bool,
         Field(
