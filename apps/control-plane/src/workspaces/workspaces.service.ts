@@ -7,6 +7,7 @@ import { newId } from '../common/ids.js';
 import { DB, type Db, type DbOrTx, type Tx } from '../database/database.module.js';
 import { githubInstallations, repositories, type TaskRow, tasks, type TaskStatus, workspaces, type WorkspaceRow, type WorkspaceStatus } from '../database/schema.js';
 import { GithubApp } from '../github/github-app.js';
+import { OutboxService } from '../outbox/outbox.service.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { platformBranch, workspaceHostPath } from './branch.js';
 import { ExecutorClient, ExecutorRejected } from './executor.client.js';
@@ -43,6 +44,7 @@ export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
     private readonly executor: ExecutorClient,
     private readonly audit: AuditService,
     private readonly github: GithubApp,
+    private readonly outbox: OutboxService,
   ) {}
 
   /** Every workspace that is not DELETED, for the executor's reconciliation (doc 11 §9). */
@@ -121,6 +123,12 @@ export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
     // The effects run after commit (outbox relay); a throw makes the relay retry with backoff.
     this.hooks.onEffect('workspace.provision', (p) => this.provision(String(p.taskId)));
     this.hooks.onEffect('workspace.teardown', (p) => this.teardown(String(p.taskId)));
+    // IN-136: the executor snapshots the profile at provisioning; a change is pushed to the live workspaces.
+    this.hooks.onRepositoryUpdated(async (tx, repo, fields) => {
+      if (!fields.includes('executionProfile')) return;
+      await this.outbox.enqueue(tx, { type: 'workspace.profile', destination: 'workflow:workspace.profile', payload: { repositoryId: repo.id } });
+    });
+    this.hooks.onEffect('workspace.profile', (p) => this.pushProfile(String(p.repositoryId)));
     if (!this.config.BACKGROUND_JOBS) return;
     this.timer = setInterval(() => {
       this.reconcileProvisioning().catch((e: unknown) => this.logger.error(`workspace reconcile failed: ${String(e)}`));
@@ -242,6 +250,21 @@ export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
       })
       .onConflictDoNothing({ target: workspaces.taskId, where: sql`mode = 'write' AND status <> 'DELETED'` });
     return this.writeWorkspaceOf(task.id, tx);
+  }
+
+  /**
+   * IN-136: the `workspace.profile` effect. Sends the repository's current profile (read now, so the latest change
+   * wins whatever the order) to each of its live workspaces. An outage throws so the outbox retries; a workspace the
+   * executor no longer has is skipped.
+   */
+  async pushProfile(repositoryId: string): Promise<void> {
+    const [repo] = await this.db.select({ executionProfile: repositories.executionProfile }).from(repositories).where(eq(repositories.id, repositoryId)).limit(1);
+    if (!repo?.executionProfile) return;
+    const live = await this.db
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .where(and(eq(workspaces.repositoryId, repositoryId), inArray(workspaces.status, ['READY', 'IN_USE', 'SUSPENDED'])));
+    for (const ws of live) await this.executor.replaceProfile(ws.id, repo.executionProfile as unknown as ExecutionProfile);
   }
 
   /** Marks the task's live write workspace TEARING_DOWN; the teardown effect removes it on the executor. */

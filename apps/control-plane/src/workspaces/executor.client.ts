@@ -1,4 +1,4 @@
-import { assertContract, type GitPushRequest, type GitPushResult, type GitStatusResult, type WorkspaceProvisionRequest, type WorkspaceProvisionResult } from '@aether/contracts';
+import { assertContract, type ExecutionProfile, type GitPushRequest, type GitPushResult, type GitStatusResult, type WorkspaceProvisionRequest, type WorkspaceProvisionResult } from '@aether/contracts';
 import { Inject, Injectable } from '@nestjs/common';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 
@@ -61,6 +61,13 @@ export class ExecutorClient {
     const res = await this.call('DELETE', `/v1/admin/artifacts/${encodeURIComponent(sha256)}`, undefined, [404, 409]);
     await res.body?.cancel();
     return res.status === 404 ? 'absent' : res.status === 409 ? 'recent' : 'deleted';
+  }
+
+  /** IN-136: replace a live workspace's profile snapshot. 'absent': the executor has no ready workspace by that id. */
+  async replaceProfile(workspaceId: string, profile: ExecutionProfile): Promise<'replaced' | 'absent'> {
+    const res = await this.call('PUT', `/v1/admin/workspaces/${encodeURIComponent(workspaceId)}/execution-profile`, assertContract('ExecutionProfile', profile), [404]);
+    await res.body?.cancel();
+    return res.status === 404 ? 'absent' : 'replaced';
   }
 
   /** A workspace the executor does not know is already gone: 404 counts as done. */

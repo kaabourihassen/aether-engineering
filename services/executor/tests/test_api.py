@@ -919,3 +919,30 @@ def test_admin_artifact_bytes_by_sha(client: tuple[TestClient, Storage]) -> None
         assert resp.status_code == 404
         assert resp.json()["code"] == "NOT_FOUND"
     assert c.get(f"/v1/admin/artifacts/{sha}").status_code == 401
+
+
+# --- IN-136: a repository's profile change reaches its live workspaces ---
+
+
+def test_admin_replaces_a_workspace_profile(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
+    c, _, _, wid = sandboxed
+    before = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "lint"}, headers=suite_auth(wid))
+    assert before.status_code == 404 and "no suite 'lint'" in before.json()["detail"]
+    profile = {**PROFILE, "suites": {**PROFILE["suites"], "lint": {"argv": ["npm", "run", "lint"]}}}
+    put = c.put(f"/v1/admin/workspaces/{wid}/execution-profile", json=profile, headers=ADMIN)
+    assert put.status_code == 204, put.text
+    after = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "lint"}, headers=suite_auth(wid))
+    assert after.status_code == 200, after.text
+    assert after.json()["argv"] == ["npm", "run", "lint"]
+
+
+def test_profile_replacement_is_admin_only_validated_and_needs_a_ready_workspace(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str],
+) -> None:
+    c, _, _, wid = sandboxed
+    url = f"/v1/admin/workspaces/{wid}/execution-profile"
+    assert c.put(url, json=PROFILE).status_code == 401
+    assert c.put(url, json={**PROFILE, "install": {"argv": ["npm", "install"]}}, headers=ADMIN).status_code == 403
+    assert c.put(url, json={"suites": "x"}, headers=ADMIN).status_code in (400, 422)
+    missing = c.put(f"/v1/admin/workspaces/{new_id()}/execution-profile", json=PROFILE, headers=ADMIN)
+    assert missing.status_code == 404

@@ -25,6 +25,8 @@ export type BeforeCompleteHook = (run: AgentRunRow, result: AgentRunResult) => P
 export type WorkspaceReadyHook = (tx: Tx, taskId: string) => Promise<void>;
 /** Inside the enabling transaction, after a repository became enabled (IN-129). */
 export type RepositoryEnabledHook = (tx: Tx, repository: RepositoryRow) => Promise<void>;
+/** IN-136: a repository was updated; `fields` are the patched ones. */
+export type RepositoryUpdatedHook = (tx: Tx, repository: RepositoryRow, fields: string[]) => Promise<void>;
 /** A dispatched `workflow:<type>` outbox effect (after commit, outside any transaction). A throw makes the relay retry. */
 export type EffectHandler = (payload: Record<string, unknown>) => Promise<void>;
 
@@ -43,6 +45,16 @@ export class WorkflowHooks {
   private readonly beforeCompleting: BeforeCompleteHook[] = [];
   private readonly ready: WorkspaceReadyHook[] = [];
   private readonly repoEnabled: RepositoryEnabledHook[] = [];
+  private readonly repoUpdated: RepositoryUpdatedHook[] = [];
+
+  onRepositoryUpdated(hook: RepositoryUpdatedHook): () => void {
+    this.repoUpdated.push(hook);
+    return () => this.repoUpdated.splice(this.repoUpdated.indexOf(hook), 1);
+  }
+
+  async repositoryUpdated(tx: Tx, repository: RepositoryRow, fields: string[]): Promise<void> {
+    for (const hook of [...this.repoUpdated]) await hook(tx, repository, fields);
+  }
 
   onRepositoryEnabled(hook: RepositoryEnabledHook): () => void {
     this.repoEnabled.push(hook);

@@ -14,6 +14,7 @@ from typing import Annotated, Any
 
 from aether_contracts import (
     ExecRequest,
+    ExecutionProfile,
     FilesListRequest,
     FilesPatchRequest,
     FilesReadRequest,
@@ -33,7 +34,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from .artifacts import ArtifactStore
 from .auth import Capability, CapabilityVerifier, RevocationList, require, service_token_matches
-from .command_policy import check
+from .command_policy import check, validate_profile
 from .errors import ArtifactRecent, Conflict, Forbidden, InvalidInput, NotFound, ProblemError, Unauthenticated, Upstream
 from .evidence import EvidenceClient, run_suite_record, scanner_run_record
 from .files import WorkspaceFiles
@@ -165,6 +166,13 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
             # the control plane retries, rather than leaving containers on a deleted worktree.
             await ctx.sandbox.remove_workspace(checked_id(workspace_id, "workspaceId"))
         await ctx.workspaces.teardown(workspace_id)
+        return Response(status_code=204)
+
+    @adm.put("/workspaces/{workspace_id}/execution-profile", status_code=204)
+    async def replace_profile(workspace_id: str, body: ExecutionProfile) -> Response:
+        """IN-136: the control plane pushes a repository's changed profile to its live workspaces."""
+        validate_profile(body)
+        await ctx.workspaces.replace_profile(workspace_id, body)
         return Response(status_code=204)
 
     @adm.get("/workspaces")
