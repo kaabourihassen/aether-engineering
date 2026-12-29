@@ -268,7 +268,9 @@ export class QaPolicy implements OnModuleInit {
     const criteria = await tx.select({ id: acceptanceCriteria.id }).from(acceptanceCriteria).where(eq(acceptanceCriteria.taskId, run.taskId));
     const verifiedRun = (id: string) => {
       const tr = evidence.get(id);
-      return !!tr && tr.exitCode === 0 && !tr.timedOut && !tr.dirty && !tr.scriptsChanged;
+      // IN-148: a notApplicable run ran no command, so it shows nothing about a criterion.
+      const notApplicable = (tr?.record as { notApplicable?: unknown } | undefined)?.notApplicable === true;
+      return !!tr && tr.exitCode === 0 && !tr.timedOut && !tr.dirty && !tr.scriptsChanged && !notApplicable;
     };
     const allCriteriaVerified = criteria.every((c) => report.scenarios.some((s) => s.criterionId === c.id && s.status === 'pass' && verifiedRun(s.testRunId)));
     const [pr] = await tx.select().from(pullRequests).where(eq(pullRequests.id, pinned.id)).for('update');

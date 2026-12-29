@@ -150,6 +150,7 @@ export class PullRequestsService implements OnModuleInit {
           id: r.id, suite: r.suite, headSha: r.headSha, exitCode: r.exitCode ?? -1, passed: r.passed ?? 0, failed: r.failed ?? 0, skipped: r.skipped ?? 0,
           dirty: r.dirty, timedOut: r.timedOut, scriptsChanged: r.scriptsChanged, freshInstall: r.freshInstall,
           scriptsCreated: (r.record as { scriptsCreated?: unknown }).scriptsCreated === true,
+          notApplicable: (r.record as { notApplicable?: unknown }).notApplicable === true,
         })),
       });
       const title = prTitle(task);

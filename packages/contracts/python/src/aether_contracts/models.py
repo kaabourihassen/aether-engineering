@@ -164,9 +164,19 @@ class ExecutionSuite(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         populate_by_name=True,
+        regex_engine="python-re",
     )
     argv: Annotated[list[ArgvItem], Field(max_length=100, min_length=1)]
     timeout_sec: Annotated[int | None, Field(alias="timeoutSec", ge=1, le=3600)] = None
+    requires: Annotated[
+        str | None,
+        Field(
+            description="IN-148: a repository-relative file the suite applies to. At a head without it the executor runs the fresh tree and install but not the suite, and records a notApplicable run (a Python service's pyproject.toml before the task that creates it lands, say).",
+            max_length=500,
+            min_length=1,
+            pattern="^(?!/)(?!(.*/)?\\.\\.(/|$))[A-Za-z0-9._/-]+$",
+        ),
+    ] = None
 
 
 class EgressAllowlistItem(RootModel[str]):
@@ -633,6 +643,13 @@ class TestRunRecord(BaseModel):
         Field(
             alias="scriptsCreated",
             description="IN-135: the base has no package.json and HEAD's has scripts: this branch defines the suite's command, which reviewers must read. Absent on older records (false).",
+        ),
+    ] = None
+    not_applicable: Annotated[
+        bool | None,
+        Field(
+            alias="notApplicable",
+            description="IN-148: the suite's `requires` file is not in this head, so its command was not run (the fresh tree and install were). It satisfies a green-suites check; it is never evidence that a criterion holds.",
         ),
     ] = None
     fresh_install: Annotated[

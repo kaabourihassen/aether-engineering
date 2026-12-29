@@ -14,6 +14,7 @@ import json
 import logging
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -192,6 +193,15 @@ async def _committed_any(git: WorkspaceGit, workspace_id: str, commits: tuple[st
     return False
 
 
+@dataclass(frozen=True)
+class SuiteResult:
+    exit_code: int
+    timed_out: bool
+    duration_ms: int
+    stdout: str  # artifact sha256
+    stderr: str
+
+
 async def run_suite_record(
     *,
     git: WorkspaceGit,
@@ -218,9 +228,26 @@ async def run_suite_record(
     argv = [a.root for a in suite.argv]
     decision = Decision(argv=argv, timeout_s=suite.timeout_sec or PHASE_TIMEOUTS["test"], shell_text=None)
     started = datetime.now(UTC)
-    result = await sandbox.run(
-        workspace_id, run_id, decision, phase="test", cwd=None, profile=profile, project_id=project_id, active=active
-    )
+    requires = getattr(suite.requires, "root", suite.requires)
+    # IN-148: the suite applies to a file this head does not have; nothing to run, and the record says so.
+    not_applicable = bool(requires) and await git.show(workspace_id, head0, str(requires)) is None
+    if not_applicable:
+        note = f"not applicable: {requires} is not in {head0}, so `{' '.join(argv)}` was not run\n".encode()
+        result = SuiteResult(0, False, 0, artifacts.put(note), artifacts.put(b""))
+    else:
+        ran = await sandbox.run(
+            workspace_id,
+            run_id,
+            decision,
+            phase="test",
+            cwd=None,
+            profile=profile,
+            project_id=project_id,
+            active=active,
+        )
+        result = SuiteResult(
+            ran.exit_code, ran.timed_out, ran.duration_ms, str(ran.artifacts.stdout), str(ran.artifacts.stderr)
+        )
     head1, dirty1 = await git.head(workspace_id), await git.is_dirty(workspace_id)
     base_manifest = await git.show(workspace_id, base, "package.json")
     head_manifest = await git.show(workspace_id, head0, "package.json")
@@ -250,11 +277,12 @@ async def run_suite_record(
         "durationMs": result.duration_ms,
         "exitCode": result.exit_code,
         "timedOut": result.timed_out,
+        **({"notApplicable": True} if not_applicable else {}),
         "dirty": dirty0 or dirty1 or head0 != head1,
         "scriptsChanged": changed,
         "scriptsCreated": created,
         "freshInstall": fresh,
-        "artifacts": {"stdout": ref(str(result.artifacts.stdout)), "stderr": ref(str(result.artifacts.stderr))},
+        "artifacts": {"stdout": ref(result.stdout), "stderr": ref(result.stderr)},
     }
     record[SIGNATURE_FIELD] = sign(key, record)
     return record

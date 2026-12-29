@@ -158,6 +158,15 @@ describe('QA runs (IN-95, IN-96)', () => {
     expect((await taskRow(task.id)).blocked_reason).toContain('QA_NEEDS_DECISION');
   });
 
+  it('PASSED citing a notApplicable run (a suite whose required file is absent) is not verified → QA_REFUSED (IN-148)', async () => {
+    const { task, pr, qaRun, workspace, criterionId } = await approvedTask();
+    const token = await claim(h.t, qaRun.id);
+    const tr = await h.testRun(workspace.id, 'unit', H, 0, qaRun.id);
+    await q(`UPDATE test_runs SET record = '{"notApplicable": true}' WHERE id = $1`, [tr]);
+    await finishQa(qaRun.id, token, qaOutput(pr.id, { scenarios: [scenario(criterionId, tr)] }));
+    expect((await runsOf(task.id, 'qa'))[0]).toMatchObject({ status: 'FAILED', error: { code: 'QA_REFUSED' } });
+  });
+
   it("QA's input carries the project's approved architecture decisions (IN-145)", async () => {
     const { qaRun } = await approvedTask();
     expect(qaRun.input).toHaveProperty('approvedArchitectureDecisions');

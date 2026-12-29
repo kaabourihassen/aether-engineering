@@ -1206,6 +1206,10 @@ export interface Problem {
 export interface ExecutionSuite {
   argv: Argv;
   timeoutSec?: number;
+  /**
+   * IN-148: a repository-relative file the suite applies to. At a head without it the executor runs the fresh tree and install but not the suite, and records a notApplicable run (a Python service's pyproject.toml before the task that creates it lands, say).
+   */
+  requires?: string;
 }
 /**
  * Per-repository execution profile (doc 08 repositories.execution_profile, doc 11 §4).
@@ -1637,6 +1641,10 @@ export interface TestRunRecord {
    * IN-135: the base has no package.json and HEAD's has scripts: this branch defines the suite's command, which reviewers must read. Absent on older records (false).
    */
   scriptsCreated?: boolean;
+  /**
+   * IN-148: the suite's `requires` file is not in this head, so its command was not run (the fresh tree and install were). It satisfies a green-suites check; it is never evidence that a criterion holds.
+   */
+  notApplicable?: boolean;
   /**
    * The gitignored files were removed and the profile's install exited 0 in this call, before the suite: a tampered node_modules (or any ignored file) cannot have shaped the result.
    */
