@@ -1,12 +1,12 @@
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import type { Tx } from '../database/database.module.js';
 import { pullRequests, reviewFindings, tasks } from '../database/schema.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
 import { latestReview } from './reviews.repo.js';
 import { MAX_COMMENT_ROUNDS } from '../workflow/task-state-machine.js';
-import { latestSecurityReview, openBlockingSecurityFindings, openSecurityFindings } from './security.repo.js';
+import { COMMENT_SEVERITIES, latestSecurityReview, openBlockingSecurityFindings, openSecurityFindings } from './security.repo.js';
 
 /**
  * M5c (IN-105; doc 12 T8, T9; doc 05 §4 "in parallel with the reviewer"): the code review and, when the head needs
@@ -42,6 +42,6 @@ async function openFindings(tx: Tx, reviewId: string): Promise<number> {
   const [row] = await tx
     .select({ n: sql<number>`count(*)::int` })
     .from(reviewFindings)
-    .where(and(eq(reviewFindings.reviewId, reviewId), eq(reviewFindings.status, 'open')));
+    .where(and(eq(reviewFindings.reviewId, reviewId), eq(reviewFindings.status, 'open'), inArray(reviewFindings.severity, [...COMMENT_SEVERITIES])));
   return row?.n ?? 0;
 }

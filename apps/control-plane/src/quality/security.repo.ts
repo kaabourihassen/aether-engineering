@@ -15,12 +15,18 @@ export async function latestSecurityReview(tx: Tx, taskId: string, headSha: stri
 }
 
 /** Doc 05 §5.9: the review's open CRITICAL/HIGH findings. Only a human status change closes one (IN-104). */
-/** IN-140: every open finding of a security review, whatever its severity (the comments to resolve). */
+/**
+ * IN-142 (PO decision 2026-12-29): the severities a comment round (T9C) resolves. LOW and NIT comments go on to the
+ * PO's merge approval without one: resolving them added code that drew new LOW comments, round after round.
+ */
+export const COMMENT_SEVERITIES = ['CRITICAL', 'HIGH', 'MEDIUM'] as const;
+
+/** IN-140, IN-142: a security review's open findings of MEDIUM and above (the comments to resolve). */
 export async function openSecurityFindings(tx: Tx, reviewId: string): Promise<number> {
   const [row] = await tx
     .select({ n: sql<number>`count(*)::int` })
     .from(securityFindings)
-    .where(and(eq(securityFindings.reviewId, reviewId), eq(securityFindings.status, 'open')));
+    .where(and(eq(securityFindings.reviewId, reviewId), eq(securityFindings.status, 'open'), inArray(securityFindings.severity, [...COMMENT_SEVERITIES])));
   return row?.n ?? 0;
 }
 
