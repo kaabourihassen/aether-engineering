@@ -30,7 +30,7 @@ const CreateTaskBody = z.object({
 });
 const BoardQuery = z.object({ status: STATUS.optional(), kind: KIND.optional(), role: ROLE.optional(), parent: z.string().uuid().optional(), q: z.string().max(200).optional() });
 const TransitionBody = z.object({ to: STATUS, reason: z.string().max(2000).optional(), approvalId: z.string().uuid().optional() });
-const RESUMES_DEVELOPER: readonly string[] = ['ASSIGNED', 'IN_PROGRESS'];
+const RESUMES_DEVELOPER: readonly string[] = ['ASSIGNED', 'IN_PROGRESS', 'CHANGES_REQUESTED'];
 const DependencyBody = z.object({ dependsOnId: z.string().uuid() });
 const uuid = new ParseUUIDPipe();
 

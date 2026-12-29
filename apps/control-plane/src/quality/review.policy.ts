@@ -78,6 +78,11 @@ export class ReviewPolicy implements OnModuleInit, OnApplicationBootstrap {
       if (from === 'BLOCKED' && REVIEWABLE.includes(task.status)) {
         await this.outbox.enqueue(tx, { type: REVIEW_EFFECT, destination: `workflow:${REVIEW_EFFECT}`, payload: { taskId: task.id } });
       }
+      // IN-144: the PO lifting an escalation (T22 back to CHANGES_REQUESTED, review cycles reset) sends the changes
+      // back to the developer, as T9 would have (T11).
+      if (from === 'BLOCKED' && task.status === 'CHANGES_REQUESTED') {
+        await this.outbox.enqueue(tx, { type: 'workflow.changes_requested', destination: 'workflow:workflow.changes_requested', payload: { taskId: task.id } });
+      }
     });
     this.hooks.onRunClaimed((tx, run) => this.onClaimed(tx, run));
     this.hooks.onRunCompleting((tx, run, result) => this.onCompleting(tx, run, result));

@@ -317,6 +317,33 @@ describe('change cycles (IN-90)', () => {
     expect(await taskRow(task.id)).toMatchObject({ status: 'BLOCKED', blocked_reason: 'ESCALATED' });
     expect(await q("SELECT 1 FROM agent_runs WHERE task_id = $1 AND purpose = 'implementation'", [task.id])).toHaveLength(3);
   });
+
+  it('the PO lifting the escalation sends the changes back to the developer with fresh review cycles (IN-144)', async () => {
+    const { task, pr, run, workspace } = await underReview();
+    let review = run;
+    for (let cycle = 1; cycle <= 3; cycle++) {
+      const head = cycle === 1 ? H : sha(cycle);
+      await finishReview(review.id, reportFor(pr.id, { headSha: head, outcome: 'CHANGES_REQUESTED', findings: [HIGH] }));
+      await h.relay();
+      if (cycle === 3) break;
+      await finishDev(task.id, workspace.id, sha(cycle + 1));
+      await deliver();
+      await deliver();
+      review = (await reviewRuns(task.id))[cycle]!;
+    }
+    const escalated = await taskRow(task.id);
+    expect(escalated).toMatchObject({ status: 'BLOCKED', blocked_reason: 'ESCALATED' });
+    const [approval] = await q<{ id: string }>(
+      `INSERT INTO approvals (id, project_id, kind, subject_type, subject_id, summary, details, status, requested_by, decided_by, decided_at, mfa_verified)
+       SELECT gen_random_uuid(), project_id, 'resume_escalated', 'task', id, 'resume', '{}', 'approved', '{"type":"system","component":"test"}', $2, now(), true FROM tasks WHERE id = $1 RETURNING id`,
+      [task.id, (h.po as { userId: string }).userId],
+    );
+    await h.t.app.get(WorkflowService).transition({ taskId: task.id, to: 'CHANGES_REQUESTED', actor: h.po, expectedVersion: escalated.version, approvalId: approval!.id, reason: 'accept AC-2; add a root build script' });
+    await h.relay();
+    const after = await q<{ status: string; review_cycles: number }>('SELECT status, review_cycles FROM tasks WHERE id = $1', [task.id]);
+    expect(after[0]).toMatchObject({ status: 'IN_PROGRESS', review_cycles: 0 });
+    expect(await q("SELECT 1 FROM agent_runs WHERE task_id = $1 AND purpose = 'implementation' AND status = 'QUEUED'", [task.id])).toHaveLength(1);
+  });
 });
 
 describe('posting reviews (IN-91)', () => {
