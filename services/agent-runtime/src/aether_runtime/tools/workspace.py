@@ -48,7 +48,14 @@ TOOLS: tuple[_Tool, ...] = (
     _Tool(
         "ws_write_file", "ws.write", "files:write", "FilesWriteRequest", "Create or overwrite a file of the worktree."
     ),
-    _Tool("ws_apply_patch", "ws.write", "files:patch", "FilesPatchRequest", "Apply a unified diff to the worktree."),
+    _Tool(
+        "ws_apply_patch",
+        "ws.write",
+        "files:patch",
+        "FilesPatchRequest",
+        "Apply a unified diff to the worktree. It is also how a file is deleted (`deleted file mode 100644`, "
+        "`--- a/<path>`, `+++ /dev/null`, every line removed) or renamed (a delete plus a create); there is no rm.",
+    ),
     _Tool(
         "ws_exec",
         "ws.exec",

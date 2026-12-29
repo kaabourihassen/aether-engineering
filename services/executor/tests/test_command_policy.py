@@ -350,3 +350,28 @@ def test_a_denial_says_what_is_allowed(phase: str, argv: list[str], says: str) -
     with pytest.raises(PolicyDenied) as denied:
         check(argv, phase, profile(), SCRIPTS, None)
     assert says in str(denied.value)
+
+
+# IN-156 (LW-62, 2026-12-29): a refusal names the allowed way to do what the agent tried, so it is not repeated.
+def test_an_install_with_a_package_name_is_pointed_to_the_lock_phase() -> None:
+    with pytest.raises(PolicyDenied) as denied:
+        check(["npm", "install", "mongoose", "-w", "@ledgerwatch/db"], "install", profile(), SCRIPTS, None)
+    detail = str(denied.value)
+    assert "edit the manifest" in detail
+    assert "phase `lock`" in detail
+    assert "`npm install --package-lock-only --ignore-scripts`" in detail
+
+
+@pytest.mark.parametrize("name", ["rm", "mv", "cp", "mkdir", "touch", "rmdir"])
+def test_a_file_changing_command_in_the_tool_phase_names_the_file_tools(name: str) -> None:
+    with pytest.raises(PolicyDenied) as denied:
+        check([name, "packages/db/src/index.test.ts"], "tool", profile(), SCRIPTS, None)
+    detail = str(denied.value)
+    assert "ws_write_file" in detail and "ws_apply_patch" in detail
+    assert "deleted file mode" in detail
+
+
+def test_npx_of_a_tool_phase_program_is_told_to_run_it_directly() -> None:
+    with pytest.raises(PolicyDenied) as denied:
+        check(["npx", "eslint", "packages/db"], "tool", profile(), SCRIPTS, None)
+    assert "`eslint packages/db`" in str(denied.value)

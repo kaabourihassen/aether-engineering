@@ -159,7 +159,12 @@ def _check_install(argv: list[str], profile: ExecutionProfile) -> None:
             raise _deny(f"install command {install!r} is not lockfile-respecting")
     if argv not in installs:
         listed = " or ".join(f"`{' '.join(i)}`" for i in installs)
-        raise _deny(f"the install phase runs exactly the profile's install commands: {listed}")
+        tools = {install[0] for install in installs}
+        locks = " or ".join(f"`{' '.join(c)}`" for c in LOCK_COMMANDS if c[0] in tools)
+        # IN-156: an agent adding a package (`npm install mongoose`) is told how a dependency is added here.
+        how = f"; to add or change a dependency, edit the manifest, run phase `lock` with {locks}, then this phase"
+        how = how if locks else ""
+        raise _deny(f"the install phase runs exactly the profile's install commands: {listed}{how}")
 
 
 def _lock_commands(profile: ExecutionProfile) -> set[tuple[str, ...]]:
@@ -225,9 +230,24 @@ def _check_test_or_build(name: str, argv: list[str], phase: str, scripts: Mappin
 RUNS_IN_BUILD_OR_TEST = frozenset({"node", "npx", "python", "python3", *PACKAGE_MANAGERS})
 
 
+# IN-156: commands that change files; the worktree changes only through the file tools.
+FILE_CHANGERS = frozenset({"rm", "rmdir", "mv", "cp", "mkdir", "touch", "ln", "chmod", "tee", "truncate"})
+
+
 def _check_tool(name: str, argv: list[str]) -> None:
     if name in VERSION_PROBES and argv[1:] in VERSION_FLAGS:
         return
+    if name == "npx" and len(argv) > 1 and argv[1] in TOOLS:
+        raise _deny(
+            f"`npx {argv[1]}` is not allowed in the tool phase: run `{' '.join(argv[1:])}` directly in phase `tool`, "
+            "or `npx` in phase `build` or `test`"
+        )
+    if name in FILE_CHANGERS:
+        raise _deny(
+            f"{name!r} is not allowed: files change only through ws_write_file (create or overwrite) and "
+            "ws_apply_patch (a unified diff; to delete a file, a diff with `deleted file mode 100644`, `--- a/<path>`, "
+            "`+++ /dev/null` and every line removed; a rename is a delete plus a create)"
+        )
     if name not in TOOLS:
         if name in RUNS_IN_BUILD_OR_TEST:
             raise _deny(

@@ -158,6 +158,17 @@ async def test_search_stops_at_max_results(ws: tuple[WorkspaceFiles, str, Path])
         await files.search(wid, "(unclosed", max_results=10)
 
 
+async def test_a_patch_deletes_a_file_as_the_tool_phase_refusal_says(ws: tuple[WorkspaceFiles, str, Path]) -> None:
+    """IN-156: the `rm` refusal sends agents here; the diff it describes removes the file."""
+    files, wid, path = ws
+    gone = (
+        "diff --git a/README.md b/README.md\ndeleted file mode 100644\n--- a/README.md\n+++ /dev/null\n"
+        "@@ -1 +0,0 @@\n-# hello\n"
+    )
+    assert (await files.patch(wid, gone)).files_changed == ["README.md"]
+    assert not (path / "README.md").exists()
+
+
 async def test_patch_applies_and_refuses_escapes(ws: tuple[WorkspaceFiles, str, Path]) -> None:
     files, wid, path = ws
     good = "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1,2 @@\n # hello\n+more\n"
