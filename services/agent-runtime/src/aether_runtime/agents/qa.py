@@ -30,6 +30,12 @@ class QaAgent(DeveloperAgent):
     def missing(self, status: dict[str, Any], records: list[dict[str, Any]], suites: list[str]) -> list[str]:
         return []
 
+    def report_gaps(self, ctx: RunContext, report: dict[str, Any]) -> list[str]:
+        criteria = [c for c in ctx.input.get("criteria") or [] if isinstance(c, dict) and c.get("id")]
+        covered = {s.get("criterionId") for s in report.get("scenarios") or [] if isinstance(s, dict)}
+        left = [str(c.get("ref") or c["id"]) for c in criteria if c["id"] not in covered]
+        return [f"no scenario for {', '.join(left)}: give each criterion at least one scenario"] if left else []
+
     def finish(
         self, ctx: RunContext, report: dict[str, Any], verified: dict[str, Any], records: list[dict[str, Any]]
     ) -> dict[str, Any]:

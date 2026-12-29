@@ -63,6 +63,13 @@ class DeveloperAgent(LlmAgent):
     def missing(self, status: dict[str, Any], records: list[dict[str, Any]], suites: list[str]) -> list[str]:
         return missing_evidence(status, records, suites)
 
+    def report_gaps(self, ctx: RunContext, report: dict[str, Any]) -> list[str]:
+        """IN-145: what the report leaves out that the platform would refuse; asked for once more before it is sent."""
+        return []
+
+    def _again(self, gaps: list[str]) -> str:
+        return "Your report is incomplete: " + "; ".join(gaps) + ". " + self.final_prompt
+
     def finish(
         self, ctx: RunContext, report: dict[str, Any], verified: dict[str, Any], records: list[dict[str, Any]]
     ) -> dict[str, Any]:
@@ -149,6 +156,10 @@ class DeveloperAgent(LlmAgent):
             report = await self.complete(
                 ctx, self.final_prompt, extra_system=memory, history=state["messages"], tools=specs
             )
+            if gaps := self.report_gaps(ctx, report):
+                report = await self.complete(
+                    ctx, self._again(gaps), extra_system=memory, history=state["messages"], tools=specs
+                )
             return self.finish(ctx, report, state["verified"] or {}, state["suite_records"])
 
         if isinstance(self._model, ToolSessionClient):
@@ -222,13 +233,19 @@ class DeveloperAgent(LlmAgent):
                 )
             assert verified is not None
             ctx.check()
-            final = await self._session_turn(ctx, session, self.final_prompt, output_schema=report_schema)
-            handler.raise_if_stopped(final.stopped)
-        report = final.structured if isinstance(final.structured, dict) else _parse_object(final.text)
-        try:
-            jsonschema.Draft202012Validator(report_schema).validate(report)
-        except jsonschema.ValidationError as e:
-            raise AgentError("failed", "OUTPUT_SCHEMA_VIOLATION", "REPORT_INVALID", e.message[:4000]) from e
+            prompt = self.final_prompt
+            for ask in range(2):
+                final = await self._session_turn(ctx, session, prompt, output_schema=report_schema)
+                handler.raise_if_stopped(final.stopped)
+                report = final.structured if isinstance(final.structured, dict) else _parse_object(final.text)
+                try:
+                    jsonschema.Draft202012Validator(report_schema).validate(report)
+                except jsonschema.ValidationError as e:
+                    raise AgentError("failed", "OUTPUT_SCHEMA_VIOLATION", "REPORT_INVALID", e.message[:4000]) from e
+                gaps = self.report_gaps(ctx, report)
+                if not gaps or ask:
+                    break
+                prompt = self._again(gaps)
         return self.finish(ctx, report, verified, handler.records)
 
     async def _session_turn(
