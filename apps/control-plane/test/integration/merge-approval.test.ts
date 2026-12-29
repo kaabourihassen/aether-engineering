@@ -1,5 +1,6 @@
 import { totp } from '../../src/auth/totp.js';
 import { PullRequestMergeService } from '../../src/github/pull-request-merge.service.js';
+import { EscalationApprovalPolicy } from '../../src/quality/escalation-approval.policy.js';
 import { type PrSnapshot, PullRequestSyncService } from '../../src/github/pull-request-sync.service.js';
 import { WorkflowHooks } from '../../src/workflow/policy-hooks.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
@@ -184,6 +185,40 @@ describe('deciding a merge approval (IN-108; M5 AC 6)', () => {
     } finally {
       h.answerUpdateBase(null);
     }
+  });
+
+  it('an escalated task gets a resume_escalated approval; approving it with a note lifts the block with fresh cycles (IN-150)', async () => {
+    const f = await awaitingApproval();
+    await q(`UPDATE tasks SET status = 'BLOCKED', status_before_block = 'CHANGES_REQUESTED', blocked_reason = 'ESCALATED', review_cycles = 3 WHERE id = $1`, [f.task.id]);
+    const policy = h.t.app.get(EscalationApprovalPolicy);
+    await policy.catchUp();
+    await policy.catchUp(); // a second start asks no second time
+    const pending = await q<{ id: string; summary: string; status: string }>(
+      "SELECT id, summary, status FROM approvals WHERE subject_id = $1 AND kind = 'resume_escalated'", [f.task.id]);
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({ status: 'pending', summary: expect.stringContaining('Resume') });
+    const res = await approve(pending[0]!.id).then(async () => {
+      return decide(pending[0]!.id, 'approve', { totpCode: totp(secret), note: 'x' });
+    });
+    expect(res.status).toBe(409); // already decided by the first call
+    await h.relay();
+    await h.relay(); // the resume effect, then T11's
+    const after = await taskRow(f.task.id);
+    expect(after).toMatchObject({ status: 'IN_PROGRESS', review_cycles: 0 });
+  });
+
+  it('approving a resume_escalated approval with a note gives the developer the note (IN-150)', async () => {
+    const f = await awaitingApproval();
+    await q(`UPDATE tasks SET status = 'BLOCKED', status_before_block = 'CHANGES_REQUESTED', blocked_reason = 'ESCALATED', review_cycles = 3 WHERE id = $1`, [f.task.id]);
+    await h.t.app.get(EscalationApprovalPolicy).catchUp();
+    const [a] = await q<{ id: string }>("SELECT id FROM approvals WHERE subject_id = $1 AND kind = 'resume_escalated'", [f.task.id]);
+    await enrolled();
+    expect((await decide(a!.id, 'approve', { totpCode: totp(secret), note: 'AC-2 accepted; add a root build script' })).status).toBe(200);
+    await h.relay();
+    await h.relay();
+    expect((await taskRow(f.task.id)).status).toBe('IN_PROGRESS');
+    const dev = await runsOf(f.task.id, 'implementation');
+    expect(dev.at(-1)!.input).toMatchObject({ productOwnerNotes: [expect.objectContaining({ note: 'AC-2 accepted; add a root build script', fromStatus: 'BLOCKED' })] });
   });
 
   it('GitHub merging the approved SHA → MERGED (T17, with the approval as evidence), then DONE', async () => {
