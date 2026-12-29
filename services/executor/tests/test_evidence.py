@@ -35,6 +35,30 @@ def test_tampering_any_field_breaks_the_signature() -> None:
     assert sign(b"other-key", record) != record["executorSignature"]
 
 
+def test_scripts_changed_counts_only_what_the_suite_runs() -> None:
+    """IN-151 (PO decision 2026-12-29, LW-58): a new root `build` script does not touch `npm test`; evidence stands."""
+    base = b'{"scripts": {"lint": "eslint .", "test": "vitest run"}}'
+    build = b'{"scripts": {"lint": "eslint .", "test": "vitest run", "build": "npm run build --workspaces"}}'
+    assert scripts_changed(base, build, ["npm", "test"]) is False
+    assert scripts_changed(base, build, ["npm", "run", "lint"]) is False
+    assert scripts_changed(base, build, ["uv", "run", "pytest"]) is False
+    # the suite's own script, its pre/post hooks, scripts it calls, and install lifecycle scripts still count
+    assert scripts_changed(base, b'{"scripts": {"lint": "eslint .", "test": "exit 0"}}', ["npm", "test"]) is True
+    pretest = b'{"scripts": {"lint": "eslint .", "test": "vitest run", "pretest": "x"}}'
+    assert scripts_changed(base, pretest, ["npm", "test"]) is True
+    calls = b'{"scripts": {"lint": "eslint .", "test": "npm run lint && vitest run"}}'
+    called = b'{"scripts": {"lint": "exit 0", "test": "npm run lint && vitest run"}}'
+    assert scripts_changed(calls, called, ["npm", "test"]) is True
+    globbed = b'{"scripts": {"check:a": "a", "test": "run-s check:*"}}'
+    matched = b'{"scripts": {"check:a": "a", "check:b": "exit 1", "test": "run-s check:*"}}'
+    assert scripts_changed(globbed, matched, ["npm", "t"]) is True
+    lifecycle = b'{"scripts": {"lint": "eslint .", "test": "vitest run", "postinstall": "x"}}'
+    assert scripts_changed(base, lifecycle, ["uv", "run", "pytest"]) is True
+    assert scripts_changed(base, build, ["pnpm", "run", "build"]) is True
+    # no argv keeps the strict whole-scripts comparison
+    assert scripts_changed(base, build) is True
+
+
 def test_scripts_changed() -> None:
     base = b'{"scripts": {"test": "node --test"}}'
     assert scripts_changed(base, base) is False
