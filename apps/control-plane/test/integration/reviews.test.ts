@@ -316,6 +316,8 @@ describe('change cycles (IN-90)', () => {
     }
     expect(await taskRow(task.id)).toMatchObject({ status: 'BLOCKED', blocked_reason: 'ESCALATED' });
     expect(await q("SELECT 1 FROM agent_runs WHERE task_id = $1 AND purpose = 'implementation'", [task.id])).toHaveLength(3);
+    // IN-150: the escalation asks the PO, who resumes it by approving with TOTP.
+    expect(await q("SELECT 1 FROM approvals WHERE subject_id = $1 AND kind = 'resume_escalated' AND status = 'pending'", [task.id])).toHaveLength(1);
   });
 
   it('the PO lifting the escalation sends the changes back to the developer with fresh review cycles (IN-144)', async () => {
