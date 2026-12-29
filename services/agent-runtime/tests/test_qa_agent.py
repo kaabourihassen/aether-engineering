@@ -174,3 +174,27 @@ async def test_asked_once_only_then_the_report_goes_to_the_platform() -> None:
     out = await agent.run(ctx)
     assert [s["criterionId"] for s in out["scenarios"]] == [CRIT]
     assert len(client.prompts) == 3
+
+
+async def test_a_mistyped_criterion_id_is_mapped_by_the_ref_its_scenario_names() -> None:
+    """IN-147: LW-57's QA wrote AC-1's id as '01a2bce7-72a6-778f-b96a-c08a' every time; the name said 'AC-1 ...'."""
+    report = qa_report()
+    report["scenarios"] = [
+        {**report["scenarios"][0], "criterionId": CRIT[:-6], "name": "AC1 says bye"},
+        {**report["scenarios"][0], "criterionId": "AC2", "name": "wave"},
+    ]
+    client = FakeSessionClient([{"calls": [SUITE]}, {"structured": report}])
+    agent, ctx, _, _ = setup(client)
+    two_criteria(ctx)
+    out = await agent.run(ctx)
+    assert [s["criterionId"] for s in out["scenarios"]] == [CRIT, CRIT2]
+    assert len(client.prompts) == 2  # nothing left out, so nothing asked again
+
+
+async def test_an_unknown_id_with_no_single_ref_in_its_name_is_left_as_it_is() -> None:
+    report = qa_report()
+    report["scenarios"] = [{**report["scenarios"][0], "criterionId": "nope", "name": "both AC1 and AC2"}]
+    agent, ctx, _, _ = setup(FakeSessionClient([{"calls": [SUITE]}, {"structured": report}, {"structured": report}]))
+    two_criteria(ctx)
+    out = await agent.run(ctx)
+    assert [s["criterionId"] for s in out["scenarios"]] == ["nope"]

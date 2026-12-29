@@ -7,6 +7,7 @@ are the run input's. Whether the report is evidenced is the control plane's deci
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from aether_runtime.agents.base import RunContext
@@ -32,6 +33,7 @@ class QaAgent(DeveloperAgent):
 
     def report_gaps(self, ctx: RunContext, report: dict[str, Any]) -> list[str]:
         criteria = [c for c in ctx.input.get("criteria") or [] if isinstance(c, dict) and c.get("id")]
+        _map_criterion_ids(report, criteria)
         covered = {s.get("criterionId") for s in report.get("scenarios") or [] if isinstance(s, dict)}
         left = [str(c.get("ref") or c["id"]) for c in criteria if c["id"] not in covered]
         return [f"no scenario for {', '.join(left)}: give each criterion at least one scenario"] if left else []
@@ -48,3 +50,20 @@ class QaAgent(DeveloperAgent):
                 if isinstance(bug, dict):
                     bug["headSha"] = head
         return report
+
+
+def _map_criterion_ids(report: dict[str, Any], criteria: list[dict[str, Any]]) -> None:
+    """IN-147: a scenario whose criterionId is no criterion's, but which is a ref or whose name starts with exactly one
+    criterion's ref ("AC-1 ..."), is that criterion's: models mistype long ids, never the ref they name."""
+    ids = {str(c["id"]) for c in criteria}
+    refs = {str(c["ref"]): str(c["id"]) for c in criteria if c.get("ref")}
+    for sc in report.get("scenarios") or []:
+        if not isinstance(sc, dict) or str(sc.get("criterionId")) in ids:
+            continue
+        if str(sc.get("criterionId")) in refs:
+            sc["criterionId"] = refs[str(sc["criterionId"])]
+            continue
+        name = str(sc.get("name", ""))
+        named = [i for r, i in refs.items() if re.match(re.escape(r) + r"(?![\w-])", name)]
+        if len(named) == 1:
+            sc["criterionId"] = named[0]
