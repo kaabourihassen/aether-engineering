@@ -903,6 +903,26 @@ def test_push_route_needs_the_service_token_and_answers_policy_refusals_as_409(
     assert other.status_code == 404
 
 
+def test_update_base_route_needs_the_service_token_and_reports_an_up_to_date_branch(
+    client: tuple[TestClient, Storage],
+) -> None:
+    """IN-144: git:update-base is an admin route; a branch already on the default branch is left alone."""
+    c, storage = client
+    url = seed_source(storage, "updateme")
+    wid = new_id()
+    assert c.post("/v1/admin/workspaces", json=provision_body(url, wid), headers=ADMIN).status_code == 200
+    body = {"defaultBranch": "main"}
+    assert c.post(f"/v1/admin/workspaces/{wid}/git:update-base", json=body).status_code == 401
+    same = c.post(f"/v1/admin/workspaces/{wid}/git:update-base", json=body, headers=ADMIN)
+    assert same.status_code == 200, same.text
+    assert same.json()["updated"] is False and same.json()["conflict"] is False
+    assert c.post(f"/v1/admin/workspaces/{new_id()}/git:update-base", json=body, headers=ADMIN).status_code == 404
+    assert (
+        c.post(f"/v1/admin/workspaces/{wid}/git:update-base", json={"defaultBranch": "a b"}, headers=ADMIN).status_code
+        == 400
+    )
+
+
 def test_admin_artifact_bytes_by_sha(client: tuple[TestClient, Storage]) -> None:
     """M6c: the control plane downloads a stored (already redacted) artifact by its sha256."""
     from aether_executor.artifacts import ArtifactStore

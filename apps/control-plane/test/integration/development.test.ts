@@ -14,7 +14,7 @@ import { WorkflowService } from '../../src/workflow/workflow.service.js';
 import { WorkspacesService } from '../../src/workspaces/workspaces.service.js';
 import { AgentRegistryService } from '../../src/agents/agent-registry.service.js';
 import { WorkflowHooks } from '../../src/workflow/policy-hooks.js';
-import { bearer, createOwner, type Infra, OWNER, startApp, startInfra, type TestApp, usage } from './harness.js';
+import { bearer, createOwner, type Infra, login, OWNER, startApp, startInfra, type TestApp, usage } from './harness.js';
 import { claim } from './runtime-sim.js';
 
 /**
@@ -25,6 +25,7 @@ interface Seen { method: string; path: string; body: unknown }
 const seen: Seen[] = [];
 const gitState: Record<string, { headSha: string; ahead: number; dirty: boolean } | 'down'> = {};
 let executor: Server;
+let updateAnswer: Record<string, unknown> = { updated: false, conflict: false, conflicts: [], baseSha: 'b'.repeat(40), headSha: 'b'.repeat(40) };
 
 const readBody = (req: IncomingMessage) =>
   new Promise<unknown>((resolve) => {
@@ -58,6 +59,8 @@ beforeAll(async () => {
         if (st === 'down') return json(502, { type: 'about:blank', title: 'Upstream', status: 502, code: 'UPSTREAM_ERROR', detail: 'down' });
         return json(200, { branch: 'aether/x', headSha: st.headSha, baseSha: BASE, ahead: st.ahead, dirty: st.dirty, files: [], truncated: false });
       }
+      const update = /^\/v1\/admin\/workspaces\/([^/]+)\/git:update-base$/.exec(req.url!);
+      if (req.method === 'POST' && update) return json(200, updateAnswer);
       if (req.method === 'DELETE') return json(204);
       const b = body as { workspaceId: string; branch: string };
       return json(200, { workspaceId: b.workspaceId, branch: b.branch, baseSha: BASE, hostPath: `/var/lib/aether/workspaces/${b.workspaceId}` });
@@ -315,6 +318,40 @@ describe('developer runs (IN-64)', () => {
     await t.app.get(WorkflowService).transition({ taskId: task.id, to: 'IN_PROGRESS', actor: po, expectedVersion: blocked.version, reason: 'try again' });
     const runs = await implementationRuns(task.id);
     expect(runs.map((r) => r.status)).toEqual(['NEEDS_HUMAN', 'QUEUED']);
+  });
+
+  it("the PO's unblock first brings the task branch up to date with the default branch, and records it (IN-144)", async () => {
+    const { task } = await readyWorkspaceTask();
+    const [run] = await implementationRuns(task.id);
+    await finish(run!.id, await claim(t, run!.id), 'needs_human');
+    const blocked = await taskRow(task.id);
+    const ws = await workspaceOf(task.id);
+    updateAnswer = { updated: true, conflict: false, conflicts: [], baseSha: 'c'.repeat(40), headSha: 'd'.repeat(40) };
+    const owner = await login(t);
+    const res = await owner.agent.post(`/api/v1/tasks/${task.id}/transitions`).set('x-csrf-token', owner.csrf).set('If-Match', `"${blocked.version}"`)
+      .send({ to: 'IN_PROGRESS', reason: 'the root package.json is on main now' });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const calls = seen.filter((s) => s.path === `/v1/admin/workspaces/${ws.id}/git:update-base`);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.body).toMatchObject({ defaultBranch: 'main' });
+    const [audit] = await q<{ data: Record<string, unknown> }>("SELECT data FROM audit.events WHERE action = 'workspace.base_updated' AND subject_id = $1", [ws.id]);
+    expect(audit?.data).toMatchObject({ taskId: task.id, baseSha: 'c'.repeat(40), headSha: 'd'.repeat(40) });
+    expect((await implementationRuns(task.id)).map((r) => r.status)).toEqual(['NEEDS_HUMAN', 'QUEUED']);
+  });
+
+  it('a conflicting update still unblocks; the conflict is recorded for the developer to see (IN-144)', async () => {
+    const { task } = await readyWorkspaceTask();
+    const [run] = await implementationRuns(task.id);
+    await finish(run!.id, await claim(t, run!.id), 'needs_human');
+    const blocked = await taskRow(task.id);
+    const ws = await workspaceOf(task.id);
+    updateAnswer = { updated: false, conflict: true, conflicts: ['README.md'], baseSha: BASE, headSha: H };
+    const owner = await login(t);
+    const res = await owner.agent.post(`/api/v1/tasks/${task.id}/transitions`).set('x-csrf-token', owner.csrf).set('If-Match', `"${blocked.version}"`).send({ to: 'IN_PROGRESS' });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    const [audit] = await q<{ data: Record<string, unknown> }>("SELECT data FROM audit.events WHERE action = 'workspace.base_update_conflict' AND subject_id = $1", [ws.id]);
+    expect(audit?.data).toMatchObject({ taskId: task.id, conflicts: ['README.md'] });
+    expect((await taskRow(task.id)).status).toBe('IN_PROGRESS');
   });
 
   it('a developer agent disabled after assignment → no run, workflow.activation_skipped audit', async () => {

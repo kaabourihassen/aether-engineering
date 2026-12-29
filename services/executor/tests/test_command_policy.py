@@ -113,6 +113,15 @@ DENIED_CASES: list[tuple[str, list[str], str]] = [
 ]
 
 
+def test_a_missing_script_says_the_root_package_json_is_read_and_how_to_add_one() -> None:
+    """IN-144: `npm run build -w @app/web` with no root build script was refused with no way forward (LW-58)."""
+    with pytest.raises(PolicyDenied) as denied:
+        check(["npm", "run", "build", "-w", "@app/web"], "build", profile(), {"test": "vitest"}, None)
+    detail = str(denied.value)
+    assert "root package.json" in detail
+    assert "--workspaces --if-present" in detail
+
+
 @pytest.mark.parametrize(("phase", "argv", "why"), DENIED_CASES)
 def test_denied(phase: str, argv: list[str], why: str) -> None:
     with pytest.raises(PolicyDenied):

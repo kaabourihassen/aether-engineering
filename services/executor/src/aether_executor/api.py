@@ -42,6 +42,7 @@ from .push import Pusher
 from .sandbox import SandboxManager
 from .scanners import ScannerSet, neutralise_suppressions, run_scanner
 from .storage import Storage, checked_id
+from .update_base import BaseUpdater, UpdateBaseRequest
 from .workspace_git import WorkspaceGit
 from .workspaces import ProvisionJobs, Workspaces
 
@@ -245,6 +246,17 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
         wid = checked_id(workspace_id, "workspaceId")
         async with ctx.mutation(wid):
             return to_wire(await pusher.push(wid, body))
+
+    @adm.post("/workspaces/{workspace_id}/git:update-base")
+    async def admin_update_base(workspace_id: str, body: UpdateBaseRequest) -> dict[str, Any]:
+        """IN-144: merge the default branch into the task branch (a conflict changes nothing and is reported)."""
+        wid = checked_id(workspace_id, "workspaceId")
+        email = ctx.git_ws.commit_email if ctx.git_ws is not None else "aether-bot@users.noreply.aether.local"
+        async with ctx.mutation(wid):
+            result = await BaseUpdater(ctx.storage, ctx.workspaces.git, ctx.workspaces, commit_email=email).update(
+                wid, body
+            )
+        return result.model_dump(mode="json", by_alias=True)
 
     @ws.post("/git:status")
     async def git_status(workspace_id: str, cap: Cap) -> dict[str, Any]:

@@ -19,6 +19,15 @@ export class ExecutorUnavailable extends Error {}
 
 const TIMEOUT_MS = 30_000;
 
+/** IN-144: the executor's answer to git:update-base. */
+export interface BaseUpdate {
+  updated: boolean;
+  conflict: boolean;
+  conflicts: string[];
+  baseSha: string;
+  headSha: string;
+}
+
 /** The control plane's side of the executor admin API (doc 09 `/v1/admin/workspaces`), authenticated by the executor service token. */
 @Injectable()
 export class ExecutorClient {
@@ -44,6 +53,12 @@ export class ExecutorClient {
   async push(workspaceId: string, req: GitPushRequest): Promise<GitPushResult> {
     const res = await this.call('POST', `/v1/admin/workspaces/${encodeURIComponent(workspaceId)}/git:push`, assertContract('GitPushRequest', req), [], 120_000);
     return assertContract('GitPushResult', await res.json());
+  }
+
+  /** IN-144: merge the default branch into the task branch; a conflict changes nothing and is reported. */
+  async updateBase(workspaceId: string, req: { defaultBranch: string; token?: string }): Promise<BaseUpdate> {
+    const res = await this.call('POST', `/v1/admin/workspaces/${encodeURIComponent(workspaceId)}/git:update-base`, req, [], 120_000);
+    return (await res.json()) as BaseUpdate;
   }
 
   /** M6c: a stored artifact's bytes by sha256, or null when the executor's store has none. */

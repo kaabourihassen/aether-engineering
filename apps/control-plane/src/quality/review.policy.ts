@@ -1,8 +1,9 @@
 import { assertContract, type AgentRunResult, ContractViolationError, type ReviewReport } from '@aether/contracts';
-import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, type OnApplicationBootstrap, type OnModuleInit } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { ProblemException } from '../common/problem.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import {
   acceptanceCriteria, type AgentRunRow, agentRuns, agents, projects, pullRequests, type PullRequestRow, repositories, reviewFindings, reviews, securityFindings, type TaskRow, tasks, workspaces,
@@ -21,7 +22,7 @@ import { WorkflowService } from '../workflow/workflow.service.js';
 import { renderReview, renderSecurity } from './review-comment.js';
 import { ReviewGate } from './review-gate.js';
 import { SECURITY_PURPOSE, SecurityPolicy } from './security.policy.js';
-import { insertReview } from './reviews.repo.js';
+import { insertReview, latestReview } from './reviews.repo.js';
 
 export const QUALITY_ACTOR: Actor = { type: 'system', component: 'quality' };
 const PURPOSE = 'review';
@@ -46,11 +47,12 @@ const blocked = (code: string, message: string): { error: RunError } => ({ error
  * - any other final outcome blocks the task.
  */
 @Injectable()
-export class ReviewPolicy implements OnModuleInit {
+export class ReviewPolicy implements OnModuleInit, OnApplicationBootstrap {
   private readonly logger = new Logger(ReviewPolicy.name);
 
   constructor(
     @Inject(DB) private readonly db: Db,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly hooks: WorkflowHooks,
     private readonly runs: RunsService,
     private readonly workflow: WorkflowService,
@@ -76,10 +78,30 @@ export class ReviewPolicy implements OnModuleInit {
       if (from === 'BLOCKED' && REVIEWABLE.includes(task.status)) {
         await this.outbox.enqueue(tx, { type: REVIEW_EFFECT, destination: `workflow:${REVIEW_EFFECT}`, payload: { taskId: task.id } });
       }
+      // IN-144: the PO lifting an escalation (T22 back to CHANGES_REQUESTED, review cycles reset) sends the changes
+      // back to the developer, as T9 would have (T11).
+      if (from === 'BLOCKED' && task.status === 'CHANGES_REQUESTED') {
+        await this.outbox.enqueue(tx, { type: 'workflow.changes_requested', destination: 'workflow:workflow.changes_requested', payload: { taskId: task.id } });
+      }
     });
     this.hooks.onRunClaimed((tx, run) => this.onClaimed(tx, run));
     this.hooks.onRunCompleting((tx, run, result) => this.onCompleting(tx, run, result));
     this.hooks.onRunCompleted((tx, run) => this.onCompleted(tx, run));
+  }
+
+  async onApplicationBootstrap(): Promise<void> {
+    if (!this.config.BACKGROUND_JOBS) return;
+    try {
+      await this.catchUp();
+    } catch (err) {
+      this.logger.warn(`review catch-up failed: ${(err as Error).message}`);
+    }
+  }
+
+  /** IN-144: every task waiting at PR_OPEN gets a review job (one stuck before this release, say); the job is a no-op when nothing is due. */
+  async catchUp(): Promise<void> {
+    const rows = await this.db.select({ id: tasks.id }).from(tasks).where(eq(tasks.status, 'PR_OPEN'));
+    for (const r of rows) await this.queue.add({ kind: 'review', taskId: r.id });
   }
 
   /**
@@ -89,9 +111,12 @@ export class ReviewPolicy implements OnModuleInit {
    */
   async startReview(taskId: string): Promise<AgentRunRow | null> {
     const before = await this.reviewable(this.db, taskId);
-    if (!before) return null;
+    if (!before) {
+      await this.settleReviewed(taskId);
+      return null;
+    }
     const { diff, truncated } = await this.prs.diff(before.pr.id); // outside any transaction (IN-82)
-    return this.db.transaction(async (tx) => {
+    const created = await this.db.transaction(async (tx) => {
       const now = await this.reviewable(tx, taskId, true);
       if (!now) return null;
       // Final review I1: the job for the new head has this job's id and is a no-op while this one runs, so fail
@@ -112,6 +137,32 @@ export class ReviewPolicy implements OnModuleInit {
         },
         QUALITY_ACTOR,
       );
+    });
+    if (!created) await this.settleReviewed(taskId); // e.g. only a security run was needed, or none at all
+    return created;
+  }
+
+  /**
+   * IN-144: a developer who answers a comment round without a new commit comes back to PR_OPEN on a head whose reviews
+   * exist, so no review run starts and nothing claims one (T7). Those reviews stand: T7, then the gate settles them as
+   * it would have (T9C again while comment rounds are left, then T8).
+   */
+  private async settleReviewed(taskId: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const [task] = await tx.select().from(tasks).where(eq(tasks.id, taskId)).for('update');
+      if (task?.status !== 'PR_OPEN') return;
+      const [pr] = await tx.select().from(pullRequests).where(eq(pullRequests.taskId, taskId)).orderBy(desc(pullRequests.createdAt)).limit(1);
+      if (pr?.state !== 'open') return;
+      const code = await latestReview(tx, taskId, 'code');
+      if (!code || code.headSha !== pr.headSha || code.outcome === 'REJECTED') return;
+      const [running] = await tx
+        .select({ id: agentRuns.id })
+        .from(agentRuns)
+        .where(and(eq(agentRuns.taskId, taskId), inArray(agentRuns.purpose, [PURPOSE, SECURITY_PURPOSE]), inArray(agentRuns.status, [...UNFINISHED_RUN])))
+        .limit(1);
+      if (running) return; // its claim or completion moves the task
+      await this.workflow.transition({ taskId, to: 'IN_REVIEW', actor: QUALITY_ACTOR, expectedVersion: task.version, reason: `review ${code.id} of head ${pr.headSha} stands` }, tx);
+      await this.gate.settle(tx, taskId, QUALITY_ACTOR, `review ${code.id}`);
     });
   }
 
@@ -198,7 +249,7 @@ export class ReviewPolicy implements OnModuleInit {
 
   private async input(tx: Tx, task: TaskRow, pr: PullRequestRow): Promise<Record<string, unknown>> {
     const [repo] = await tx
-      .select({ fullName: repositories.fullName, defaultBranch: repositories.defaultBranch })
+      .select({ fullName: repositories.fullName, defaultBranch: repositories.defaultBranch, profile: repositories.executionProfile })
       .from(repositories)
       .where(eq(repositories.id, pr.repositoryId));
     // IN-92: the reviewer reads the developer's worktree (ws.read only); its token names the same workspace (IN-48).
@@ -234,7 +285,11 @@ export class ReviewPolicy implements OnModuleInit {
       // Doc 05 §5.7: the developer's report is context, never evidence.
       developerReport: { unverifiedClaim: true, report: impl?.output ?? null },
       // IN-137: what the executor recorded and signed on this head: the reviewer may rely on it (unlike the report).
-      evidence: { note: 'executor-signed test runs on the PR head; freshInstall: the gitignored files were removed and the profile install ran first', testRuns: ws ? await this.headTestRuns(tx, ws.id, pr.headSha) : [] },
+      evidence: {
+        note: 'executor-signed test runs on the PR head; freshInstall: the gitignored files were removed and `install` (the profile install) ran first',
+        // IN-144: so a reviewer can see what a freshInstall run proves (an `npm ci` that succeeded, say).
+        install: (repo!.profile as { install?: unknown } | null)?.install ?? null,
+        testRuns: ws ? await this.headTestRuns(tx, ws.id, pr.headSha) : [] },
       // IN-137: the Product Owner's decisions on the task.
       productOwnerNotes: await productOwnerNotes(tx, task.id),
       ...(ws ? { workspace: { id: ws.id, branch: ws.branch, baseRef: repo!.defaultBranch } } : {}),
