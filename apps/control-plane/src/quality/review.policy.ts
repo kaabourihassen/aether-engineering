@@ -21,6 +21,7 @@ import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
 import { MAX_COMMENT_ROUNDS } from '../workflow/task-state-machine.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
 import { renderReview, renderSecurity } from './review-comment.js';
+import { PR_BODY_MAX } from './qa.policy.js';
 import { ReviewGate } from './review-gate.js';
 import { SECURITY_PURPOSE, SecurityPolicy } from './security.policy.js';
 import { insertReview, latestReview } from './reviews.repo.js';
@@ -286,7 +287,8 @@ export class ReviewPolicy implements OnModuleInit, OnApplicationBootstrap {
       taskId: task.id,
       title: task.title,
       description: task.description ?? '',
-      pullRequest: { id: pr.id, number: pr.number, headSha: pr.headSha, url: pr.url },
+      // IN-155: the description the platform wrote, which the review may judge (it lists the signed suite results).
+      pullRequest: { id: pr.id, number: pr.number, headSha: pr.headSha, url: pr.url, ...(pr.body ? { body: pr.body.slice(0, PR_BODY_MAX) } : {}) },
       criteria,
       // Doc 05 §5.7: the developer's report is context, never evidence.
       developerReport: { unverifiedClaim: true, report: impl?.output ?? null },

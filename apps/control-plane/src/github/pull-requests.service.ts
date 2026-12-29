@@ -24,7 +24,7 @@ export const GITHUB_SYNC: Actor = { type: 'system', component: 'github-sync' };
 
 /** IN-81: the fields of a pull request the API shows; the GitHub node id, body hash, ETags and security marks stay internal. */
 export function publicPullRequest(pr: PullRequestRow) {
-  const { githubNodeId: _node, bodySha256: _body, etag: _etag, checksEtag: _checks, githubUpdatedAt: _seen, securitySha: _sec, securityReasons: _why, ...rest } = pr;
+  const { githubNodeId: _node, bodySha256: _body, body: _text, etag: _etag, checksEtag: _checks, githubUpdatedAt: _seen, securitySha: _sec, securityReasons: _why, ...rest } = pr;
   return rest;
 }
 
@@ -187,14 +187,14 @@ export class PullRequestsService implements OnModuleInit {
         const values = {
           id: newId(), taskId, repositoryId: repo.id, number: pr.number, githubNodeId: pr.node_id, url: pr.html_url, title: pr.title,
           headBranch: ws.branch, baseBranch: pr.base.ref, headSha: head, baseSha: pr.base.sha, state: 'open' as const, draft: pr.draft ?? false,
-          authorAgentId: author.id, bodySha256: createHash('sha256').update(body).digest('hex'), lastSyncedAt: now,
+          authorAgentId: author.id, bodySha256: createHash('sha256').update(body).digest('hex'), body, lastSyncedAt: now,
         };
         const [saved] = await tx
           .insert(pullRequests)
           .values(values)
           .onConflictDoUpdate({
             target: [pullRequests.repositoryId, pullRequests.number],
-            set: { title: values.title, headSha: moved ?? head, baseSha: values.baseSha, state: 'open', bodySha256: values.bodySha256, lastSyncedAt: now, updatedAt: now },
+            set: { title: values.title, headSha: moved ?? head, baseSha: values.baseSha, state: 'open', bodySha256: values.bodySha256, body, lastSyncedAt: now, updatedAt: now },
           })
           .returning();
         await tx.insert(prCommits).values({ pullRequestId: saved!.id, sha: head, runId: run.id, pushedAt: now }).onConflictDoNothing();

@@ -592,6 +592,8 @@ export const pullRequests = pgTable('pull_requests', {
   draft: boolean('draft').notNull().default(false),
   authorAgentId: uuid('author_agent_id').notNull(),
   bodySha256: text('body_sha256'),
+  /** IN-155: the description the platform wrote (null for pull requests opened before it). */
+  body: text('body'),
   mergedSha: text('merged_sha'),
   mergedByLogin: text('merged_by_login'),
   mergedAt: tz('merged_at'),

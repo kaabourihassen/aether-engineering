@@ -37,6 +37,9 @@ type Ws = { id: string; branch: string };
  *   PASSED → T13, FAILED → T14 (then IN-97's scripted reproduction); a report of a head the PR no longer has is stale;
  * - any other final outcome blocks the task.
  */
+/** IN-155: the most of a PR description an agent's input carries. */
+export const PR_BODY_MAX = 30_000;
+
 @Injectable()
 export class QaPolicy implements OnModuleInit {
   private readonly logger = new Logger(QaPolicy.name);
@@ -216,7 +219,8 @@ export class QaPolicy implements OnModuleInit {
       taskId: task.id,
       title: task.title,
       description: task.description ?? '',
-      pullRequest: { id: pr.id, number: pr.number, headSha: pr.headSha },
+      // IN-155: what the PR's description says (the platform writes it), for criteria about the PR itself.
+      pullRequest: { id: pr.id, number: pr.number, headSha: pr.headSha, ...(pr.body ? { body: pr.body.slice(0, PR_BODY_MAX) } : {}) },
       criteria,
       workspace: { id: ws.id, branch: ws.branch, baseRef: repo!.defaultBranch, suites },
       ...(previousBugs.length ? { previousBugs } : {}),
