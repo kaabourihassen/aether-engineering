@@ -32,7 +32,7 @@ from .files import WorkspaceFiles
 from .git import Git
 from .reconcile import Reconciler
 from .sandbox import SandboxManager
-from .scanners import DEFAULT_RULES, ScannerSet
+from .scanners import DEFAULT_RULES, ScannerSet, refresh_osv_databases
 from .scanners import NAMES as SCANNER_NAMES
 from .settings import Settings, read_secret
 from .storage import Storage
@@ -113,6 +113,18 @@ async def reconcile_loop(reconciler: Reconciler, interval_seconds: float) -> Non
             log.warning("reconciliation pass failed: %s", exc)
 
 
+async def osv_refresh_loop(scanners: ScannerSet, interval_seconds: float) -> None:
+    """IN-152: keeps osv-scanner's cached databases fresh, so a scan never waits for a download."""
+    while True:
+        try:
+            done = await asyncio.to_thread(refresh_osv_databases, scanners)
+            if done:
+                log.info("osv-scanner databases refreshed: %s", ", ".join(done))
+        except Exception as exc:
+            log.warning("osv-scanner database refresh failed: %s", exc)
+        await asyncio.sleep(interval_seconds)
+
+
 async def gc_loop(collector: Collector, interval_seconds: float) -> None:
     while True:
         try:
@@ -173,6 +185,9 @@ def scanner_set(settings: Settings) -> ScannerSet:
         osv_args=tuple(shlex.split(settings.osv_scanner_args)),
         timeout_s=settings.scan_timeout_s,
         names=names,
+        osv_db_dir=Path(settings.osv_db_dir) if settings.osv_db_dir else None,
+        osv_db_max_age_s=settings.osv_db_max_age_s,
+        osv_download_timeout_s=settings.osv_download_timeout_s,
     )
 
 
@@ -221,6 +236,7 @@ def create_app(
         commit_email=settings.commit_email,
     )
     reconciler = Reconciler(storage, git, workspaces, workspace_git, manager, client, token, settings.worker_id)
+    scanner_cfg = scanners or scanner_set(settings)
     ctx = ExecutorContext(
         storage=storage,
         workspaces=workspaces,
@@ -233,7 +249,7 @@ def create_app(
         evidence=EvidenceClient(client, token),
         jobs=ProvisionJobs(workspaces, settings.provision_wait_seconds),
         evidence_key=evidence_key or (read_secret("EVIDENCE_SIGNING_KEY") or "").encode("utf-8") or None,
-        scanners=scanners or scanner_set(settings),
+        scanners=scanner_cfg,
     )
 
     @asynccontextmanager
@@ -249,6 +265,8 @@ def create_app(
             tasks.append(asyncio.create_task(reconcile_loop(reconciler, settings.reconcile_interval_seconds)))
             tasks.append(asyncio.create_task(heartbeat_loop(settings, token, client, manager, guard)))
             tasks.append(asyncio.create_task(gc_loop(collector, settings.gc_interval_seconds)))
+            if "osv-scanner" in scanner_cfg.names:
+                tasks.append(asyncio.create_task(osv_refresh_loop(scanner_cfg, settings.osv_refresh_interval_s)))
             tasks.append(asyncio.create_task(revocations.run_forever(settings.revocation_poll_seconds)))
             if manager is not None:
                 tasks.append(asyncio.create_task(reaper_loop(manager)))

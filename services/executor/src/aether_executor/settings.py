@@ -60,3 +60,8 @@ class Settings(BaseSettings):
         default="--offline-vulnerabilities --download-offline-databases", alias="OSV_SCANNER_ARGS"
     )
     scan_timeout_s: float = Field(default=300.0, alias="SCAN_TIMEOUT_S")
+    # IN-152: osv-scanner's database cache; scans use it offline while every database is younger than the max age.
+    osv_db_dir: str | None = Field(default=None, alias="OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY")
+    osv_db_max_age_s: float = Field(default=24 * 3600, alias="OSV_DB_MAX_AGE_S")
+    osv_download_timeout_s: float = Field(default=900.0, alias="OSV_DOWNLOAD_TIMEOUT_S")
+    osv_refresh_interval_s: float = Field(default=6 * 3600, alias="OSV_REFRESH_INTERVAL_S")

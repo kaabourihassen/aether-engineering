@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import tarfile
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -32,7 +33,20 @@ from .redact import redact
 NAMES: tuple[str, ...] = ("gitleaks", "semgrep", "osv-scanner")
 DEFAULT_RULES = Path(__file__).with_name("semgrep_rules.yml")
 # No project data leaves the host: osv-scanner downloads the advisory databases and matches locally.
-DEFAULT_OSV_ARGS: tuple[str, ...] = ("--offline-vulnerabilities", "--download-offline-databases")
+OSV_DOWNLOAD = "--download-offline-databases"
+DEFAULT_OSV_ARGS: tuple[str, ...] = ("--offline-vulnerabilities", OSV_DOWNLOAD)
+# IN-152: osv-scanner's answer when an ecosystem's database is not cached.
+OSV_NO_DB = b"no offline version of the OSV database"
+# IN-152: a manifest per ecosystem that makes osv-scanner download that ecosystem's database (refresh_osv_databases).
+OSV_REFRESH_MANIFESTS: dict[str, tuple[str, str]] = {
+    "npm": (
+        "package-lock.json",
+        '{"name":"r","lockfileVersion":3,"packages":{"":{"name":"r"},"node_modules/ms":{"version":"2.1.3"}}}',
+    ),
+    "PyPI": ("requirements.txt", "idna==3.7\n"),
+    "Go": ("go.mod", "module r\n\ngo 1.22\n\nrequire golang.org/x/text v0.14.0\n"),
+    "crates.io": ("Cargo.lock", 'version = 3\n\n[[package]]\nname = "smallvec"\nversion = "1.13.2"\n'),
+}
 # Documented "the scan ran" exit codes: semgrep 1 = findings (documented); osv-scanner 1 = vulnerabilities found,
 # 128 = no packages found. gitleaks runs with --exit-code 0.
 OK_EXITS: dict[str, frozenset[int]] = {
@@ -59,6 +73,11 @@ class ScannerSet:
     osv_args: tuple[str, ...] = DEFAULT_OSV_ARGS
     timeout_s: float = 300.0
     names: tuple[str, ...] = NAMES
+    # IN-152: where osv-scanner caches its databases (OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY); with every cached
+    # database younger than osv_db_max_age_s, a scan first runs without downloading.
+    osv_db_dir: Path | None = None
+    osv_db_max_age_s: float = 24 * 3600
+    osv_download_timeout_s: float = 900.0
 
 
 @dataclass
@@ -286,11 +305,23 @@ def run_scanner(name: str, tree: Path, scanners: ScannerSet) -> ScanOutcome:
     if not exe:
         return done("unavailable")
     prefix = scanners.prefixes.get(name, [])
+    argv, timeout = _argv(name, tree, scanners), scanners.timeout_s
     try:
-        proc = subprocess.run(  # noqa: S603 - argv, no shell
-            [exe, *prefix, *_argv(name, tree, scanners)],
-            capture_output=True, timeout=scanners.timeout_s, check=False, cwd=tree, env=_env(),
-        )  # fmt: skip
+        proc = None
+        if name == "osv-scanner" and OSV_DOWNLOAD in argv:
+            timeout = scanners.osv_download_timeout_s
+            if _osv_cache_fresh(scanners):
+                offline = [a for a in argv if a != OSV_DOWNLOAD]
+                proc = subprocess.run(  # noqa: S603 - argv, no shell
+                    [exe, *prefix, *offline],
+                    capture_output=True, timeout=scanners.timeout_s, check=False, cwd=tree, env=_env(),
+                )  # fmt: skip
+                if proc.returncode not in OK_EXITS[name] and OSV_NO_DB in proc.stderr:
+                    proc = None  # an ecosystem this tree needs is not cached yet: download it
+        if proc is None:
+            proc = subprocess.run(  # noqa: S603 - argv, no shell
+                [exe, *prefix, *argv], capture_output=True, timeout=timeout, check=False, cwd=tree, env=_env()
+            )
     except FileNotFoundError:
         return done("unavailable")
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -316,6 +347,45 @@ def run_scanner(name: str, tree: Path, scanners: ScannerSet) -> ScanOutcome:
         findings=findings[:MAX_FINDINGS],
         report=stored,
     )
+
+
+def _osv_databases(scanners: ScannerSet) -> list[Path]:
+    root = scanners.osv_db_dir
+    return sorted(root.glob("osv-scalibr/*/all.zip")) if root is not None and root.is_dir() else []
+
+
+def _osv_cache_fresh(scanners: ScannerSet) -> bool:
+    """IN-152: some database is cached and none is older than the allowed age."""
+    zips = _osv_databases(scanners)
+    now = time.time()
+    return bool(zips) and all(now - z.stat().st_mtime < scanners.osv_db_max_age_s for z in zips)
+
+
+def refresh_osv_databases(scanners: ScannerSet) -> list[str]:
+    """IN-152: downloads again the database of every ecosystem osv-scanner has cached (blocking: call it in a
+    thread), so scans run offline without waiting for a download. Returns the ecosystems refreshed."""
+    exe = scanners.paths.get("osv-scanner")
+    root = scanners.osv_db_dir
+    if not exe or root is None or not (root / "osv-scalibr").is_dir():
+        return []
+    done: list[str] = []
+    for eco in sorted(p.name for p in (root / "osv-scalibr").iterdir() if p.is_dir()):
+        manifest = OSV_REFRESH_MANIFESTS.get(eco)
+        if manifest is None:
+            continue
+        with tempfile.TemporaryDirectory(prefix="osv-refresh-") as tmp:
+            Path(tmp, manifest[0]).write_text(manifest[1], encoding="utf-8")
+            argv = ["scan", "source", "-r", tmp, "--format", "json", "--offline-vulnerabilities", OSV_DOWNLOAD]
+            try:
+                proc = subprocess.run(  # noqa: S603 - argv, no shell
+                    [exe, *scanners.prefixes.get("osv-scanner", []), *argv],
+                    capture_output=True, timeout=scanners.osv_download_timeout_s, check=False, cwd=tmp, env=_env(),
+                )  # fmt: skip
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if proc.returncode in OK_EXITS["osv-scanner"]:
+                done.append(eco)
+    return done
 
 
 def extract_tree(data: bytes, dest: Path) -> None:
