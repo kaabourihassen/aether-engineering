@@ -227,7 +227,7 @@ export class ReviewPolicy implements OnModuleInit {
 
   private async input(tx: Tx, task: TaskRow, pr: PullRequestRow): Promise<Record<string, unknown>> {
     const [repo] = await tx
-      .select({ fullName: repositories.fullName, defaultBranch: repositories.defaultBranch })
+      .select({ fullName: repositories.fullName, defaultBranch: repositories.defaultBranch, profile: repositories.executionProfile })
       .from(repositories)
       .where(eq(repositories.id, pr.repositoryId));
     // IN-92: the reviewer reads the developer's worktree (ws.read only); its token names the same workspace (IN-48).
@@ -263,7 +263,11 @@ export class ReviewPolicy implements OnModuleInit {
       // Doc 05 §5.7: the developer's report is context, never evidence.
       developerReport: { unverifiedClaim: true, report: impl?.output ?? null },
       // IN-137: what the executor recorded and signed on this head: the reviewer may rely on it (unlike the report).
-      evidence: { note: 'executor-signed test runs on the PR head; freshInstall: the gitignored files were removed and the profile install ran first', testRuns: ws ? await this.headTestRuns(tx, ws.id, pr.headSha) : [] },
+      evidence: {
+        note: 'executor-signed test runs on the PR head; freshInstall: the gitignored files were removed and `install` (the profile install) ran first',
+        // IN-144: so a reviewer can see what a freshInstall run proves (an `npm ci` that succeeded, say).
+        install: (repo!.profile as { install?: unknown } | null)?.install ?? null,
+        testRuns: ws ? await this.headTestRuns(tx, ws.id, pr.headSha) : [] },
       // IN-137: the Product Owner's decisions on the task.
       productOwnerNotes: await productOwnerNotes(tx, task.id),
       ...(ws ? { workspace: { id: ws.id, branch: ws.branch, baseRef: repo!.defaultBranch } } : {}),

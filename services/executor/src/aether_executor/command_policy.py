@@ -194,7 +194,11 @@ def _check_test_or_build(name: str, argv: list[str], phase: str, scripts: Mappin
         else:
             raise _deny(f"{name} may only run package.json scripts")
         if script not in scripts:
-            raise _deny(f"script {script!r} is not in package.json")
+            # IN-144: only the root package.json's scripts are read, `-w <workspace>` included.
+            raise _deny(
+                f"script {script!r} is not in the root package.json scripts (the policy reads only the root one, also "
+                f'with -w): add it there, e.g. "{script}": "{name} run {script} --workspaces --if-present", and commit'
+            )
         return
     raise _deny(
         f"{name!r} is not allowed in the {phase} phase: `build` and `test` run the profile's suites, `node` with a "

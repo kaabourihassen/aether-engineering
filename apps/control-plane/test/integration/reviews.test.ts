@@ -123,6 +123,9 @@ describe('review runs (IN-88, IN-89)', () => {
       evidence: { testRuns: [{ suite: 'unit', headSha: H, exitCode: 0, timedOut: false, dirty: false, freshInstall: true, scriptsChanged: false }] },
       productOwnerNotes: [],
     });
+    // IN-144: what a fresh install ran (npm ci, say), so a reviewer can see that a freshInstall run proves it.
+    const [repo] = await q<{ execution_profile: { install: unknown } }>('SELECT execution_profile FROM repositories WHERE id = (SELECT repository_id FROM tasks WHERE id = $1)', [task.id]);
+    expect((run.input.evidence as Record<string, unknown>).install).toEqual(repo!.execution_profile.install);
   });
 
   it('claiming the review run moves the task to IN_REVIEW (T7)', async () => {
