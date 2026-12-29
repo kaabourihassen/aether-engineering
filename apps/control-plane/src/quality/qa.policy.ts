@@ -1,4 +1,4 @@
-import { productOwnerNotes } from '../tasks/po-notes.js';
+import { approvedArchitectureDecisions, productOwnerNotes } from '../tasks/po-notes.js';
 import { type AgentRunResult, assertContract, type BugReproductionReport, ContractViolationError, type QAReport } from '@aether/contracts';
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
@@ -222,6 +222,8 @@ export class QaPolicy implements OnModuleInit {
       ...(previousBugs.length ? { previousBugs } : {}),
       // IN-144: the Product Owner's decisions on the task (an unblock that sends it back to QA, say).
       productOwnerNotes: await productOwnerNotes(tx, task.id),
+      // IN-145: the ADRs the PO approved (a criterion such as "links the approval of ADR-001" is checked against them).
+      approvedArchitectureDecisions: await approvedArchitectureDecisions(tx, task.projectId),
     };
   }
 
@@ -249,6 +251,11 @@ export class QaPolicy implements OnModuleInit {
       return blocked('QA_HEAD_MISMATCH', `the report is of ${report.pullRequestId}@${report.headSha}, the run was for ${pinned?.id}@${pinned?.headSha}`);
     }
     if (report.verdict === 'PASSED' && report.bugReports.length) return blocked('QA_INCONSISTENT', `PASSED with ${report.bugReports.length} bug report(s)`);
+    // IN-145: no bug, but criteria QA could not verify: a decision for the PO, not a QA failure the developer can fix.
+    const unverified = report.scenarios.filter((sc) => sc.status === 'blocked').map((sc) => sc.name);
+    if (report.verdict === 'FAILED' && !report.bugReports.length && unverified.length) {
+      return blocked('QA_NEEDS_DECISION', `QA could not verify: ${unverified.join('; ')}. Decide in an unblock note how each is met (QA sees the note), or change the criterion.`);
+    }
     // Evidence (doc 05 §5.8, never fabricated): the signed test runs this run produced in the task's workspace on the head.
     const evidence = await this.evidenceOf(tx, run.id, input.workspace?.id, report.headSha);
     for (const b of report.bugReports) {
