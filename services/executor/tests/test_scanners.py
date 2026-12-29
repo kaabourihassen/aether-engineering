@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -19,6 +21,7 @@ from aether_executor.scanners import (
     parse_gitleaks,
     parse_osv,
     parse_semgrep,
+    refresh_osv_databases,
     run_scanner,
 )
 
@@ -104,6 +107,60 @@ def test_a_real_report_is_ok_with_its_version_and_findings(tmp_path: Path) -> No
     leaks = run_scanner("gitleaks", tmp_path, standin(gitleaks=["replay", "gitleaks.json", "0"]))
     assert (leaks.status, leaks.version, len(leaks.findings)) == ("ok", "8.30.1", 1)
     assert SECRET.encode() not in leaks.report
+
+
+DL = ("--offline-vulnerabilities", "--download-offline-databases")
+
+
+def osv_logged(tmp_path: Path, mode: str, db_age_s: float | None) -> tuple[ScannerSet, Path]:
+    """IN-152: an osv-scanner stand-in that logs its calls, with a cached npm database `db_age_s` seconds old."""
+    log, db = tmp_path / "calls.log", tmp_path / "osvdb"
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    if db_age_s is not None:
+        zipped = db / "osv-scalibr" / "npm" / "all.zip"
+        zipped.parent.mkdir(parents=True)
+        zipped.write_bytes(b"db")
+        old = time.time() - db_age_s
+        os.utime(zipped, (old, old))
+    scanners = standin(**{"osv-scanner": [mode, str(log), "osv-scanner.json", "1"]})
+    scanners.osv_args, scanners.osv_db_dir = DL, db
+    return scanners, log
+
+
+def calls(log: Path) -> list[str]:
+    return [line.split(" ")[0] for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def test_osv_with_a_fresh_cached_database_scans_without_downloading(tmp_path: Path) -> None:
+    """IN-152 (LW-58, 2026-12-29): every scan re-downloaded the advisory databases and one timed out after 300 s."""
+    scanners, log = osv_logged(tmp_path, "logged", db_age_s=60)
+    (tmp_path / "tree").mkdir()
+    out = run_scanner("osv-scanner", tmp_path / "tree", scanners)
+    assert (out.status, len(out.findings), calls(log)) == ("ok", 5, ["offline"])
+
+
+def test_osv_downloads_when_a_database_is_missing_or_stale(tmp_path: Path) -> None:
+    scanners, log = osv_logged(tmp_path, "nodb", db_age_s=60)
+    (tmp_path / "tree").mkdir()
+    out = run_scanner("osv-scanner", tmp_path / "tree", scanners)
+    assert (out.status, len(out.findings), calls(log)) == ("ok", 5, ["offline", "download"])
+    stale, stale_log = osv_logged(tmp_path / "s", "logged", db_age_s=2 * 24 * 3600)
+    (tmp_path / "s" / "tree").mkdir()
+    assert run_scanner("osv-scanner", tmp_path / "s" / "tree", stale).status == "ok"
+    assert calls(stale_log) == ["download"]
+    none, none_log = osv_logged(tmp_path / "n", "logged", db_age_s=None)
+    (tmp_path / "n" / "tree").mkdir()
+    assert run_scanner("osv-scanner", tmp_path / "n" / "tree", none).status == "ok"
+    assert calls(none_log) == ["download"]
+
+
+def test_refreshing_downloads_each_cached_ecosystem(tmp_path: Path) -> None:
+    scanners, log = osv_logged(tmp_path, "logged", db_age_s=60)
+    (tmp_path / "osvdb" / "osv-scalibr" / "PyPI").mkdir(parents=True)
+    (tmp_path / "osvdb" / "osv-scalibr" / "Unknown").mkdir(parents=True)
+    assert sorted(refresh_osv_databases(scanners)) == ["PyPI", "npm"]
+    lines = sorted(log.read_text(encoding="utf-8").splitlines())
+    assert lines == ["download package-lock.json", "download requirements.txt"]
 
 
 def test_missing_binary_is_unavailable(tmp_path: Path) -> None:
