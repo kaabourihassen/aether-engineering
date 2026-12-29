@@ -18,6 +18,7 @@ import { productOwnerNotes } from '../tasks/po-notes.js';
 import { countRuns, UNFINISHED_RUN } from '../planning/plan-runs.service.js';
 import { RunsService } from '../runs/runs.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
+import { MAX_COMMENT_ROUNDS } from '../workflow/task-state-machine.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
 import { renderReview, renderSecurity } from './review-comment.js';
 import { ReviewGate } from './review-gate.js';
@@ -162,6 +163,11 @@ export class ReviewPolicy implements OnModuleInit, OnApplicationBootstrap {
         .limit(1);
       if (running) return; // its claim or completion moves the task
       await this.workflow.transition({ taskId, to: 'IN_REVIEW', actor: QUALITY_ACTOR, expectedVersion: task.version, reason: `review ${code.id} of head ${pr.headSha} stands` }, tx);
+      // IN-153 (LW-58, 2026-12-29): an unchanged head after a comment round is the developer's answer to those
+      // comments; asking again would only repeat it. The rounds end, and the comments go on to QA and the PO.
+      if (task.commentRounds > 0 && task.commentRounds < MAX_COMMENT_ROUNDS) {
+        await tx.update(tasks).set({ commentRounds: MAX_COMMENT_ROUNDS }).where(eq(tasks.id, taskId));
+      }
       await this.gate.settle(tx, taskId, QUALITY_ACTOR, `review ${code.id}`);
     });
   }
