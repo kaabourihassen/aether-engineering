@@ -1540,6 +1540,12 @@ export interface GitStatusResult {
     status: string;
   }[];
   truncated: boolean;
+  /**
+   * IN-149: present while a merge of the default branch the platform started is in progress: the paths still unmerged in the index (resolve them, then commit; the commit is the merge commit).
+   *
+   * @maxItems 50
+   */
+  mergeConflicts?: string[];
 }
 /**
  * POST /v1/workspaces/{id}/git:diff (ws.git_diff): the worktree against the workspace's base, HEAD, or a commit.

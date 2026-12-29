@@ -36,6 +36,17 @@ COMMIT_EMAIL = "aether-bot@users.noreply.aether.local"
 FORGED_TRAILER = re.compile(r"^\s*aether-[a-z-]+\s*:", re.IGNORECASE | re.MULTILINE)
 
 
+# IN-149: an added line that is a git conflict marker (<<<<<<< ours, =======, >>>>>>> theirs).
+CONFLICT_MARKER = re.compile(rb"^(?:<{7}(?: |$)|={7}$|>{7}(?: |$))", re.MULTILINE)
+
+
+def _has_marker(path: Path) -> bool:
+    try:
+        return path.is_file() and not path.is_symlink() and bool(CONFLICT_MARKER.search(path.read_bytes()))
+    except OSError:
+        return False
+
+
 class WorkspaceGit:
     def __init__(
         self,
@@ -122,8 +133,10 @@ class WorkspaceGit:
         ahead = int((await self._out(wid, "rev-list", "--count", f"{base}..HEAD")).strip() or 0)
         entries, cut = await self._porcelain(wid)
         truncated = cut or len(entries) > MAX_STATUS_FILES
+        merging = await self.merge_conflicts(wid)
         return GitStatusResult.model_validate(
             {
+                **({"mergeConflicts": merging} if merging is not None else {}),
                 "branch": branch,
                 "headSha": head,
                 "baseSha": base,
@@ -133,6 +146,16 @@ class WorkspaceGit:
                 "truncated": truncated,
             }
         )
+
+    async def merge_conflicts(self, workspace_id: str) -> list[str] | None:
+        """IN-149: the paths still unmerged while a merge is in progress; None when there is no merge."""
+        wid = checked_id(workspace_id, "workspaceId")
+        tree, root = self.tree_args(wid), self._root(wid)
+        probe = await self.git.run([*tree, "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=root, check=False)
+        if probe.returncode != 0:
+            return None
+        listed = await self.git.run([*tree, "diff", "--name-only", "--diff-filter=U"], cwd=root, check=False)
+        return [p for p in listed.stdout.splitlines() if p][:50]
 
     async def _commit_of(self, wid: str, against: str) -> str:
         if against == "base":
@@ -251,6 +274,11 @@ class WorkspaceGit:
         tree = self.tree_args(wid)
         root = self._root(wid)
         async with self._commit_locks[wid]:
+            # IN-149: before staging (a reset would end the merge): an unmerged file still holding a marker refuses it.
+            unmerged = await self.merge_conflicts(wid) or []
+            marked = [p for p in unmerged if _has_marker(root / p)]
+            if marked:
+                raise Conflict(f"conflict markers remain in {', '.join(marked)}: resolve every conflict first")
             # `add` checks gitlinks already in the index for changes, which runs their config: leave them out.
             gitlinks = await self._gitlinks(tree, root)
             excludes = [f":(exclude,literal){p}" for p in gitlinks]

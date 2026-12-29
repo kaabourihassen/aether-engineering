@@ -506,6 +506,10 @@ class File(BaseModel):
     status: Annotated[str, Field(pattern="^[ MADRCU?!T]{2}$")]
 
 
+class MergeConflict(RootModel[str]):
+    root: Annotated[str, Field(max_length=4096, min_length=1)]
+
+
 class GitStatusResult(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -518,6 +522,14 @@ class GitStatusResult(BaseModel):
     dirty: bool
     files: Annotated[list[File], Field(max_length=5000)]
     truncated: bool
+    merge_conflicts: Annotated[
+        list[MergeConflict] | None,
+        Field(
+            alias="mergeConflicts",
+            description="IN-149: present while a merge of the default branch the platform started is in progress: the paths still unmerged in the index (resolve them, then commit; the commit is the merge commit).",
+            max_length=50,
+        ),
+    ] = None
 
 
 class GitDiffRequest(BaseModel):

@@ -276,6 +276,11 @@ describe('decide — transition table (doc 12 §2)', () => {
     expect(decide(f({ status: 'AWAITING_HUMAN_APPROVAL' }), 'CHANGES_REQUESTED', 'PO').ok).toBe(false);
   });
 
+  it('T18M AWAITING_HUMAN_APPROVAL → CHANGES_REQUESTED by the platform, with a reason (IN-149 merge conflicts)', () => {
+    expect(decide(f({ status: 'AWAITING_HUMAN_APPROVAL' }), 'CHANGES_REQUESTED', 'SYS', 'conflicts with main')).toMatchObject({ ...ok('CHANGES_REQUESTED'), transition: 'T18M' });
+    expect(decide(f({ status: 'AWAITING_HUMAN_APPROVAL' }), 'CHANGES_REQUESTED', 'SYS').ok).toBe(false);
+  });
+
   it('T19 MERGED → DONE needs the merged pull request, not the torn-down workspace (M5d)', () => {
     // T17 tears the write workspace down, so the workspace evidence is gone by T19.
     const r = decide(f({ status: 'MERGED', mergedPullRequest: true, evidence: null }), 'DONE', 'SYS');

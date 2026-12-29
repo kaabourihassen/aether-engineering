@@ -39,6 +39,8 @@ let pushAnswer: { status: number; code: string; detail: string } | null = null;
 let duringPush: (() => Promise<unknown>) | null = null;
 const branchOf: Record<string, { full: string; branch: string }> = {};
 let executor: Server;
+/** IN-149: what the fake executor answers to git:update-base (null: 404, as an executor without the route). */
+let updateBaseAnswer: Record<string, unknown> | null = null;
 let infra: Infra;
 let fake: FakeGithub;
 let t: TestApp;
@@ -71,6 +73,9 @@ beforeAll(async () => {
       const git = /^\/v1\/admin\/workspaces\/([^/]+)\/git$/.exec(req.url!);
       if (req.method === 'GET' && git) {
         return json(200, { branch: branchOf[git[1]!]?.branch ?? 'x', headSha: heads[git[1]!] ?? BASE, baseSha: BASE, ahead: 1, dirty: false, files: [], truncated: false });
+      }
+      if (req.method === 'POST' && /^\/v1\/admin\/workspaces\/([^/]+)\/git:update-base$/.test(req.url!)) {
+        return updateBaseAnswer ? json(200, updateBaseAnswer) : json(404, { type: 'about:blank', title: 'Not found', status: 404, code: 'NOT_FOUND' });
       }
       const push = /^\/v1\/admin\/workspaces\/([^/]+)\/git:push$/.exec(req.url!);
       if (req.method === 'POST' && push) {
@@ -193,6 +198,7 @@ async function testRun(workspaceId: string, suite: string, headSha: string, exit
     seen, heads, artifacts, q, relay, deliver, taskRow, pushes, completedTask, testRun, githubRepo,
     repoIdOf: (full: string) => fake.repos.find((r) => r.full_name === full)!.id,
     nextSeq: () => ++seq,
+    answerUpdateBase: (a: Record<string, unknown> | null) => { updateBaseAnswer = a; },
     answerNextPush: (a: { status: number; code: string; detail: string }) => { pushAnswer = a; },
     /** The head the fake executor reports for a workspace (a new commit by the developer). */
     setHead: (workspaceId: string, sha: string) => { heads[workspaceId] = sha; },

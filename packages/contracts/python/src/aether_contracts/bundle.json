@@ -1090,6 +1090,16 @@
         },
         "truncated": {
           "type": "boolean"
+        },
+        "mergeConflicts": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "description": "IN-149: present while a merge of the default branch the platform started is in progress: the paths still unmerged in the index (resolve them, then commit; the commit is the merge commit)."
         }
       }
     },

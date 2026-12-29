@@ -64,7 +64,7 @@ export interface TaskFacts {
   } | null;
 }
 
-export type TransitionId = `T${number}` | 'T9C' | 'REOPEN';
+export type TransitionId = `T${number}` | 'T9C' | 'T18M' | 'REOPEN';
 export interface Effect {
   type: string;
   payload?: Record<string, unknown>;
@@ -274,6 +274,9 @@ const TABLE: readonly TransitionDef[] = [
     effects: [{ type: 'workspace.teardown' }, { type: 'memory.task_summary' }],
   },
   { id: 'T18', from: 'AWAITING_HUMAN_APPROVAL', to: 'CHANGES_REQUESTED', actors: ['PO'], guards: [mergeApprovalRejected], effects: [{ type: 'workflow.changes_requested' }] },
+  // IN-149: GitHub refused the approved merge for conflicts with the default branch; the platform merged it into the
+  // task branch and left the conflicts for the developer (the approval is superseded: the head will change).
+  { id: 'T18M', from: 'AWAITING_HUMAN_APPROVAL', to: 'CHANGES_REQUESTED', actors: ['SYS'], guards: [reasonGiven], effects: [{ type: 'workflow.changes_requested' }] },
   { id: 'T19', from: 'MERGED', to: 'DONE', actors: ['SYS'], guards: [mergedPullRequest], effects: [{ type: 'dependents.reevaluate' }] },
   { id: 'T20', from: REVIEWED, to: 'IN_REVIEW', actors: ['SYS'], guards: [headMoved], effects: [{ type: 'reviews.supersede' }] },
   {

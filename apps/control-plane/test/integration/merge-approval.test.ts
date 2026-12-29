@@ -164,6 +164,28 @@ describe('deciding a merge approval (IN-108; M5 AC 6)', () => {
     expect((await taskRow(f.task.id)).status).toBe('DONE');
   });
 
+  it('a merge refused for conflicts with main merges main, leaves the conflicts to the developer and sends the task back (IN-149)', async () => {
+    const f = await awaitingApproval();
+    h.fake.mergeRefusal = 'Pull Request has merge conflicts';
+    h.answerUpdateBase({ updated: false, conflict: true, inProgress: true, conflicts: ['package-lock.json', 'vitest.config.ts'], baseSha: 'c'.repeat(40), headSha: H });
+    try {
+      expect((await approve(f.approval.id)).status).toBe(200);
+      await h.deliver();
+      await h.relay();
+      const [call] = h.seen.filter((s) => s.path.endsWith('/git:update-base'));
+      expect(call!.body).toMatchObject({ defaultBranch: 'main', keepConflicts: true });
+      expect((await mergeApprovals(f.task.id))[0]).toMatchObject({ id: f.approval.id, status: 'superseded' });
+      expect((await taskRow(f.task.id)).status).toBe('IN_PROGRESS');
+      const dev = await runsOf(f.task.id, 'implementation');
+      expect(dev.at(-1)!.input).toMatchObject({ baseMerge: { defaultBranch: 'main', conflicts: ['package-lock.json', 'vitest.config.ts'] } });
+      const [t] = await q<{ actor: { component: string }; reason: string }>(
+        "SELECT actor, reason FROM task_transitions WHERE task_id = $1 AND from_status = 'AWAITING_HUMAN_APPROVAL' AND to_status = 'CHANGES_REQUESTED'", [f.task.id]);
+      expect(t).toMatchObject({ actor: { component: 'github-merge' }, reason: expect.stringContaining('package-lock.json') });
+    } finally {
+      h.answerUpdateBase(null);
+    }
+  });
+
   it('GitHub merging the approved SHA → MERGED (T17, with the approval as evidence), then DONE', async () => {
     const f = await awaitingApproval();
     expect((await approve(f.approval.id)).status).toBe(200);

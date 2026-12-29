@@ -11,7 +11,7 @@ import { GithubApp } from '../github/github-app.js';
 import { OutboxService } from '../outbox/outbox.service.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { platformBranch, workspaceHostPath } from './branch.js';
-import { ExecutorClient, ExecutorRejected } from './executor.client.js';
+import { type BaseUpdate, ExecutorClient, ExecutorRejected } from './executor.client.js';
 
 /** What the task detail shows of the task's write workspace. */
 export interface WorkspaceSummary {
@@ -282,30 +282,32 @@ export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
    * was cut (a task started before its prerequisite merged cannot pass its suites otherwise). A merge commit, never
    * a rebase; a conflict leaves the branch as it was. Never fails the unblock: every outcome is audited.
    */
-  async updateFromBase(taskId: string, actor: Actor): Promise<void> {
+  async updateFromBase(taskId: string, actor: Actor, opts: { keepConflicts?: boolean } = {}): Promise<(BaseUpdate & { defaultBranch: string }) | null> {
     const ws = await this.writeWorkspaceOf(taskId);
-    if (!ws || !['READY', 'IN_USE'].includes(ws.status)) return;
+    if (!ws || !['READY', 'IN_USE'].includes(ws.status)) return null;
     const [row] = await this.db
       .select({ projectId: tasks.projectId, defaultBranch: repositories.defaultBranch, source: repositories.source, githubRepoId: repositories.githubRepoId, installation: githubInstallations.installationId })
       .from(tasks)
       .innerJoin(repositories, eq(repositories.id, ws.repositoryId))
       .leftJoin(githubInstallations, eq(githubInstallations.id, repositories.installationId))
       .where(eq(tasks.id, taskId));
-    if (!row) return;
+    if (!row) return null;
     const subject = { type: 'workspace', id: ws.id };
     try {
       const token = row.source === 'github' && row.installation !== null && row.githubRepoId !== null
         ? await this.github.require().broker.token({ installationId: row.installation, repositoryIds: [row.githubRepoId], permissions: { contents: 'read' } })
         : undefined;
-      const r = await this.executor.updateBase(ws.id, { defaultBranch: row.defaultBranch, ...(token ? { token } : {}) });
+      const r = await this.executor.updateBase(ws.id, { defaultBranch: row.defaultBranch, ...(token ? { token } : {}), ...(opts.keepConflicts ? { keepConflicts: true } : {}) });
       if (r.updated) {
         await this.audit.record({ actor, action: 'workspace.base_updated', projectId: row.projectId, subject, data: { taskId, defaultBranch: row.defaultBranch, baseSha: r.baseSha, headSha: r.headSha } });
       } else if (r.conflict) {
-        await this.audit.record({ actor, action: 'workspace.base_update_conflict', projectId: row.projectId, subject, data: { taskId, defaultBranch: row.defaultBranch, conflicts: r.conflicts } });
+        await this.audit.record({ actor, action: 'workspace.base_update_conflict', projectId: row.projectId, subject, data: { taskId, defaultBranch: row.defaultBranch, conflicts: r.conflicts, inProgress: r.inProgress === true } });
       }
+      return { ...r, defaultBranch: row.defaultBranch };
     } catch (err) {
       this.logger.warn(`updating workspace ${ws.id} from ${row.defaultBranch} failed: ${(err as Error).message}`);
       await this.audit.record({ actor, action: 'workspace.base_update_failed', projectId: row.projectId, subject, data: { taskId, detail: (err as Error).message.slice(0, 500) } });
+      return null;
     }
   }
 
