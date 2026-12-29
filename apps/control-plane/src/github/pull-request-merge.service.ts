@@ -6,6 +6,8 @@ import { DB, type Db } from '../database/database.module.js';
 import { approvals, githubInstallations, pullRequests, repositories, tasks, users } from '../database/schema.js';
 import { OutboxService } from '../outbox/outbox.service.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
+import { WorkflowService } from '../workflow/workflow.service.js';
+import { WorkspacesService } from '../workspaces/workspaces.service.js';
 import { GithubApp } from './github-app.js';
 import { GithubError } from './github.client.js';
 import { GithubSyncQueue } from './github-sync.queue.js';
@@ -34,6 +36,8 @@ export class PullRequestMergeService implements OnModuleInit, OnApplicationBoots
     private readonly queue: GithubSyncQueue,
     private readonly worker: GithubSyncWorker,
     private readonly audit: AuditService,
+    private readonly workspaces: WorkspacesService,
+    private readonly workflow: WorkflowService,
   ) {}
 
   onModuleInit(): void {
@@ -101,6 +105,7 @@ export class PullRequestMergeService implements OnModuleInit, OnApplicationBoots
           actor: ACTOR, action: 'pull_request.merge_refused', projectId: a.a.projectId, subject: { type: 'pull_request', id: row.pr.id },
           data: { approvalId, sha: a.a.boundSha, status: err.status, detail: err.message },
         });
+        if (err.status === 405 && /merge conflict/i.test(err.message)) await this.returnForConflicts(approvalId, a.a.subjectId);
         return;
       }
       throw err; // an outage: the job retries
@@ -110,5 +115,25 @@ export class PullRequestMergeService implements OnModuleInit, OnApplicationBoots
       data: { approvalId, sha: a.a.boundSha, method: 'merge' },
     });
     await this.queue.add({ kind: 'sync', pullRequestId: row.pr.id }); // the sync sees the merge: T17, T19
+  }
+
+  /**
+   * IN-149: the approved head conflicts with the default branch (another task merged first). The platform merges the
+   * default branch into the task branch, leaves the conflicts in the worktree, supersedes the approval (the head will
+   * change) and sends the task back to its developer (T18M), who resolves them; review, QA and the PO follow again.
+   */
+  private async returnForConflicts(approvalId: string, taskId: string): Promise<void> {
+    const update = await this.workspaces.updateFromBase(taskId, ACTOR, { keepConflicts: true });
+    if (!update || (!update.updated && !update.inProgress)) return; // nothing merged: the task keeps awaiting the PO
+    const files = update.conflicts.length ? update.conflicts.join(', ') : 'none';
+    await this.db.transaction(async (tx) => {
+      await tx.update(approvals).set({ status: 'superseded' }).where(and(eq(approvals.id, approvalId), eq(approvals.status, 'approved')));
+      const [task] = await tx.select({ status: tasks.status, version: tasks.version }).from(tasks).where(eq(tasks.id, taskId)).for('update');
+      if (task?.status !== 'AWAITING_HUMAN_APPROVAL') return;
+      await this.workflow.transition({
+        taskId, to: 'CHANGES_REQUESTED', actor: ACTOR, expectedVersion: task.version,
+        reason: `GitHub would not merge the approved head: it conflicts with ${update.defaultBranch}. The platform merged ${update.defaultBranch} into the task branch; conflicts left to resolve: ${files}.`,
+      }, tx);
+    });
   }
 }

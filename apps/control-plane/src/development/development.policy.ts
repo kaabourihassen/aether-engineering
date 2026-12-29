@@ -1,12 +1,12 @@
 import { assertContract, type AgentRunResult, ContractViolationError } from '@aether/contracts';
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { ProblemException, problems } from '../common/problem.js';
 import { COMMENT_SEVERITIES } from '../quality/security.repo.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import { approvedArchitectureDecisions, productOwnerNotes } from '../tasks/po-notes.js';
-import { acceptanceCriteria, type AgentRunRow, type ApprovalRow, approvals, agentRuns, agents, assignments, projects, bugReports, repositories, reviewFindings, securityFindings, type TaskRow, tasks, workspaces } from '../database/schema.js';
+import { acceptanceCriteria, type AgentRunRow, type ApprovalRow, approvals, agentRuns, agents, assignments, projects, bugReports, repositories, reviewFindings, securityFindings, type TaskRow, taskTransitions, tasks, workspaces, auditEvents } from '../database/schema.js';
 import { latestQaReport } from '../quality/qa.repo.js';
 import { remediationOf } from '../quality/review-comment.js';
 import { latestReview } from '../quality/reviews.repo.js';
@@ -133,7 +133,27 @@ export class DevelopmentPolicy implements OnModuleInit {
       productOwnerNotes: await productOwnerNotes(tx, task.id),
       // IN-144: the ADRs the PO approved, so a task gated on one can see the gate is met.
       approvedArchitectureDecisions: await approvedArchitectureDecisions(tx, task.projectId),
+      // IN-149: the merge of the default branch left in the worktree when GitHub refused the approved head.
+      ...(await this.baseMerge(tx, task.id)),
     };
+  }
+
+  private async baseMerge(tx: Tx, taskId: string): Promise<{ baseMerge?: { defaultBranch: string; conflicts: string[]; note: string } }> {
+    const [last] = await tx
+      .select({ actor: taskTransitions.actor, reason: taskTransitions.reason, toStatus: taskTransitions.toStatus })
+      .from(taskTransitions)
+      .where(and(eq(taskTransitions.taskId, taskId), eq(taskTransitions.toStatus, 'CHANGES_REQUESTED')))
+      .orderBy(desc(taskTransitions.occurredAt))
+      .limit(1);
+    if ((last?.actor as { component?: string } | undefined)?.component !== 'github-merge') return {};
+    const [event] = await tx
+      .select({ data: auditEvents.data })
+      .from(auditEvents)
+      .where(and(eq(auditEvents.action, 'workspace.base_update_conflict'), sql`${auditEvents.data}->>'taskId' = ${taskId}`))
+      .orderBy(desc(auditEvents.occurredAt))
+      .limit(1);
+    const data = (event?.data ?? {}) as { defaultBranch?: string; conflicts?: string[] };
+    return { baseMerge: { defaultBranch: data.defaultBranch ?? '', conflicts: data.conflicts ?? [], note: last!.reason ?? '' } };
   }
 
   private async qaBugs(tx: Tx, taskId: string): Promise<{ bugs?: Record<string, unknown>[] }> {

@@ -30,6 +30,8 @@ class UpdateBaseRequest(BaseModel):
         str, Field(alias="defaultBranch", min_length=1, max_length=255, pattern=r"^[A-Za-z0-9._/-]+$")
     ]
     token: Annotated[str | None, Field(min_length=20, max_length=512)] = None
+    # IN-149: on a conflict, leave the merge in progress (conflict markers in the worktree) for the developer.
+    keep_conflicts: bool = Field(default=False, alias="keepConflicts")
 
 
 class UpdateBaseResult(BaseModel):
@@ -37,6 +39,7 @@ class UpdateBaseResult(BaseModel):
     updated: bool
     conflict: bool
     conflicts: list[str] = Field(default_factory=list)
+    in_progress: bool = Field(default=False, alias="inProgress")
     base_sha: str = Field(alias="baseSha")
     head_sha: str = Field(alias="headSha")
 
@@ -96,6 +99,18 @@ class BaseUpdater:
             if merged.returncode != 0:
                 listed = await self.git.run([*tree, "diff", "--name-only", "--diff-filter=U"], check=False)
                 conflicts = [p for p in listed.stdout.splitlines() if p][:MAX_CONFLICTS]
+                if req.keep_conflicts:
+                    # The commit that resolves it is the merge commit, with the target as a parent: it is the base.
+                    (admin / READY_MARKER).write_text(target + "\n", encoding="utf-8")
+                    log.info("merge of %s into %s left for the developer: %d path(s)", target, wid, len(conflicts))
+                    return UpdateBaseResult(
+                        updated=False,
+                        conflict=True,
+                        in_progress=True,
+                        conflicts=conflicts,
+                        base_sha=target,
+                        head_sha=head,
+                    )
                 await self.git.run([*tree, "merge", "--abort"], check=False)
                 await self.git.run([*tree, "reset", "--quiet", "--hard", head], check=False)
                 log.info("update of %s from %s conflicts on %d path(s)", wid, req.default_branch, len(conflicts))

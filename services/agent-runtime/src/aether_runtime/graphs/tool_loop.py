@@ -71,6 +71,15 @@ def passing_records(status: dict[str, Any], records: list[dict[str, Any]]) -> di
 
 def missing_evidence(status: dict[str, Any], records: list[dict[str, Any]], suites: list[str]) -> list[str]:
     missing: list[str] = []
+    merging = status.get("mergeConflicts")
+    if isinstance(merging, list):
+        # IN-149: the platform merged the default branch and left the conflicts for this task to resolve.
+        left = ", ".join(str(p) for p in merging) or "none left unmerged"
+        missing.append(
+            f"a merge of the default branch into this branch is in progress (unmerged: {left}): remove the conflict "
+            "markers keeping both sides' intent (for a lockfile, run the lock phase instead of editing it), then "
+            "commit everything with ws_git_commit, which makes the merge commit"
+        )
     if int(status.get("ahead", 0)) < 1:
         missing.append("no commit ahead of base (commit your work with ws_git_commit)")
     if status.get("dirty"):

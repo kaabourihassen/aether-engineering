@@ -24,6 +24,8 @@ export interface BaseUpdate {
   updated: boolean;
   conflict: boolean;
   conflicts: string[];
+  /** IN-149: with keepConflicts, the merge is left in progress in the worktree for the developer to resolve. */
+  inProgress?: boolean;
   baseSha: string;
   headSha: string;
 }
@@ -56,7 +58,7 @@ export class ExecutorClient {
   }
 
   /** IN-144: merge the default branch into the task branch; a conflict changes nothing and is reported. */
-  async updateBase(workspaceId: string, req: { defaultBranch: string; token?: string }): Promise<BaseUpdate> {
+  async updateBase(workspaceId: string, req: { defaultBranch: string; token?: string; keepConflicts?: boolean }): Promise<BaseUpdate> {
     const res = await this.call('POST', `/v1/admin/workspaces/${encodeURIComponent(workspaceId)}/git:update-base`, req, [], 120_000);
     return (await res.json()) as BaseUpdate;
   }
