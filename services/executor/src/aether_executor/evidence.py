@@ -62,10 +62,22 @@ NPM_DIRECT = {"test": "test", "t": "test", "tst": "test", "start": "start", "sto
 TOKEN = re.compile(r"[A-Za-z0-9_:.*@/-]+")
 
 
+WORKSPACE_FLAGS = ("--workspaces", "--workspace", "-ws", "-w")
+
+
+def _workspaces_only(args: list[str]) -> bool:
+    """`npm run X --workspaces` / `-w <name>` without `--include-workspace-root` (`-iwr`) leaves the root's X alone."""
+    flagged = any(a in WORKSPACE_FLAGS or a.startswith(("--workspace=", "--workspaces=", "-w=")) for a in args)
+    root = any(a in ("--include-workspace-root", "-iwr") or a.startswith("--include-workspace-root=") for a in args)
+    return flagged and not root
+
+
 def _entry_scripts(argv: list[str]) -> set[str]:
     """The root scripts a suite command names (`npm test`, `npm run lint`, `pnpm lint`, `yarn test`)."""
     if not argv or argv[0] not in SCRIPT_RUNNERS:
         return set()
+    if argv[0] == "npm" and _workspaces_only(argv[1:]):
+        return set()  # IN-154: npm runs the script in the workspaces, not the root's
     args = [a for a in argv[1:] if not a.startswith("-")]
     if not args:
         return set()

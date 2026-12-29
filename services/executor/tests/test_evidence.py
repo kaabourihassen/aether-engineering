@@ -55,6 +55,18 @@ def test_scripts_changed_counts_only_what_the_suite_runs() -> None:
     lifecycle = b'{"scripts": {"lint": "eslint .", "test": "vitest run", "postinstall": "x"}}'
     assert scripts_changed(base, lifecycle, ["uv", "run", "pytest"]) is True
     assert scripts_changed(base, build, ["pnpm", "run", "build"]) is True
+    # IN-154: a workspaces run (`--workspaces`, `-ws`, `-w <name>`) runs the workspaces' scripts, not the root's
+    assert scripts_changed(base, build, ["npm", "run", "build", "--workspaces", "--if-present"]) is False
+    assert scripts_changed(base, build, ["npm", "run", "build", "-w", "apps/web"]) is False
+    assert scripts_changed(base, build, ["npm", "run", "build", "--workspaces", "--include-workspace-root"]) is True
+    assert (
+        scripts_changed(
+            base,
+            b'{"scripts": {"lint": "eslint .", "test": "vitest run", "prepare": "x"}}',
+            ["npm", "run", "build", "--workspaces"],
+        )
+        is True
+    )
     # no argv keeps the strict whole-scripts comparison
     assert scripts_changed(base, build) is True
 
