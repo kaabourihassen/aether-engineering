@@ -3,6 +3,7 @@ import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { ProblemException, problems } from '../common/problem.js';
+import { COMMENT_SEVERITIES } from '../quality/security.repo.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import { productOwnerNotes } from '../tasks/po-notes.js';
 import { acceptanceCriteria, type AgentRunRow, type ApprovalRow, approvals, agentRuns, agents, assignments, projects, bugReports, repositories, reviewFindings, securityFindings, type TaskRow, tasks, workspaces } from '../database/schema.js';
@@ -148,7 +149,11 @@ export class DevelopmentPolicy implements OnModuleInit {
   private async requestedChanges(tx: Tx, taskId: string): Promise<{ review?: Record<string, unknown>; securityFindings?: Record<string, unknown>[] }> {
     // IN-139, IN-140: the open findings of the latest reviews travel whatever their outcome: after a merge rejection
     // the PO may ask for any comment to be resolved, and a T9C round sends passing reviews' comments back.
-    return { ...(await this.codeChanges(tx, taskId)), ...(await this.securityChanges(tx, taskId)), ...(await this.mergeRejection(tx, taskId)) };
+    // IN-142: without the PO's note (a merge rejection or withdrawal) passing reviews send only what a comment round
+    // resolves (MEDIUM and above); LOW and NIT comments wait for the PO.
+    const rejection = await this.mergeRejection(tx, taskId);
+    const all = rejection.mergeRejection !== undefined;
+    return { ...(await this.codeChanges(tx, taskId, all)), ...(await this.securityChanges(tx, taskId, all)), ...rejection };
   }
 
   /** IN-108: the PO's note when the latest merge approval of the task was rejected (T18). */
@@ -158,13 +163,14 @@ export class DevelopmentPolicy implements OnModuleInit {
   }
 
   /** IN-106: a security BLOCK's open findings, CRITICAL/HIGH first, for the developer to fix. */
-  private async securityChanges(tx: Tx, taskId: string): Promise<{ securityFindings?: Record<string, unknown>[] }> {
+  private async securityChanges(tx: Tx, taskId: string, all: boolean): Promise<{ securityFindings?: Record<string, unknown>[] }> {
     const review = await latestReview(tx, taskId, 'security');
     if (!review) return {};
+    const severities: readonly ('CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW')[] = all || review.outcome === 'BLOCK' ? ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] : COMMENT_SEVERITIES;
     const rows = await tx
       .select()
       .from(securityFindings)
-      .where(and(eq(securityFindings.reviewId, review.id), eq(securityFindings.status, 'open')));
+      .where(and(eq(securityFindings.reviewId, review.id), eq(securityFindings.status, 'open'), inArray(securityFindings.severity, [...severities])));
     const rank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 } as const;
     rows.sort((a, b) => rank[a.severity] - rank[b.severity]);
     if (rows.length === 0) return {};
@@ -175,16 +181,17 @@ export class DevelopmentPolicy implements OnModuleInit {
     };
   }
 
-  private async codeChanges(tx: Tx, taskId: string): Promise<{ review?: Record<string, unknown> }> {
+  private async codeChanges(tx: Tx, taskId: string, all: boolean): Promise<{ review?: Record<string, unknown> }> {
     const review = await latestReview(tx, taskId, 'code');
     if (!review) return {};
+    const every = all || review.outcome === 'CHANGES_REQUESTED';
     const findings = await tx
       .select({
         severity: reviewFindings.severity, category: reviewFindings.category, file: reviewFindings.file, line: reviewFindings.line, title: reviewFindings.title,
         rationale: reviewFindings.rationale, suggestion: reviewFindings.suggestion, blocking: reviewFindings.blocking,
       })
       .from(reviewFindings)
-      .where(and(eq(reviewFindings.reviewId, review.id), eq(reviewFindings.status, 'open')));
+      .where(and(eq(reviewFindings.reviewId, review.id), eq(reviewFindings.status, 'open'), ...(every ? [] : [inArray(reviewFindings.severity, [...COMMENT_SEVERITIES])])));
     if (review.outcome !== 'CHANGES_REQUESTED' && findings.length === 0) return {};
     return { review: { headSha: review.headSha, outcome: review.outcome, summary: review.summary, findings } };
   }

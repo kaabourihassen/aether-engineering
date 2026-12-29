@@ -3,7 +3,7 @@ import type { Tx } from '../database/database.module.js';
 import { acceptanceCriteria, agentRuns, agents, approvals, assignments, projects, repositories, taskDependencies, type TaskRow, taskTransitions, tasks, testRuns, users, workspaces, pullRequests, prCheckSuites, reviewFindings } from '../database/schema.js';
 import { bugCount, latestQaReport } from '../quality/qa.repo.js';
 import { latestReview } from '../quality/reviews.repo.js';
-import { latestSecurityReview, openBlockingSecurityFindings, openSecurityFindings } from '../quality/security.repo.js';
+import { COMMENT_SEVERITIES, latestSecurityReview, openBlockingSecurityFindings, openSecurityFindings } from '../quality/security.repo.js';
 import { type EvidenceFacts, REVIEWED } from './task-state-machine.js';
 import type { TaskFacts } from './task-state-machine.js';
 
@@ -204,7 +204,7 @@ async function loadEvidence(tx: Tx, task: TaskRow): Promise<EvidenceFacts | null
     const [open] = await tx
       .select({ n: sql<number>`count(*)::int` })
       .from(reviewFindings)
-      .where(and(eq(reviewFindings.reviewId, latest.id), eq(reviewFindings.status, 'open')));
+      .where(and(eq(reviewFindings.reviewId, latest.id), eq(reviewFindings.status, 'open'), inArray(reviewFindings.severity, [...COMMENT_SEVERITIES])));
     review = {
       outcome: latest.outcome, headSha: latest.headSha, reviewer: reviewer?.key ?? '', author: author?.key ?? '', blockingFindings: blocking?.n ?? 0,
       openFindings: open?.n ?? 0,

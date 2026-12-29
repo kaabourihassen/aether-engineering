@@ -42,8 +42,8 @@ describe('review records and the review fact (IN-87)', () => {
   it('a non-stale code review on the head is the review fact: T8 passes for APPROVED with no blocking findings', async () => {
     const { task, pr, runId } = await openTask();
     await setStatus(task.id, 'IN_REVIEW');
-    await review(pr.id, runId, { findings: [finding()] });
-    // IN-140: an open comment goes back to the developer first (T9C) while comment rounds are left.
+    await review(pr.id, runId, { findings: [finding({ severity: 'MEDIUM' })] });
+    // IN-140: an open MEDIUM comment goes back to the developer first (T9C) while comment rounds are left.
     await expect(approve(task.id)).rejects.toMatchObject({ detail: expect.stringContaining('open review comments to resolve') });
     await q('UPDATE tasks SET comment_rounds = 2 WHERE id = $1', [task.id]);
     await approve(task.id);
@@ -295,9 +295,17 @@ describe('posting reviews (IN-91)', () => {
     expect((await q<{ github_review_id: string }>('SELECT github_review_id FROM reviews WHERE run_id = $1', [run.id]))[0]!.github_review_id).toBe('5001');
   });
 
+  it('LOW and NIT comments go on to QA without a comment round (IN-142)', async () => {
+    const { task, pr, runId } = await openTask();
+    await setStatus(task.id, 'IN_REVIEW');
+    await review(pr.id, runId, { outcome: 'APPROVED_WITH_COMMENTS', findings: [finding(), finding({ severity: 'NIT', title: 'typo' })] });
+    await approve(task.id);
+    expect((await taskRow(task.id)).status).toBe('REVIEW_APPROVED');
+  });
+
   it('comments on an approving review go back to the developer twice, then on to QA, never escalating (IN-140)', async () => {
     const { task, pr, run, workspace } = await underReview();
-    const LOW: Finding = { ...HIGH, severity: 'LOW', blocking: false, title: 'name the magic number' };
+    const LOW: Finding = { ...HIGH, severity: 'MEDIUM', blocking: false, title: 'name the magic number' };
     const status = async () => (await q<{ status: string; review_cycles: number; comment_rounds: number }>('SELECT status, review_cycles, comment_rounds FROM tasks WHERE id = $1', [task.id]))[0]!;
     await finishReview(run.id, reportFor(pr.id, { outcome: 'APPROVED_WITH_COMMENTS', findings: [LOW] }));
     await h.relay();
