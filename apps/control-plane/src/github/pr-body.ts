@@ -18,6 +18,8 @@ export interface PrBodyInput {
     dirty?: boolean; timedOut?: boolean; scriptsChanged?: boolean; freshInstall?: boolean;
     /** IN-135: the branch created the package.json scripts the suite ran (a new repository): reviewers must read them. */
     scriptsCreated?: boolean;
+    /** IN-148: the suite's required file is not in this head, so its command was not run. */
+    notApplicable?: boolean;
   }[];
   headSha: string;
 }
@@ -62,7 +64,7 @@ function testsTable(input: PrBodyInput): string {
     if (!run) return `| ${cell(suite)} | \`${sha7}\` | — not run on ${sha7} | — |`;
     const why = unacceptable(run);
     const created = run.scriptsCreated ? ' (test scripts created in this PR)' : '';
-    const result = why ? `❌ ${why}` : `${run.exitCode === 0 && run.failed === 0 ? '✅' : '❌'} ${run.passed} passed, ${run.failed} failed${created}`;
+    const result = why ? `❌ ${why}` : run.notApplicable ? '➖ not applicable at this head (its required file is absent)' : `${run.exitCode === 0 && run.failed === 0 ? '✅' : '❌'} ${run.passed} passed, ${run.failed} failed${created}`;
     return `| ${cell(suite)} | \`${sha7}\` | ${result} | test-run ${run.id} |`;
   });
   const table = ['| Suite | Head SHA | Result | Evidence |', '| --- | --- | --- | --- |', ...rows].join('\n');

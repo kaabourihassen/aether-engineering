@@ -70,6 +70,13 @@ describe('renderPrBody (doc 10 §6)', () => {
     expect(body).toContain('> This pull request creates the package.json test scripts the suites run: review them before merging.');
   });
 
+  it('a notApplicable run says the suite does not apply at this head (IN-148)', () => {
+    const body = renderPrBody(input({
+      testRuns: [{ id: '0193f2c1-7b2a-7cc0-8f00-0000000000e1', suite: 'unit', headSha: HEAD, exitCode: 0, passed: 0, failed: 0, skipped: 0, notApplicable: true }],
+    }));
+    expect(body).toContain('| unit | `a1b2c3d` | ➖ not applicable at this head (its required file is absent) | test-run 0193f2c1-7b2a-7cc0-8f00-0000000000e1 |');
+  });
+
   it("a suite with no run on the head shows '— not run on <sha7>'", () => {
     const body = renderPrBody(input({
       testRuns: [{ id: '0193f2c1-7b2a-7cc0-8f00-0000000000e9', suite: 'integration', headSha: 'f'.repeat(40), exitCode: 0, passed: 1, failed: 0, skipped: 0 }],

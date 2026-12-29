@@ -328,6 +328,13 @@ export const contractsBundle = {
           "type": "integer",
           "minimum": 1,
           "maximum": 3600
+        },
+        "requires": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "^(?!/)(?!(.*/)?\\.\\.(/|$))[A-Za-z0-9._/-]+$",
+          "description": "IN-148: a repository-relative file the suite applies to. At a head without it the executor runs the fresh tree and install but not the suite, and records a notApplicable run (a Python service's pyproject.toml before the task that creates it lands, say)."
         }
       }
     },
@@ -1301,6 +1308,10 @@ export const contractsBundle = {
         "scriptsCreated": {
           "type": "boolean",
           "description": "IN-135: the base has no package.json and HEAD's has scripts: this branch defines the suite's command, which reviewers must read. Absent on older records (false)."
+        },
+        "notApplicable": {
+          "type": "boolean",
+          "description": "IN-148: the suite's `requires` file is not in this head, so its command was not run (the fresh tree and install were). It satisfies a green-suites check; it is never evidence that a criterion holds."
         },
         "freshInstall": {
           "type": "boolean",

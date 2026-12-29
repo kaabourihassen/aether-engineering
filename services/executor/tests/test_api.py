@@ -966,3 +966,56 @@ def test_profile_replacement_is_admin_only_validated_and_needs_a_ready_workspace
     assert c.put(url, json={"suites": "x"}, headers=ADMIN).status_code in (400, 422)
     missing = c.put(f"/v1/admin/workspaces/{new_id()}/execution-profile", json=PROFILE, headers=ADMIN)
     assert missing.status_code == 404
+
+
+def test_a_suite_whose_required_file_is_absent_is_recorded_not_applicable(tmp_path: Path) -> None:
+    """IN-148: a Python service's suite before the task that creates it lands: fresh tree and install, no command."""
+    from aether_executor.evidence import sign
+
+    settings = Settings(DATA_ROOT=tmp_path / "aether", WORKER_ID="executor-test")
+    http = httpx.AsyncClient(base_url="http://cp", transport=httpx.MockTransport(control_plane))
+    fake = FakeSandbox(Storage(settings.data_root))
+    app = create_app(
+        settings,
+        start_heartbeats=False,
+        http=http,
+        service_token=SERVICE_TOKEN,
+        sandbox=fake,  # type: ignore[arg-type]
+        evidence_key=EVIDENCE_KEY,
+    )
+    EVIDENCE.clear()
+    EVIDENCE_STATUS[0] = 201
+    py = {"argv": ["uv", "run", "--no-sync", "--directory", "svc", "pytest"], "requires": "svc/pyproject.toml"}
+    profile = {**PROFILE, "suites": {**PROFILE["suites"], "py": py}}  # type: ignore[dict-item]
+    with TestClient(app) as c:
+        storage = Storage(settings.data_root)
+        url = seed_source(storage, files={"package.json": '{"scripts": {}}\n', "package-lock.json": "{}\n"})
+        wid = new_id()
+        body = {**provision_body(url, wid), "executionProfile": profile}
+        assert c.post("/v1/admin/workspaces", json=body, headers=ADMIN).status_code == 200
+        resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "py"}, headers=suite_auth(wid))
+        assert resp.status_code == 200, resp.text
+        record = resp.json()
+        assert (record["notApplicable"], record["exitCode"], record["freshInstall"], record["durationMs"]) == (
+            True,
+            0,
+            True,
+            0,
+        )
+        assert sign(EVIDENCE_KEY, record) == record["executorSignature"]
+        stdout = (storage.root / record["artifacts"]["stdout"]["storagePath"]).read_text(encoding="utf-8")
+        assert "svc/pyproject.toml" in stdout and record["headSha"] in stdout
+        assert not any(r.get("phase") == "test" for r in fake.runs)  # the command never ran
+        assert [r["decision"].argv for r in fake.runs if r.get("phase") == "install"] == [["npm", "ci"]]
+
+        (storage.workspace(wid) / "svc").mkdir()
+        (storage.workspace(wid) / "svc" / "pyproject.toml").write_text("[project]\nname='s'\n", encoding="utf-8")
+        assert (
+            c.post(
+                f"/v1/workspaces/{wid}/git:commit", json={"message": "feat: svc"}, headers=commit_auth(wid)
+            ).status_code
+            == 200
+        )
+        ran = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "py"}, headers=suite_auth(wid)).json()
+        assert "notApplicable" not in ran
+        assert fake.runs[-1]["decision"].argv == py["argv"]
