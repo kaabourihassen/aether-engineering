@@ -623,8 +623,9 @@ def test_run_suite_flags_changes_during_the_run(sandboxed: tuple[TestClient, Sto
 
 def test_run_suite_flags_changed_scripts(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
     c, storage, _, wid = sandboxed
-    (storage.workspace(wid) / "package.json").write_text('{"scripts": {"lint": "exit 0"}}\n', encoding="utf-8")
-    committed = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "chore: lint"}, headers=commit_auth(wid))
+    # IN-151: the unit suite runs `npm test`, so it is the `test` script whose change counts
+    (storage.workspace(wid) / "package.json").write_text('{"scripts": {"test": "exit 0"}}\n', encoding="utf-8")
+    committed = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "chore: test"}, headers=commit_auth(wid))
     assert committed.status_code == 200, committed.text
     resp = c.post(f"/v1/workspaces/{wid}/qa:run-suite", json={"suite": "unit"}, headers=suite_auth(wid))
     assert resp.status_code == 200, resp.text

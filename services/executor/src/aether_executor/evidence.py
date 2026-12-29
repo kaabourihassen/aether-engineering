@@ -8,10 +8,12 @@ keeps the two in step.
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import hmac
 import json
 import logging
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -52,17 +54,60 @@ def sign(key: bytes, record: dict[str, Any]) -> str:
     return hmac.new(key, canonical_json(unsigned), hashlib.sha256).hexdigest()
 
 
-def scripts_changed(base_json: bytes | None, head_json: bytes | None) -> bool:
-    """Whether the root package.json scripts differ between the workspace's base and HEAD (a suite such as `npm
-    test` runs a script the branch can rewrite: reviewers must see that)."""
-    from .command_policy import scripts_of
+# npm runs these root scripts on its own during an install (`npm ci`), whatever the suite is.
+LIFECYCLE_SCRIPTS = ("preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare")
+SCRIPT_RUNNERS = {"npm", "pnpm", "yarn"}
+NPM_RUN = {"run", "run-script", "rum", "urn"}
+NPM_DIRECT = {"test": "test", "t": "test", "tst": "test", "start": "start", "stop": "stop", "restart": "restart"}
+TOKEN = re.compile(r"[A-Za-z0-9_:.*@/-]+")
 
-    def scripts(data: bytes | None) -> dict[str, str] | None:
-        return None if data is None else scripts_of(data)
+
+def _entry_scripts(argv: list[str]) -> set[str]:
+    """The root scripts a suite command names (`npm test`, `npm run lint`, `pnpm lint`, `yarn test`)."""
+    if not argv or argv[0] not in SCRIPT_RUNNERS:
+        return set()
+    args = [a for a in argv[1:] if not a.startswith("-")]
+    if not args:
+        return set()
+    if args[0] in NPM_RUN:
+        return {args[1]} if len(args) > 1 else set()
+    if args[0] in NPM_DIRECT:
+        return {NPM_DIRECT[args[0]]}
+    return set() if argv[0] == "npm" else {args[0]}  # pnpm and yarn run a script by its bare name
+
+
+def _reached(entry: set[str], names: set[str], bodies: list[dict[str, str]]) -> set[str]:
+    """The entry scripts, their pre/post hooks, and every script a reached body names (a glob such as `check:*`
+    names all it matches), on either side of the change."""
+    seen: set[str] = set()
+    todo = [*entry, *LIFECYCLE_SCRIPTS]
+    while todo:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        todo += [hook for hook in (f"pre{name}", f"post{name}") if hook in names]
+        for scripts in bodies:
+            for token in TOKEN.findall(scripts.get(name, "")):
+                todo += [n for n in names if n == token or ("*" in token and fnmatch.fnmatchcase(n, token))]
+    return seen
+
+
+def scripts_changed(base_json: bytes | None, head_json: bytes | None, argv: list[str] | None = None) -> bool:
+    """Whether the root package.json scripts a suite runs differ between the workspace's base and HEAD (a suite such
+    as `npm test` runs a script the branch can rewrite: reviewers must see that). With the suite's `argv` (IN-151, PO
+    decision 2026-12-29), only the scripts it reaches count: the one it names, their pre/post hooks, scripts they
+    call, and npm's install lifecycle scripts; a new `build` script leaves `npm test` evidence standing. Without
+    `argv`, any change to the scripts counts."""
+    from .command_policy import scripts_of
 
     if base_json is None:
         return False  # IN-135: nothing to change from; a first package.json is scripts_created
-    return scripts(base_json) != scripts(head_json)
+    base, head = scripts_of(base_json), (scripts_of(head_json) if head_json is not None else {})
+    if argv is None:
+        return base != head
+    names = set(base) | set(head)
+    return any(base.get(n) != head.get(n) for n in _reached(_entry_scripts(argv), names, [base, head]))
 
 
 def scripts_created(base_json: bytes | None, head_json: bytes | None) -> bool:
@@ -251,7 +296,7 @@ async def run_suite_record(
     head1, dirty1 = await git.head(workspace_id), await git.is_dirty(workspace_id)
     base_manifest = await git.show(workspace_id, base, "package.json")
     head_manifest = await git.show(workspace_id, head0, "package.json")
-    changed = scripts_changed(base_manifest, head_manifest)
+    changed = scripts_changed(base_manifest, head_manifest, argv)
     created = scripts_created(base_manifest, head_manifest)
 
     def ref(sha: str) -> dict[str, Any]:
