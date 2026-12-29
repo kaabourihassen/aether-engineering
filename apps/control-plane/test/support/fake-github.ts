@@ -92,6 +92,9 @@ export class FakeGithub {
   /** Reviews submitted (doc 10 §7), per `owner/repo#number`; never cleared. An APPROVE is refused and counted. */
   readonly reviews: { repo: string; number: number; commit_id?: string; event: string; body?: string; comments?: unknown[] }[] = [];
   approveAttempts = 0;
+  /** IN-143: merges the App made (`PUT /pulls/{n}/merge`), and the refusal the next ones get (405, as a ruleset gives). */
+  readonly merges: { repo: string; number: number; sha?: string; merge_method?: string }[] = [];
+  mergeRefusal: string | null = null;
   /** A review comment on a line above this is refused with 422, as GitHub refuses lines outside the diff. */
   commentLineLimit = Number.POSITIVE_INFINITY;
   private readonly tokens = new Map<string, MintedToken>();
@@ -136,6 +139,8 @@ export class FakeGithub {
     this.minted.length = 0;
     this.reviews.length = 0;
     this.approveAttempts = 0;
+    this.merges.length = 0;
+    this.mergeRefusal = null;
   }
 
   /** The scope a request's `authorization` token was minted with (undefined for an unknown token). */
@@ -261,6 +266,23 @@ export class FakeGithub {
           return send(200, pr);
         }
         return send(404, { message: 'Not Found' });
+      }
+      const merge = /^\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)\/merge$/.exec(path);
+      if (merge && req.method === 'PUT') {
+        if (!visible.some((r) => r.full_name === merge[1])) return send(404, { message: 'Not Found' });
+        if (minted.permissions.contents !== 'write') return send(403, { message: 'Resource not accessible by integration' });
+        const pr = this.pulls.find((p) => p.repo === merge[1] && p.number === Number(merge[2]));
+        if (!pr) return send(404, { message: 'Not Found' });
+        const b = (body ?? {}) as { sha?: string; merge_method?: string };
+        if (this.mergeRefusal) return send(405, { message: this.mergeRefusal });
+        if (pr.state !== 'open') return send(405, { message: 'Pull Request is not mergeable' });
+        if (b.sha && b.sha !== pr.head.sha) return send(409, { message: 'Head branch was modified. Review and try the merge again.' });
+        this.merges.push({ repo: merge[1]!, number: pr.number, ...b });
+        pr.state = 'closed';
+        pr.merged = true;
+        pr.merge_commit_sha = 'f'.repeat(40);
+        pr.merged_by = { login: 'aether-app[bot]' };
+        return send(200, { sha: pr.merge_commit_sha, merged: true, message: 'Pull Request successfully merged' });
       }
       const reviews = /^\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)\/reviews$/.exec(path);
       if (reviews && req.method === 'POST') {
