@@ -167,6 +167,13 @@ describe('QA runs (IN-95, IN-96)', () => {
     expect((await runsOf(task.id, 'qa'))[0]).toMatchObject({ status: 'FAILED', error: { code: 'QA_REFUSED' } });
   });
 
+  it("QA's input carries the pull request's description as the platform wrote it (IN-155)", async () => {
+    const { pr, qaRun } = await approvedTask();
+    const written = h.fake.pulls.find((p) => p.number === pr.number)!.body;
+    expect(written.length).toBeGreaterThan(0);
+    expect(qaRun.input).toMatchObject({ pullRequest: { id: pr.id, number: pr.number, body: written } });
+  });
+
   it("QA's input carries the project's approved architecture decisions (IN-145)", async () => {
     const { qaRun } = await approvedTask();
     expect(qaRun.input).toHaveProperty('approvedArchitectureDecisions');

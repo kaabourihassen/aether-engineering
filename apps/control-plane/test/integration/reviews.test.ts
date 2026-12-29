@@ -106,6 +106,12 @@ async function finishReview(runId: string, output: Record<string, unknown>) {
 }
 
 describe('review runs (IN-88, IN-89)', () => {
+  it("the review's input carries the pull request's description as the platform wrote it (IN-155)", async () => {
+    const { pr, run } = await underReview();
+    const written = h.fake.pulls.find((p) => p.number === pr.number)!.body;
+    expect(run.input).toMatchObject({ pullRequest: { id: pr.id, body: written } });
+  });
+
   it('PR_OPEN → a review run for code-reviewer with the diff, criteria and the developer report labelled unverifiedClaim; no token in its input', async () => {
     const { task, pr, run, workspace } = await underReview();
     expect(run).toBeDefined();
