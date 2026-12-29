@@ -239,6 +239,24 @@ def test_lock_refuses_anything_else(argv: list[str]) -> None:
         check(argv, "lock", profile(install=EVERY_TOOL), SCRIPTS, None)
 
 
+def test_lock_takes_the_project_directory_of_a_profile_install() -> None:
+    """IN-144: a uv project in a subdirectory (services/analytics) locks there, as the profile installs it."""
+    sub = {"argv": ["uv", "sync", "--frozen", "--project", "services/analytics"]}
+    p = profile(install=[{"argv": ["npm", "ci"]}, sub])
+    argv = ["uv", "lock", "--project", "services/analytics"]
+    assert check(argv, "lock", p, SCRIPTS, None).argv == argv
+    eq = profile(install=[{"argv": ["uv", "sync", "--frozen", "--directory=svc"]}])
+    assert check(["uv", "lock", "--directory=svc"], "lock", eq, SCRIPTS, None).argv == ["uv", "lock", "--directory=svc"]
+    for other in (
+        ["uv", "lock", "--project", "elsewhere"],
+        ["uv", "lock", "--project", "services/analytics", "--upgrade"],
+    ):
+        with pytest.raises(PolicyDenied):
+            check(other, "lock", p, SCRIPTS, None)
+    with pytest.raises(PolicyDenied):  # no install of that directory in the profile
+        check(argv, "lock", profile(install=EVERY_TOOL), SCRIPTS, None)
+
+
 def test_lock_refuses_a_shell_even_with_allow_shell() -> None:
     with pytest.raises(PolicyDenied, match="never in install or lock"):
         check(["sh", "-c", "uv lock"], "lock", profile(allowShell=True), SCRIPTS, None)

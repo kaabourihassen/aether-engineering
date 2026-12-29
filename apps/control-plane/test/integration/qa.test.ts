@@ -114,6 +114,7 @@ describe('QA runs (IN-95, IN-96)', () => {
     expect(qaRun.input).toMatchObject({
       taskId: task.id, pullRequest: { id: pr.id, number: pr.number, headSha: H }, criteria: [{ id: criterionId, ref: 'AC1' }],
       workspace: { id: workspace.id, baseRef: 'main', suites: expect.arrayContaining(['unit']) }, context: { pr: { head_sha: H } },
+      productOwnerNotes: [], // IN-144: the PO's notes on the task (an unblock asking QA again, say) reach QA too
     });
   });
 
@@ -142,6 +143,24 @@ describe('QA runs (IN-95, IN-96)', () => {
     expect((await runsOf(task.id, 'qa'))[0]).toMatchObject({ status: 'FAILED', error: { code: 'QA_REFUSED' } });
     expect(await q('SELECT 1 FROM qa_reports WHERE task_id = $1', [task.id])).toHaveLength(0);
     expect((await taskRow(task.id)).status).toBe('BLOCKED');
+  });
+
+  it('FAILED with no bug but a criterion QA could not verify blocks the task for a PO decision, naming it (IN-145)', async () => {
+    const { task, pr, qaRun, workspace, criterionId } = await approvedTask();
+    const token = await claim(h.t, qaRun.id);
+    const tr = await h.testRun(workspace.id, 'unit', H, 0, qaRun.id);
+    const unverifiable = { ...scenario(criterionId, tr, 'blocked'), name: 'AC-1 PR links the ADR approval' };
+    await finishQa(qaRun.id, token, qaOutput(pr.id, { verdict: 'FAILED', scenarios: [unverifiable] }));
+    const [run] = await runsOf(task.id, 'qa');
+    expect(run).toMatchObject({ status: 'FAILED', error: { code: 'QA_NEEDS_DECISION' } });
+    expect((run!.error as { message: string }).message).toContain('AC-1 PR links the ADR approval');
+    expect(await taskRow(task.id)).toMatchObject({ status: 'BLOCKED' });
+    expect((await taskRow(task.id)).blocked_reason).toContain('QA_NEEDS_DECISION');
+  });
+
+  it("QA's input carries the project's approved architecture decisions (IN-145)", async () => {
+    const { qaRun } = await approvedTask();
+    expect(qaRun.input).toHaveProperty('approvedArchitectureDecisions');
   });
 
   it("PASSED citing another run's test run (not its own) is not verified → QA_REFUSED", async () => {
