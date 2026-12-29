@@ -400,14 +400,15 @@ describe('posting reviews (IN-91)', () => {
     await h.relay();
     expect(await status()).toMatchObject({ status: 'IN_PROGRESS', comment_rounds: 1 });
     const reviewsBefore = (await reviewRuns(task.id)).length;
-    for (let i = 0; i < 2; i++) {
-      if ((await status()).status !== 'IN_PROGRESS') break;
-      await finishDev(task.id, workspace.id, H); // declines the comments: the head is unchanged
-      await deliver();
-      await deliver();
-      await h.relay();
-    }
-    expect((await status()).status).toMatch(/^(REVIEW_APPROVED|QA_IN_PROGRESS)$/);
+    const devRuns = async () => (await q("SELECT 1 FROM agent_runs WHERE task_id = $1 AND purpose = 'implementation'", [task.id])).length;
+    const devBefore = await devRuns();
+    await finishDev(task.id, workspace.id, H); // declines the comments: the head is unchanged
+    await deliver();
+    await deliver();
+    await h.relay();
+    // IN-153 (LW-58, 2026-12-29): one unchanged head is the developer's answer; no second round asks again.
+    expect(await status()).toMatchObject({ status: expect.stringMatching(/^(REVIEW_APPROVED|QA_IN_PROGRESS)$/), comment_rounds: 2 });
+    expect(await devRuns()).toBe(devBefore);
     expect((await reviewRuns(task.id)).length).toBe(reviewsBefore); // the review of the head stands: no new run
   });
 
