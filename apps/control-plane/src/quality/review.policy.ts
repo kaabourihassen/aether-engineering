@@ -1,8 +1,9 @@
 import { assertContract, type AgentRunResult, ContractViolationError, type ReviewReport } from '@aether/contracts';
-import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, Logger, type OnApplicationBootstrap, type OnModuleInit } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { ProblemException } from '../common/problem.js';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
 import {
   acceptanceCriteria, type AgentRunRow, agentRuns, agents, projects, pullRequests, type PullRequestRow, repositories, reviewFindings, reviews, securityFindings, type TaskRow, tasks, workspaces,
@@ -46,11 +47,12 @@ const blocked = (code: string, message: string): { error: RunError } => ({ error
  * - any other final outcome blocks the task.
  */
 @Injectable()
-export class ReviewPolicy implements OnModuleInit {
+export class ReviewPolicy implements OnModuleInit, OnApplicationBootstrap {
   private readonly logger = new Logger(ReviewPolicy.name);
 
   constructor(
     @Inject(DB) private readonly db: Db,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly hooks: WorkflowHooks,
     private readonly runs: RunsService,
     private readonly workflow: WorkflowService,
@@ -80,6 +82,21 @@ export class ReviewPolicy implements OnModuleInit {
     this.hooks.onRunClaimed((tx, run) => this.onClaimed(tx, run));
     this.hooks.onRunCompleting((tx, run, result) => this.onCompleting(tx, run, result));
     this.hooks.onRunCompleted((tx, run) => this.onCompleted(tx, run));
+  }
+
+  async onApplicationBootstrap(): Promise<void> {
+    if (!this.config.BACKGROUND_JOBS) return;
+    try {
+      await this.catchUp();
+    } catch (err) {
+      this.logger.warn(`review catch-up failed: ${(err as Error).message}`);
+    }
+  }
+
+  /** IN-144: every task waiting at PR_OPEN gets a review job (one stuck before this release, say); the job is a no-op when nothing is due. */
+  async catchUp(): Promise<void> {
+    const rows = await this.db.select({ id: tasks.id }).from(tasks).where(eq(tasks.status, 'PR_OPEN'));
+    for (const r of rows) await this.queue.add({ kind: 'review', taskId: r.id });
   }
 
   /**

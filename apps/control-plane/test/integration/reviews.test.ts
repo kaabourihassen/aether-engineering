@@ -257,6 +257,18 @@ describe('change cycles (IN-90)', () => {
     expect(rerun.input.productOwnerNotes).toEqual([expect.objectContaining(note)]);
   });
 
+  it('a task left at PR_OPEN on a reviewed head before this release is settled by the catch-up at start (IN-144)', async () => {
+    const { task, pr, run } = await underReview();
+    await finishReview(run.id, reportFor(pr.id, { outcome: 'APPROVED' }));
+    await h.relay();
+    // Stuck as LW-57 was: back at PR_OPEN on the reviewed head, with no review job queued.
+    await q("UPDATE tasks SET status = 'PR_OPEN', version = version + 1 WHERE id = $1", [task.id]);
+    await h.t.app.get(ReviewPolicy).catchUp();
+    await deliver();
+    await h.relay();
+    expect((await taskRow(task.id)).status).toMatch(/^(REVIEW_APPROVED|QA_IN_PROGRESS)$/);
+  });
+
   it("the project's approved architecture decisions reach the developer, and only approved ones (IN-144)", async () => {
     const { task, pr, run } = await underReview();
     const [po] = await q<{ id: string }>("SELECT id FROM users ORDER BY created_at LIMIT 1");
