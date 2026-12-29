@@ -38,6 +38,7 @@ beforeAll(async () => {
     { id: 9202, full_name: 'acme/open', default_branch: 'main', private: false, installationId: 101 },
     { id: 9203, full_name: 'acme/flaky', default_branch: 'main', private: false, installationId: 101 },
     { id: 9204, full_name: 'acme/second', default_branch: 'main', private: false, installationId: 101 },
+    { id: 9206, full_name: 'acme/third', default_branch: 'main', private: false, installationId: 101 },
   ];
   fake.rules['acme/guarded:main'] = [{ type: 'pull_request', parameters: { required_approving_review_count: 1 } }];
   fake.rules['acme/flaky:main'] = [{ type: 'pull_request', parameters: { required_approving_review_count: 1 } }];
@@ -268,6 +269,16 @@ describe('repository enablement (IN-75)', () => {
     const res = await enable(open, { overrideApprovalId: overrideId });
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ enabled: true, protectionOverrideApprovalId: overrideId, protection: { protected: false } });
+  });
+
+  it('the dashboard enables again without the id: the approved override of this repository is used (IN-143)', async () => {
+    const repo = (await connect(9206)).id;
+    const refused = await enable(repo);
+    expect(refused.status).toBe(409);
+    expect((await approve(refused.body.approvalId)).status).toBe(200);
+    const res = await enable(repo);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toMatchObject({ enabled: true, protectionOverrideApprovalId: refused.body.approvalId });
   });
 
   it('GitHub 502 during :enable → 502 UPSTREAM_GITHUB and the repository stays disabled', async () => {

@@ -8,7 +8,9 @@ export type GithubSyncJob =
   | { kind: 'sync'; pullRequestId: string }
   // M5a (IN-88, IN-91): start a task's code review; post a recorded review to GitHub.
   | { kind: 'review'; taskId: string }
-  | { kind: 'review-post'; reviewId: string };
+  | { kind: 'review-post'; reviewId: string }
+  // IN-143: merge a pull request the PO approved.
+  | { kind: 'merge'; approvalId: string };
 
 export function syncJobId(job: GithubSyncJob): string {
   // BullMQ refuses ':' in custom ids.
@@ -21,6 +23,8 @@ export function syncJobId(job: GithubSyncJob): string {
       return `review-${job.taskId}`;
     case 'review-post':
       return `review-post-${job.reviewId}`;
+    case 'merge':
+      return `merge-${job.approvalId}`;
   }
 }
 

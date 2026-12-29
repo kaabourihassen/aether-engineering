@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { validatorFor } from '@aether/contracts';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import { ApprovalsService } from '../approvals/approvals.service.js';
 import type { Actor } from '../audit/audit-hash.js';
 import { AuditService } from '../audit/audit.service.js';
@@ -108,12 +108,14 @@ export class RepositoriesService {
       const current = await this.lock(tx, id);
       let overrideApprovalId: string | null = null;
       if (!check.protected) {
-        if (!input.overrideApprovalId) {
+        // IN-143: the dashboard enables again without the id once the PO approved the override: use that approval.
+        const approved = input.overrideApprovalId ?? (await this.approvedOverride(tx, id));
+        if (!approved) {
           await this.recordCheck(tx, id, check);
           return { approvalId: await this.pendingOverride(tx, current, check, actor) };
         }
-        await this.assertOverride(tx, id, input.overrideApprovalId);
-        overrideApprovalId = input.overrideApprovalId;
+        await this.assertOverride(tx, id, approved);
+        overrideApprovalId = approved;
       }
       const row = await this.setEnabled(tx, id, { enabled: true, check, overrideApprovalId });
       await this.audit.append(tx, {
@@ -214,6 +216,20 @@ export class RepositoriesService {
       requestedBy: actor,
     });
     return approval.id;
+  }
+
+  /** The latest approved branch-protection override of this repository, if any. */
+  private async approvedOverride(tx: DbOrTx, repositoryId: string): Promise<string | undefined> {
+    const [a] = await tx
+      .select({ id: approvals.id })
+      .from(approvals)
+      .where(and(
+        eq(approvals.kind, 'sensitive_operation'), eq(approvals.subjectType, 'repository'), eq(approvals.subjectId, repositoryId), eq(approvals.status, 'approved'),
+        sql`${approvals.details}->>'reason' = 'branch_protection_override'`,
+      ))
+      .orderBy(desc(approvals.decidedAt))
+      .limit(1);
+    return a?.id;
   }
 
   private async assertOverride(tx: DbOrTx, repositoryId: string, approvalId: string): Promise<void> {

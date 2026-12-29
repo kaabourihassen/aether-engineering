@@ -107,7 +107,7 @@ Actor classes:
 
 1. When the task reaches `AWAITING_HUMAN_APPROVAL`, the approval centre shows the PR, diff stats, the review, QA and security evidence, risk flags and cost.
 2. The PO clicks **Approve** in Aether (TOTP step-up). The approval is bound to the head SHA.
-3. The PO merges on GitHub. The dashboard deep-links to the PR. Branch protection requires the PO's own approving review (CODEOWNERS).
+3. The GitHub integration merges the PR at the approved SHA as soon as the PO approves (IN-143, PO request 2026-12-29), with a merge commit; GitHub refuses if the head moved. Where the repository's ruleset still requires a GitHub review the merge is refused and recorded (`pull_request.merge_refused`), and the PO merges on GitHub as before (the dashboard deep-links to the PR). A ruleset that no longer requires a review needs the PO's branch-protection override (doc 10, IN-75).
 4. Aether observes the merge (T17). If a merge happens **without** a matching Aether approval (e.g. the PO merged directly), the task still moves to `MERGED`, and the audit log records `merge.unapproved_by_platform` for visibility.
 
 A one-click "Approve & merge" from the dashboard using the PO's own GitHub user-to-server token is proposed for v2 (U-06).

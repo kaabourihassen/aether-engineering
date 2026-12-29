@@ -126,6 +126,31 @@ describe('deciding a merge approval (IN-108; M5 AC 6)', () => {
     expect((await mergeApprovals(f.task.id))[0]).toMatchObject({ status: 'approved' });
   });
 
+  it('approving merges the approved SHA on GitHub through the App, then MERGED and DONE (IN-143)', async () => {
+    const f = await awaitingApproval();
+    expect((await approve(f.approval.id)).status).toBe(200);
+    await h.deliver();
+    await h.deliver();
+    expect(h.fake.merges).toEqual([expect.objectContaining({ number: f.pr.number, sha: H, merge_method: 'merge' })]);
+    expect((await taskRow(f.task.id)).status).toBe('DONE');
+    const [t17] = await q<{ evidence: { type: string; id: string }[] }>("SELECT evidence FROM task_transitions WHERE task_id = $1 AND to_status = 'MERGED'", [f.task.id]);
+    expect(t17!.evidence).toContainEqual({ type: 'approval', id: f.approval.id });
+  });
+
+  it('a merge GitHub refuses leaves the task awaiting it and records why; the PO can still merge by hand (IN-143)', async () => {
+    const f = await awaitingApproval();
+    h.fake.mergeRefusal = 'At least 1 approving review is required by reviewers with write access.';
+    expect((await approve(f.approval.id)).status).toBe(200);
+    await h.deliver();
+    expect(h.fake.merges).toHaveLength(0);
+    expect((await taskRow(f.task.id)).status).toBe('AWAITING_HUMAN_APPROVAL');
+    const [refused] = await q<{ data: { detail: string; approvalId: string } }>(
+      "SELECT data FROM audit.events WHERE action = 'pull_request.merge_refused' AND subject_id = $1", [f.pr.id]);
+    expect(refused!.data).toMatchObject({ approvalId: f.approval.id, detail: expect.stringContaining('approving review is required') });
+    await mergeOnGithub(f.pr.id);
+    expect((await taskRow(f.task.id)).status).toBe('DONE');
+  });
+
   it('GitHub merging the approved SHA → MERGED (T17, with the approval as evidence), then DONE', async () => {
     const f = await awaitingApproval();
     expect((await approve(f.approval.id)).status).toBe(200);

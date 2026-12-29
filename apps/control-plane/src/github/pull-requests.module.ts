@@ -7,6 +7,7 @@ import { PullRequestsController } from './pull-requests.controller.js';
 import { GithubSyncQueue } from './github-sync.queue.js';
 import { GithubSyncWorker } from './github-sync.worker.js';
 import { PrPoller } from './pr-poller.js';
+import { PullRequestMergeService } from './pull-request-merge.service.js';
 import { PullRequestReviewsService } from './pull-request-reviews.service.js';
 import { PullRequestSyncService } from './pull-request-sync.service.js';
 import { PullRequestsService } from './pull-requests.service.js';
@@ -15,7 +16,7 @@ import { PullRequestsService } from './pull-requests.service.js';
 @Module({
   imports: [GithubModule, WorkspacesModule, WorkflowModule],
   controllers: [PullRequestsController],
-  providers: [PullRequestsService, PullRequestSyncService, GithubSyncQueue, GithubSyncWorker, PrPoller, GithubEventsWorker, PullRequestReviewsService],
+  providers: [PullRequestsService, PullRequestSyncService, GithubSyncQueue, GithubSyncWorker, PrPoller, GithubEventsWorker, PullRequestReviewsService, PullRequestMergeService],
   exports: [PullRequestsService, PullRequestSyncService, PullRequestReviewsService, GithubSyncQueue, GithubSyncWorker],
 })
 export class PullRequestsModule {}
