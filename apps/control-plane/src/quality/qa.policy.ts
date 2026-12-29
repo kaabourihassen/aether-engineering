@@ -1,3 +1,4 @@
+import { productOwnerNotes } from '../tasks/po-notes.js';
 import { type AgentRunResult, assertContract, type BugReproductionReport, ContractViolationError, type QAReport } from '@aether/contracts';
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
@@ -219,6 +220,8 @@ export class QaPolicy implements OnModuleInit {
       criteria,
       workspace: { id: ws.id, branch: ws.branch, baseRef: repo!.defaultBranch, suites },
       ...(previousBugs.length ? { previousBugs } : {}),
+      // IN-144: the Product Owner's decisions on the task (an unblock that sends it back to QA, say).
+      productOwnerNotes: await productOwnerNotes(tx, task.id),
     };
   }
 

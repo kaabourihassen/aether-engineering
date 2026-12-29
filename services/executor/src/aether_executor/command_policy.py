@@ -162,8 +162,23 @@ def _check_install(argv: list[str], profile: ExecutionProfile) -> None:
         raise _deny(f"the install phase runs exactly the profile's install commands: {listed}")
 
 
+def _lock_commands(profile: ExecutionProfile) -> set[tuple[str, ...]]:
+    """The lock commands, plus each with the project directory of a profile install by the same tool (IN-144: a
+    uv project in services/analytics locks where the profile installs it, and nowhere else)."""
+    allowed = set(LOCK_COMMANDS)
+    for install in install_commands(profile):
+        args = install[1:]
+        for i, a in enumerate(args):
+            flag = a.split("=", 1)[0]
+            if flag not in DIR_FLAGS:
+                continue
+            tokens = (a,) if "=" in a else tuple(args[i : i + 2])
+            allowed.update(c + tokens for c in LOCK_COMMANDS if c[0] == install[0])
+    return allowed
+
+
 def _check_lock(argv: list[str], profile: ExecutionProfile) -> None:
-    if tuple(argv) not in LOCK_COMMANDS:
+    if tuple(argv) not in _lock_commands(profile):
         tools = {install[0] for install in install_commands(profile)}
         mine = [c for c in LOCK_COMMANDS if c[0] in tools] or list(LOCK_COMMANDS)
         allowed = " or ".join(f"`{' '.join(c)}`" for c in mine)

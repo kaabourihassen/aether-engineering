@@ -114,6 +114,7 @@ describe('QA runs (IN-95, IN-96)', () => {
     expect(qaRun.input).toMatchObject({
       taskId: task.id, pullRequest: { id: pr.id, number: pr.number, headSha: H }, criteria: [{ id: criterionId, ref: 'AC1' }],
       workspace: { id: workspace.id, baseRef: 'main', suites: expect.arrayContaining(['unit']) }, context: { pr: { head_sha: H } },
+      productOwnerNotes: [], // IN-144: the PO's notes on the task (an unblock asking QA again, say) reach QA too
     });
   });
 
