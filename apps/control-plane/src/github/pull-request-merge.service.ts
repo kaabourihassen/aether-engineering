@@ -1,5 +1,6 @@
-import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
-import { desc, eq } from 'drizzle-orm';
+import { Inject, Injectable, Logger, type OnApplicationBootstrap, type OnModuleInit } from '@nestjs/common';
+import { and, desc, eq } from 'drizzle-orm';
+import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { AuditService } from '../audit/audit.service.js';
 import { DB, type Db } from '../database/database.module.js';
 import { approvals, githubInstallations, pullRequests, repositories, tasks, users } from '../database/schema.js';
@@ -21,11 +22,12 @@ const ACTOR = { type: 'system' as const, component: 'github-merge' };
  * and the task keeps awaiting the merge, which the PO can still do on GitHub.
  */
 @Injectable()
-export class PullRequestMergeService implements OnModuleInit {
+export class PullRequestMergeService implements OnModuleInit, OnApplicationBootstrap {
   private readonly logger = new Logger(PullRequestMergeService.name);
 
   constructor(
     @Inject(DB) private readonly db: Db,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly github: GithubApp,
     private readonly hooks: WorkflowHooks,
     private readonly outbox: OutboxService,
@@ -41,6 +43,28 @@ export class PullRequestMergeService implements OnModuleInit {
     });
     this.hooks.onEffect(EFFECT, (p) => this.queue.add({ kind: 'merge', approvalId: String(p.approvalId) }));
     this.worker.handle('merge', (job) => this.merge(job.approvalId));
+  }
+
+  async onApplicationBootstrap(): Promise<void> {
+    if (!this.config.BACKGROUND_JOBS) return;
+    try {
+      await this.catchUp();
+    } catch (err) {
+      this.logger.warn(`merge catch-up failed: ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * Approved merges whose task still awaits them get a merge job: approvals decided before this release (which left
+   * the merge to the PO), or a job lost with the queue. `merge` re-checks everything, so a stale one does nothing.
+   */
+  async catchUp(): Promise<void> {
+    const rows = await this.db
+      .select({ id: approvals.id })
+      .from(approvals)
+      .innerJoin(tasks, eq(tasks.id, approvals.subjectId))
+      .where(and(eq(approvals.kind, 'merge'), eq(approvals.status, 'approved'), eq(approvals.subjectType, 'task'), eq(tasks.status, 'AWAITING_HUMAN_APPROVAL')));
+    for (const r of rows) await this.queue.add({ kind: 'merge', approvalId: r.id });
   }
 
   async merge(approvalId: string): Promise<void> {
