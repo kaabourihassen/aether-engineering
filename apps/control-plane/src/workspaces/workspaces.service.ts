@@ -2,6 +2,7 @@ import type { ExecutionProfile, ReconciliationReport } from '@aether/contracts';
 import { Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import { AuditService } from '../audit/audit.service.js';
+import type { Actor } from '../audit/audit-hash.js';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import { newId } from '../common/ids.js';
 import { DB, type Db, type DbOrTx, type Tx } from '../database/database.module.js';
@@ -276,6 +277,38 @@ export class WorkspacesService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** The task's write workspace that is not DELETED, if any (at most one: one_write_ws_per_task). */
+  /**
+   * IN-144: before the PO resumes a developer task, its branch takes in what merged on the default branch since it
+   * was cut (a task started before its prerequisite merged cannot pass its suites otherwise). A merge commit, never
+   * a rebase; a conflict leaves the branch as it was. Never fails the unblock: every outcome is audited.
+   */
+  async updateFromBase(taskId: string, actor: Actor): Promise<void> {
+    const ws = await this.writeWorkspaceOf(taskId);
+    if (!ws || !['READY', 'IN_USE'].includes(ws.status)) return;
+    const [row] = await this.db
+      .select({ projectId: tasks.projectId, defaultBranch: repositories.defaultBranch, source: repositories.source, githubRepoId: repositories.githubRepoId, installation: githubInstallations.installationId })
+      .from(tasks)
+      .innerJoin(repositories, eq(repositories.id, ws.repositoryId))
+      .leftJoin(githubInstallations, eq(githubInstallations.id, repositories.installationId))
+      .where(eq(tasks.id, taskId));
+    if (!row) return;
+    const subject = { type: 'workspace', id: ws.id };
+    try {
+      const token = row.source === 'github' && row.installation !== null && row.githubRepoId !== null
+        ? await this.github.require().broker.token({ installationId: row.installation, repositoryIds: [row.githubRepoId], permissions: { contents: 'read' } })
+        : undefined;
+      const r = await this.executor.updateBase(ws.id, { defaultBranch: row.defaultBranch, ...(token ? { token } : {}) });
+      if (r.updated) {
+        await this.audit.record({ actor, action: 'workspace.base_updated', projectId: row.projectId, subject, data: { taskId, defaultBranch: row.defaultBranch, baseSha: r.baseSha, headSha: r.headSha } });
+      } else if (r.conflict) {
+        await this.audit.record({ actor, action: 'workspace.base_update_conflict', projectId: row.projectId, subject, data: { taskId, defaultBranch: row.defaultBranch, conflicts: r.conflicts } });
+      }
+    } catch (err) {
+      this.logger.warn(`updating workspace ${ws.id} from ${row.defaultBranch} failed: ${(err as Error).message}`);
+      await this.audit.record({ actor, action: 'workspace.base_update_failed', projectId: row.projectId, subject, data: { taskId, detail: (err as Error).message.slice(0, 500) } });
+    }
+  }
+
   async writeWorkspaceOf(taskId: string, db: DbOrTx = this.db): Promise<WorkspaceRow | null> {
     const [row] = await db
       .select()

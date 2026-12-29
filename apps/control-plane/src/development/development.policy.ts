@@ -5,7 +5,7 @@ import type { Actor } from '../audit/audit-hash.js';
 import { ProblemException, problems } from '../common/problem.js';
 import { COMMENT_SEVERITIES } from '../quality/security.repo.js';
 import { DB, type Db, type Tx } from '../database/database.module.js';
-import { productOwnerNotes } from '../tasks/po-notes.js';
+import { approvedArchitectureDecisions, productOwnerNotes } from '../tasks/po-notes.js';
 import { acceptanceCriteria, type AgentRunRow, type ApprovalRow, approvals, agentRuns, agents, assignments, projects, bugReports, repositories, reviewFindings, securityFindings, type TaskRow, tasks, workspaces } from '../database/schema.js';
 import { latestQaReport } from '../quality/qa.repo.js';
 import { remediationOf } from '../quality/review-comment.js';
@@ -131,6 +131,8 @@ export class DevelopmentPolicy implements OnModuleInit {
       ...(await this.qaBugs(tx, task.id)),
       // IN-137: the Product Owner's decisions on the task (the reasons given when a person moved it).
       productOwnerNotes: await productOwnerNotes(tx, task.id),
+      // IN-144: the ADRs the PO approved, so a task gated on one can see the gate is met.
+      approvedArchitectureDecisions: await approvedArchitectureDecisions(tx, task.projectId),
     };
   }
 

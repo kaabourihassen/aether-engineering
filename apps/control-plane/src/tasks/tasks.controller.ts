@@ -7,6 +7,7 @@ import { sessionActor } from '../common/session.js';
 import { TASK_STATUSES } from '../database/schema.js';
 import { ProjectsService } from '../projects/projects.service.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
+import { WorkspacesService } from '../workspaces/workspaces.service.js';
 import { TasksService } from './tasks.service.js';
 import { ApiContract } from '../openapi/api-contract.decorator.js';
 import * as R from '../openapi/responses.js';
@@ -29,6 +30,7 @@ const CreateTaskBody = z.object({
 });
 const BoardQuery = z.object({ status: STATUS.optional(), kind: KIND.optional(), role: ROLE.optional(), parent: z.string().uuid().optional(), q: z.string().max(200).optional() });
 const TransitionBody = z.object({ to: STATUS, reason: z.string().max(2000).optional(), approvalId: z.string().uuid().optional() });
+const RESUMES_DEVELOPER: readonly string[] = ['ASSIGNED', 'IN_PROGRESS'];
 const DependencyBody = z.object({ dependsOnId: z.string().uuid() });
 const uuid = new ParseUUIDPipe();
 
@@ -51,6 +53,7 @@ export class TasksController {
     private readonly tasks: TasksService,
     private readonly projects: ProjectsService,
     private readonly workflow: WorkflowService,
+    private readonly workspaces: WorkspacesService,
   ) {}
 
   @Get('projects/:id/tasks')
@@ -97,6 +100,11 @@ export class TasksController {
   ) {
     const expectedVersion = parseIfMatch(ifMatch);
     const input = parseBody(TransitionBody, body);
+    // IN-144: a developer task resumed by the PO first takes in what merged on the default branch meanwhile.
+    if (RESUMES_DEVELOPER.includes(input.to)) {
+      const { task: current } = await this.tasks.get(id);
+      if (current.status === 'BLOCKED') await this.workspaces.updateFromBase(id, sessionActor(req));
+    }
     const { task } = await this.workflow.transition({ taskId: id, actor: sessionActor(req), expectedVersion, ...input });
     res.setHeader('ETag', etag(task.version));
     return task;

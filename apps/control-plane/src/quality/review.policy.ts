@@ -21,7 +21,7 @@ import { WorkflowService } from '../workflow/workflow.service.js';
 import { renderReview, renderSecurity } from './review-comment.js';
 import { ReviewGate } from './review-gate.js';
 import { SECURITY_PURPOSE, SecurityPolicy } from './security.policy.js';
-import { insertReview } from './reviews.repo.js';
+import { insertReview, latestReview } from './reviews.repo.js';
 
 export const QUALITY_ACTOR: Actor = { type: 'system', component: 'quality' };
 const PURPOSE = 'review';
@@ -89,9 +89,12 @@ export class ReviewPolicy implements OnModuleInit {
    */
   async startReview(taskId: string): Promise<AgentRunRow | null> {
     const before = await this.reviewable(this.db, taskId);
-    if (!before) return null;
+    if (!before) {
+      await this.settleReviewed(taskId);
+      return null;
+    }
     const { diff, truncated } = await this.prs.diff(before.pr.id); // outside any transaction (IN-82)
-    return this.db.transaction(async (tx) => {
+    const created = await this.db.transaction(async (tx) => {
       const now = await this.reviewable(tx, taskId, true);
       if (!now) return null;
       // Final review I1: the job for the new head has this job's id and is a no-op while this one runs, so fail
@@ -112,6 +115,32 @@ export class ReviewPolicy implements OnModuleInit {
         },
         QUALITY_ACTOR,
       );
+    });
+    if (!created) await this.settleReviewed(taskId); // e.g. only a security run was needed, or none at all
+    return created;
+  }
+
+  /**
+   * IN-144: a developer who answers a comment round without a new commit comes back to PR_OPEN on a head whose reviews
+   * exist, so no review run starts and nothing claims one (T7). Those reviews stand: T7, then the gate settles them as
+   * it would have (T9C again while comment rounds are left, then T8).
+   */
+  private async settleReviewed(taskId: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const [task] = await tx.select().from(tasks).where(eq(tasks.id, taskId)).for('update');
+      if (task?.status !== 'PR_OPEN') return;
+      const [pr] = await tx.select().from(pullRequests).where(eq(pullRequests.taskId, taskId)).orderBy(desc(pullRequests.createdAt)).limit(1);
+      if (pr?.state !== 'open') return;
+      const code = await latestReview(tx, taskId, 'code');
+      if (!code || code.headSha !== pr.headSha || code.outcome === 'REJECTED') return;
+      const [running] = await tx
+        .select({ id: agentRuns.id })
+        .from(agentRuns)
+        .where(and(eq(agentRuns.taskId, taskId), inArray(agentRuns.purpose, [PURPOSE, SECURITY_PURPOSE]), inArray(agentRuns.status, [...UNFINISHED_RUN])))
+        .limit(1);
+      if (running) return; // its claim or completion moves the task
+      await this.workflow.transition({ taskId, to: 'IN_REVIEW', actor: QUALITY_ACTOR, expectedVersion: task.version, reason: `review ${code.id} of head ${pr.headSha} stands` }, tx);
+      await this.gate.settle(tx, taskId, QUALITY_ACTOR, `review ${code.id}`);
     });
   }
 

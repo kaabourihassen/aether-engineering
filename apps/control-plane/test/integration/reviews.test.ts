@@ -254,6 +254,25 @@ describe('change cycles (IN-90)', () => {
     expect(rerun.input.productOwnerNotes).toEqual([expect.objectContaining(note)]);
   });
 
+  it("the project's approved architecture decisions reach the developer, and only approved ones (IN-144)", async () => {
+    const { task, pr, run } = await underReview();
+    const [po] = await q<{ id: string }>("SELECT id FROM users ORDER BY created_at LIMIT 1");
+    for (const [summary, status] of [['ADR: ADR-001 (revised): npm workspaces', 'approved'], ['ADR: ADR-099: still open', 'pending']] as const) {
+      await q(
+        `INSERT INTO approvals (id, project_id, kind, subject_type, subject_id, summary, details, status, requested_by, decided_by, decided_at)
+         SELECT gen_random_uuid(), project_id, 'architecture', 'task', id, $2, '{}', $3::text, '{"type":"agent","agentKey":"architect"}',
+                CASE WHEN $3::text = 'approved' THEN $4::uuid END, CASE WHEN $3::text = 'approved' THEN now() END
+         FROM tasks WHERE id = $1`,
+        [task.id, summary, status, po!.id],
+      );
+    }
+    await finishReview(run.id, reportFor(pr.id, { outcome: 'CHANGES_REQUESTED', findings: [HIGH] }));
+    await h.relay();
+    const [dev] = await q<{ input: Record<string, unknown> }>(
+      "SELECT input FROM agent_runs WHERE task_id = $1 AND purpose = 'implementation' ORDER BY queued_at DESC LIMIT 1", [task.id]);
+    expect(dev!.input.approvedArchitectureDecisions).toEqual([expect.objectContaining({ summary: 'ADR: ADR-001 (revised): npm workspaces', approvedAt: expect.any(String) })]);
+  });
+
   it('after the developer completes again, the re-review targets the new SHA', async () => {
     const { task, pr, run, workspace } = await underReview();
     await finishReview(run.id, reportFor(pr.id, { outcome: 'CHANGES_REQUESTED', findings: [HIGH] }));
@@ -327,6 +346,25 @@ describe('posting reviews (IN-91)', () => {
     // The third review's comments go on to QA with the PO's merge approval: no third round, no escalation.
     expect((await status()).status).toMatch(/^(REVIEW_APPROVED|QA_IN_PROGRESS)$/);
     expect(await status()).toMatchObject({ review_cycles: 0, comment_rounds: 2 });
+  });
+
+  it('a developer who answers comments without a new commit does not leave the task at PR_OPEN: the review of the head settles it (IN-144)', async () => {
+    const { task, pr, run, workspace } = await underReview();
+    const MEDIUM: Finding = { ...HIGH, severity: 'MEDIUM', blocking: false, title: 'set rootDir' };
+    const status = async () => (await q<{ status: string; comment_rounds: number }>('SELECT status, comment_rounds FROM tasks WHERE id = $1', [task.id]))[0]!;
+    await finishReview(run.id, reportFor(pr.id, { outcome: 'APPROVED_WITH_COMMENTS', findings: [MEDIUM] }));
+    await h.relay();
+    expect(await status()).toMatchObject({ status: 'IN_PROGRESS', comment_rounds: 1 });
+    const reviewsBefore = (await reviewRuns(task.id)).length;
+    for (let i = 0; i < 2; i++) {
+      if ((await status()).status !== 'IN_PROGRESS') break;
+      await finishDev(task.id, workspace.id, H); // declines the comments: the head is unchanged
+      await deliver();
+      await deliver();
+      await h.relay();
+    }
+    expect((await status()).status).toMatch(/^(REVIEW_APPROVED|QA_IN_PROGRESS)$/);
+    expect((await reviewRuns(task.id)).length).toBe(reviewsBefore); // the review of the head stands: no new run
   });
 
   it('an APPROVED_WITH_COMMENTS review is posted as COMMENT, never APPROVE', async () => {
