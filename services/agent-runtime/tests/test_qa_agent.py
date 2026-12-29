@@ -132,3 +132,45 @@ async def test_the_claude_code_session_path_reports_on_the_input_head() -> None:
     out = await agent.run(ctx)
     assert (out["pullRequestId"], out["headSha"], out["bugReports"][0]["headSha"]) == (PR, HEAD, HEAD)
     assert "QAReport" in client.prompts[1][0]
+
+
+CRIT2 = "0193a000-0000-7000-8000-0000000000c2"
+
+
+def two_criteria(agent_ctx: RunContext) -> None:
+    agent_ctx.input["criteria"] = [
+        {"id": CRIT, "ref": "AC1", "text": "says bye"},
+        {"id": CRIT2, "ref": "AC2", "text": "waves"},
+    ]
+
+
+async def test_a_report_leaving_a_criterion_out_is_asked_for_again_naming_it() -> None:
+    """IN-145: LW-57's QA reported 2 of 9 criteria; the platform refused it. The agent asks once more first."""
+    full = qa_report()
+    full["scenarios"] = [*full["scenarios"], {**full["scenarios"][0], "criterionId": CRIT2, "name": "wave"}]
+    client = FakeSessionClient([{"calls": [SUITE]}, {"structured": qa_report()}, {"structured": full}])
+    agent, ctx, _, _ = setup(client)
+    two_criteria(ctx)
+    out = await agent.run(ctx)
+    assert {s["criterionId"] for s in out["scenarios"]} == {CRIT, CRIT2}
+    assert "AC2" in client.prompts[2][0]
+
+
+async def test_the_tool_loop_path_asks_again_too() -> None:
+    full = qa_report()
+    full["scenarios"] = [*full["scenarios"], {**full["scenarios"][0], "criterionId": CRIT2, "name": "wave"}]
+    script = [{"tool_calls": [SUITE]}, {"final": {}}, {"final": qa_report()}, {"final": full}]
+    agent, ctx, fake, _ = setup(ScriptedModelClient(script))
+    fake.suite_exit = 1
+    two_criteria(ctx)
+    out = await agent.run(ctx)
+    assert {s["criterionId"] for s in out["scenarios"]} == {CRIT, CRIT2}
+
+
+async def test_asked_once_only_then_the_report_goes_to_the_platform() -> None:
+    client = FakeSessionClient([{"calls": [SUITE]}, {"structured": qa_report()}, {"structured": qa_report()}])
+    agent, ctx, _, _ = setup(client)
+    two_criteria(ctx)
+    out = await agent.run(ctx)
+    assert [s["criterionId"] for s in out["scenarios"]] == [CRIT]
+    assert len(client.prompts) == 3
