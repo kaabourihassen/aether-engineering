@@ -32,6 +32,10 @@ def main(src: str) -> int:
     print(json.dumps(summary, indent=1))
     assert all(o.status == "ok" for o in out.values()), "every scanner must run ok"
     assert ("aether.js-command-injection", "HIGH", "src/middleware/auth.ts") in summary["semgrep"][2]
+    # IN-158: RegExp.prototype.exec and a query's exec() run no shell (LW-62 was blocked three times on one).
+    assert not [f for f in summary["semgrep"][2] if f[2] == "src/redact.ts"], "redact.ts has no shell command"
+    lines = [f["line"] for f in out["semgrep"].findings if f["ruleId"] == "aether.js-command-injection"]
+    assert len(lines) == 2, f"both seeded shell commands (import and require) are found: {lines}"
     assert ("gitleaks.generic-api-key", "HIGH", "src/middleware/auth.ts") in summary["gitleaks"][2]
     assert b"hX9q2LmZ7vR4tB8nW3kY6pD1sF5jC0aE" not in out["gitleaks"].report
     assert any(r.startswith("osv.GHSA-") and s == "HIGH" for r, s, _ in summary["osv-scanner"][2])
