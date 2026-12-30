@@ -207,6 +207,20 @@ describe('deciding a merge approval (IN-108; M5 AC 6)', () => {
     expect(after).toMatchObject({ status: 'IN_PROGRESS', review_cycles: 0 });
   });
 
+  it('the PO sends a task blocked in QA back to the developer with a note: a developer run with the note (IN-159)', async () => {
+    const f = await awaitingApproval();
+    await q(`UPDATE tasks SET status = 'BLOCKED', status_before_block = 'QA_IN_PROGRESS', blocked_reason = 'QA run FAILED: QA_NEEDS_DECISION' WHERE id = $1`, [f.task.id]);
+    const note = 'AC-3: add a pytest test that starts the service as a subprocess without DATABASE_URL';
+    const res = await po.agent.post(`/api/v1/tasks/${f.task.id}/transitions`).set('x-csrf-token', po.csrf)
+      .set('if-match', `"${(await taskRow(f.task.id)).version}"`).send({ to: 'CHANGES_REQUESTED', reason: note });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    await h.relay();
+    await h.relay();
+    expect((await taskRow(f.task.id)).status).toBe('IN_PROGRESS');
+    const dev = await runsOf(f.task.id, 'implementation');
+    expect(dev.at(-1)!.input).toMatchObject({ productOwnerNotes: expect.arrayContaining([expect.objectContaining({ note, fromStatus: 'BLOCKED' })]) });
+  });
+
   it('approving a resume_escalated approval with a note gives the developer the note (IN-150)', async () => {
     const f = await awaitingApproval();
     await q(`UPDATE tasks SET status = 'BLOCKED', status_before_block = 'CHANGES_REQUESTED', blocked_reason = 'ESCALATED', review_cycles = 3 WHERE id = $1`, [f.task.id]);

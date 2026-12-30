@@ -64,7 +64,7 @@ export interface TaskFacts {
   } | null;
 }
 
-export type TransitionId = `T${number}` | 'T9C' | 'T18M' | 'REOPEN';
+export type TransitionId = `T${number}` | 'T9C' | 'T18M' | 'T22D' | 'REOPEN';
 export interface Effect {
   type: string;
   payload?: Record<string, unknown>;
@@ -225,6 +225,12 @@ const headMoved: Guard = (f) => {
 };
 const ciNotFailing: Guard = (f) => need(ev(f)?.ciFailingOnHead !== true, 'CI checks are failing on the head SHA');
 const reasonGiven: Guard = (_f, reason) => need(!!reason?.trim(), 'a reason is required');
+const AFTER_PR: readonly TaskStatus[] = ['PR_OPEN', 'IN_REVIEW', 'REVIEW_APPROVED', 'QA_IN_PROGRESS', 'QA_FAILED', 'QA_PASSED', 'AWAITING_HUMAN_APPROVAL'];
+/** IN-159: T22D only for a block after the PR opened, and never past an escalation or a budget stop. */
+const blockedAfterPr: Guard = (f) => {
+  if (f.task.blockedReason === ESCALATED || f.task.blockedReason === BUDGET_EXCEEDED) return `a ${f.task.blockedReason} block is lifted through its own approval`;
+  return need(!!f.task.statusBeforeBlock && AFTER_PR.includes(f.task.statusBeforeBlock), 'the task was blocked before its pull request opened');
+};
 const pmNeedsApproval =
   (actor: ActorClass | null): Guard =>
   (f) =>
@@ -284,6 +290,9 @@ const TABLE: readonly TransitionDef[] = [
     effects: [{ type: 'runs.pause' }, { type: 'notify.po' }, { type: 'notify.pm' }],
   },
   { id: 'T22', from: 'BLOCKED', to: 'statusBeforeBlock', actors: ['PO', 'PM'], guards: [], effects: [], allKinds: true },
+  // IN-159: the PO sends a task blocked after its PR (a QA question only code can answer, say) back to the developer;
+  // the note is the reason, which the developer's run reads with the PO's other notes.
+  { id: 'T22D', from: 'BLOCKED', to: 'CHANGES_REQUESTED', actors: ['PO'], guards: [reasonGiven, blockedAfterPr], effects: [{ type: 'workflow.changes_requested' }] },
   { id: 'T23', from: '*nonTerminal', to: 'CANCELLED', actors: ['PO', 'PM'], guards: [], effects: [{ type: 'runs.cancel' }, { type: 'workspace.teardown' }], allKinds: true },
   { id: 'T24', from: ACTIVE, to: 'FAILED', actors: ['SYS'], guards: [resumeDeclined], effects: [{ type: 'notify.po' }] },
   { id: 'REOPEN', from: 'FAILED', to: 'READY', actors: ['PO'], guards: [resumeApproved, ...READY_GUARDS], effects: [{ type: 'scheduler.notify' }] },
