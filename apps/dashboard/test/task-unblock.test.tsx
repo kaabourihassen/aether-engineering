@@ -42,6 +42,34 @@ describe('unblocking a task (IN-132)', () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it('a task blocked after its PR can be sent back to the developer with the note (IN-159)', async () => {
+    let current = boardItem({ id: T1, title: 'Root npm workspace', status: 'BLOCKED', statusBeforeBlock: 'QA_IN_PROGRESS', blockedReason: 'QA run FAILED: QA_NEEDS_DECISION', version: 8 });
+    let sent: unknown = null;
+    serveTask(() => current);
+    server.use(
+      http.post(url(`/api/v1/tasks/${T1}/transitions`), async ({ request }) => {
+        sent = await request.json();
+        current = { ...current, status: 'CHANGES_REQUESTED', statusBeforeBlock: null, blockedReason: null, version: 9 };
+        return HttpResponse.json(current);
+      }),
+    );
+    const { user } = renderApp(`/tasks/${T1}`);
+    const form = await screen.findByRole('form', { name: 'Unblock task' });
+    const back = within(form).getByRole('button', { name: 'Send back to the developer' });
+    expect(back).toBeDisabled(); // the note is what the developer acts on
+    await user.type(within(form).getByLabelText('Why unblock it?'), 'AC-3: add a subprocess test');
+    await user.click(back);
+    expect(await screen.findByRole('status')).toHaveTextContent('Sent back: the task is Changes requested.');
+    expect(sent).toEqual({ to: 'CHANGES_REQUESTED', reason: 'AC-3: add a subprocess test' });
+  });
+
+  it('is not offered before the PR, nor for an escalation', async () => {
+    serveTask(blocked);
+    renderApp(`/tasks/${T1}`);
+    const form = await screen.findByRole('form', { name: 'Unblock task' });
+    expect(within(form).queryByRole('button', { name: 'Send back to the developer' })).not.toBeInTheDocument();
+  });
+
   it('shows the refusal when the task changed meanwhile', async () => {
     serveTask(blocked);
     server.use(http.post(url(`/api/v1/tasks/${T1}/transitions`), () => problem(409, 'VERSION_CONFLICT', 'The task changed; reload it')));

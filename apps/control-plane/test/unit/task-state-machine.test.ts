@@ -317,6 +317,22 @@ describe('decide — transition table (doc 12 §2)', () => {
     expect(decide(f({ ...esc, approval: approved('resume_escalated') }), 'IN_PROGRESS', 'PO').ok).toBe(true);
   });
 
+  it('T22D the PO sends a task blocked after its PR back to the developer with a note (IN-159)', () => {
+    const qa = { status: 'BLOCKED' as const, statusBeforeBlock: 'QA_IN_PROGRESS' as const, blockedReason: 'QA run FAILED: QA_NEEDS_DECISION' };
+    const r = decide(f(qa), 'CHANGES_REQUESTED', 'PO', 'add a subprocess test for AC-3');
+    expect(r).toMatchObject({ ...ok('CHANGES_REQUESTED'), transition: 'T22D' });
+    expect(r.ok && r.effects.map((e) => e.type)).toEqual(['workflow.changes_requested']);
+    expect(decide(f(qa), 'CHANGES_REQUESTED', 'PO')).toMatchObject(denied('GUARD_FAILED')); // the note is what the developer acts on
+    expect(decide(f(qa), 'CHANGES_REQUESTED', 'PM', 'x')).toMatchObject(denied('ACTOR_NOT_PERMITTED'));
+    for (const before of ['PR_OPEN', 'IN_REVIEW', 'REVIEW_APPROVED', 'QA_FAILED', 'QA_PASSED', 'AWAITING_HUMAN_APPROVAL'] as const) {
+      expect(decide(f({ ...qa, statusBeforeBlock: before }), 'CHANGES_REQUESTED', 'PO', 'x').ok, before).toBe(true);
+    }
+    // Before a PR there is nothing to change; an escalation or a budget stop is lifted only through its own route.
+    expect(decide(f({ ...qa, statusBeforeBlock: 'IN_PROGRESS' }), 'CHANGES_REQUESTED', 'PO', 'x')).toMatchObject(denied('GUARD_FAILED'));
+    expect(decide(f({ ...qa, blockedReason: 'ESCALATED' }), 'CHANGES_REQUESTED', 'PO', 'x')).toMatchObject(denied('GUARD_FAILED'));
+    expect(decide(f({ ...qa, blockedReason: 'BUDGET_EXCEEDED' }), 'CHANGES_REQUESTED', 'PO', 'x')).toMatchObject(denied('GUARD_FAILED'));
+  });
+
   it('a BUDGET_EXCEEDED block is lifted by the PO only (M7c, TH10)', () => {
     const b = { status: 'BLOCKED' as const, statusBeforeBlock: 'IN_PROGRESS' as const, blockedReason: 'BUDGET_EXCEEDED' };
     expect(decide(f(b), 'IN_PROGRESS', 'PM')).toMatchObject(denied('ACTOR_NOT_PERMITTED'));
