@@ -31,7 +31,7 @@ import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
 import { BudgetService, type BudgetState } from '../budgets/budget.service.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
 import { BUDGET_EXCEEDED } from '../workflow/task-state-machine.js';
-import { canTransition, infraRetryDelayMs, isActive, statusFromResult, TERMINAL_STATUSES } from './run-state.js';
+import { canTransition, infraRetryDelayMs, usageLimitRetryAt, isActive, statusFromResult, TERMINAL_STATUSES } from './run-state.js';
 
 const TOKEN_RENEW_BEFORE_MS = 5 * 60_000;
 
@@ -790,9 +790,17 @@ export class RunsService {
   async fail(cap: VerifiedCapability, runId: string, report: RunFailureReport): Promise<AgentRunRow> {
     return retryOnConflict(() => this.db.transaction(async (tx) => {
       const run = await this.lockActive(tx, cap, runId);
+      const actor: Actor = { type: 'service', service: 'agent_runtime' };
+      // IN-157: a usage limit is not a failure of the run: it waits for the reset, its retry budget untouched.
+      const limitedUntil = report.error.class === 'TRANSIENT_INFRA' ? usageLimitRetryAt(report.error.code, report.error.message) : null;
+      if (limitedUntil) {
+        const updated = await this.setStatus(tx, run, 'QUEUED', { workerId: null, leaseExpiresAt: null, resumeFromCheckpoint: true });
+        await this.enqueueRun(tx, runId, `${runId}:usage-limit:${limitedUntil.toISOString()}`, limitedUntil);
+        await this.audit.append(tx, { actor, action: 'run.usage_limited', subject: { type: 'agent_run', id: runId }, data: { until: limitedUntil.toISOString(), error: report.error } });
+        return updated;
+      }
       const failures = run.infraFailures + 1;
       const retryable = report.error.class === 'TRANSIENT_INFRA' && failures < this.config.RUN_MAX_INFRA_FAILURES;
-      const actor: Actor = { type: 'service', service: 'agent_runtime' };
       if (retryable) {
         const updated = await this.setStatus(tx, run, 'QUEUED', { infraFailures: failures, workerId: null, leaseExpiresAt: null, resumeFromCheckpoint: true });
         await this.enqueueRun(tx, runId, `${runId}:infra-retry:${failures}`, new Date(Date.now() + infraRetryDelayMs(failures)));
