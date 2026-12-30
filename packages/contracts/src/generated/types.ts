@@ -1593,7 +1593,7 @@ export interface GitCommitResult {
   sha: GitSha;
 }
 /**
- * POST /v1/workspaces/{id}/qa:run-suite (qa.run_suite): a suite name from the execution profile; the command line is the profile's.
+ * POST /v1/workspaces/{id}/qa:run-suite (qa.run_suite): a suite name from the execution profile; the command line is the profile's. IN-160: suite `file-check` is built in: with fileCheck, it reads that file in the committed HEAD and passes when a line contains the text (for criteria about what a file says).
  *
  * This interface was referenced by `AetherContracts`'s JSON-Schema
  * via the `definition` "RunSuiteRequest".
@@ -1604,6 +1604,13 @@ export interface RunSuiteRequest {
    * Remove the gitignored files and run the profile's install before the suite (M3d, I3); absent means true. false skips both; the record then says freshInstall=false.
    */
   fresh?: boolean;
+  /**
+   * IN-160: only with suite `file-check`. The record exits 0 when a line of `path` in HEAD contains `contains` (exact text, not a pattern), else 1; its stdout lists the matching lines with tokens masked. An uncommitted file is not in HEAD.
+   */
+  fileCheck?: {
+    path: WorkspacePath;
+    contains: string;
+  };
 }
 /**
  * This interface was referenced by `AetherContracts`'s JSON-Schema

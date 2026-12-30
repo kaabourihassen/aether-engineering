@@ -135,6 +135,16 @@ describe('QA runs (IN-95, IN-96)', () => {
     ]);
   });
 
+  it('IN-160: a passing file-check of its own on the head is evidence for a criterion about a file', async () => {
+    const { task, pr, qaRun, workspace, criterionId } = await approvedTask();
+    const token = await claim(h.t, qaRun.id);
+    const tr = await h.testRun(workspace.id, 'file-check', H, 0, qaRun.id);
+    await q('UPDATE test_runs SET argv = $2, fresh_install = false WHERE id = $1', [tr, ['file-check', '.env.example', '--contains', 'DATABASE_URL=<']]);
+    await finishQa(qaRun.id, token, qaOutput(pr.id, { scenarios: [scenario(criterionId, tr)] }));
+    expect((await taskRow(task.id)).status).toBe('QA_PASSED');
+    expect(await q('SELECT all_criteria_verified FROM qa_reports WHERE task_id = $1', [task.id])).toEqual([{ all_criteria_verified: true }]);
+  });
+
   it('PASSED citing a run on another head → the run fails QA_REFUSED, nothing recorded, the task BLOCKED', async () => {
     const { task, pr, qaRun, workspace, criterionId } = await approvedTask();
     const token = await claim(h.t, qaRun.id);
@@ -233,10 +243,11 @@ describe('QA runs (IN-95, IN-96)', () => {
 
 const REPRO = 'outputs/BugReproductionReport@1';
 /** A task whose QA run failed with one bug citing its own failing run on H; returns the bug and the report. */
-async function failedQa() {
+async function failedQa(suite = 'unit', argv?: string[]) {
   const t = await approvedTask();
   const token = await claim(h.t, t.qaRun.id);
-  const tr = await h.testRun(t.workspace.id, 'unit', H, 1, t.qaRun.id);
+  const tr = await h.testRun(t.workspace.id, suite, H, 1, t.qaRun.id);
+  if (argv) await q('UPDATE test_runs SET argv = $2 WHERE id = $1', [tr, argv]);
   await finishQa(t.qaRun.id, token, qaOutput(t.pr.id, { verdict: 'FAILED', scenarios: [scenario(t.criterionId, tr, 'fail')], bugReports: [bug(tr)] }));
   expect((await taskRow(t.task.id)).status).toBe('QA_FAILED');
   const [b] = await q<{ id: string; qa_report_id: string }>('SELECT id, qa_report_id FROM bug_reports WHERE task_id = $1', [t.task.id]);
@@ -279,6 +290,13 @@ describe('scripted reproduction and QA cycles (IN-97, IN-98)', () => {
     expect(f.repro.input).toMatchObject({ qaReportId: f.qaReportId, workspace: { id: f.workspace.id }, bugs: [{ bugId: f.bugId, suite: 'unit', headSha: H }] });
     await h.t.app.get(QaPolicy).startReproduction(f.qaReportId);
     expect(await runsOf(f.task.id, 'reproduction')).toHaveLength(1);
+  });
+
+  it('IN-160: a bug citing a failing file-check goes to the reproducer with the file and the text to check again', async () => {
+    const f = await failedQa('file-check', ['file-check', '.env.example', '--contains', 'DATABASE_URL=<']);
+    expect(f.repro.input).toMatchObject({
+      bugs: [{ bugId: f.bugId, suite: 'file-check', headSha: H, fileCheck: { path: '.env.example', contains: 'DATABASE_URL=<' } }],
+    });
   });
 
   it("the reproducer's signed re-run failed → reproduced true; then T15 and a developer run with the bugs (M5 AC 4)", async () => {

@@ -36,7 +36,10 @@ class BugReproducerAgent(BaseAgent):
             ctx.check()
             async with ctx.node("reproduce"):
                 ctx.next_step()
-                record = await client.call(workspace_id, "qa:run-suite", {"suite": bug["suite"], "fresh": True})
+                request: dict[str, Any] = {"suite": bug["suite"], "fresh": True}
+                if isinstance(bug.get("fileCheck"), dict):  # IN-160: the built-in check needs its file and text
+                    request["fileCheck"] = bug["fileCheck"]
+                record = await client.call(workspace_id, "qa:run-suite", request)
                 ctx.usage.tool_calls += 1
                 await ctx.message(f"Re-ran {bug['suite']} for bug {bug.get('bugId')}: exit {record.get('exitCode')}")
             results.append({"bugId": str(bug.get("bugId")), "testRunId": str(record["id"])})

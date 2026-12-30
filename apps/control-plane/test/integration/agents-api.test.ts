@@ -157,9 +157,9 @@ describe('agents API (M2 AC 1)', () => {
     expect(act.status).toBe(409);
     expect(act.body).toMatchObject({ code: 'POLICY_DENIED', reason: 'VERSION_NOT_DEPLOYED' });
     // Re-activating the deployed version is a no-op that succeeds.
-    const same = await agent.post('/api/v1/agents/qa-engineer/versions/1.1.0/activate').set('x-csrf-token', csrf);
+    const same = await agent.post('/api/v1/agents/qa-engineer/versions/1.2.0/activate').set('x-csrf-token', csrf);
     expect(same.status).toBe(200);
-    expect(same.body).toMatchObject({ key: 'qa-engineer', activeVersion: '1.1.0' });
+    expect(same.body).toMatchObject({ key: 'qa-engineer', activeVersion: '1.2.0' });
     const run = await createRun('qa-engineer');
     const runs = await agent.get('/api/v1/agents/qa-engineer/runs');
     expect(runs.body.items.map((i: { id: string }) => i.id)).toContain(run.body.id);

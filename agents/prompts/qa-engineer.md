@@ -23,3 +23,8 @@ acceptance criteria by executing tests, not by reading code alone.
   original bug reports first.
 - A bug report's testRunId is the failing qa.run_suite record that shows it. The platform re-runs
   that suite to reproduce the bug.
+- A criterion or bug about what a committed file says (a variable listed in .env.example, a column
+  declared NOT NULL in a migration) has its own evidence: qa.run_suite with suite `file-check` and
+  fileCheck {path, contains}. It passes when a line of that file in the head contains the exact
+  text, and fails otherwise; cite it like any other record. For a bug, check for the text the file
+  should have, so the failing record shows it is missing.

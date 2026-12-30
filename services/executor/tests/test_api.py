@@ -598,6 +598,85 @@ def test_run_suite_posts_a_signed_record(sandboxed: tuple[TestClient, Storage, F
     assert call["decision"].argv == ["npm", "test"] and call["decision"].timeout_s == 120 and call["phase"] == "test"
 
 
+def _commit_file(c: TestClient, storage: Storage, wid: str, path: str, text: str) -> None:
+    target = storage.workspace(wid) / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    committed = c.post(f"/v1/workspaces/{wid}/git:commit", json={"message": "chore: add"}, headers=commit_auth(wid))
+    assert committed.status_code == 200, committed.text
+
+
+def _file_check(c: TestClient, wid: str, path: str, contains: str, run_id: str | None = None) -> Any:
+    body = {"suite": "file-check", "fileCheck": {"path": path, "contains": contains}}
+    return c.post(f"/v1/workspaces/{wid}/qa:run-suite", json=body, headers=suite_auth(wid, run_id))
+
+
+def test_file_check_records_a_signed_pass_from_the_committed_head(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str],
+) -> None:
+    """IN-160: a criterion about what a committed file says ("X is listed in .env.example") has no test suite; the
+    executor reads the file at HEAD itself and signs the result, so QA has evidence instead of a decision to ask for."""
+    from aether_executor.evidence import sign
+
+    c, storage, fake, wid = sandboxed
+    _commit_file(c, storage, wid, ".env.example", "# placeholders only\n\nDATABASE_URL=<postgres-connection-string>\n")
+    run_id = new_id()
+    resp = _file_check(c, wid, ".env.example", "DATABASE_URL=<", run_id)
+    assert resp.status_code == 200, resp.text
+    record = resp.json()
+    [posted] = EVIDENCE
+    assert posted["body"] == record and sign(EVIDENCE_KEY, record) == record["executorSignature"]
+    assert (record["suite"], record["argv"], record["runId"]) == (
+        "file-check",
+        ["file-check", ".env.example", "--contains", "DATABASE_URL=<"],
+        run_id,
+    )
+    assert (record["exitCode"], record["timedOut"], record["dirty"], record["scriptsChanged"]) == (
+        0,
+        False,
+        False,
+        False,
+    )
+    assert record["freshInstall"] is False and fake.runs == []  # nothing ran in the sandbox
+    stdout = (storage.root / record["artifacts"]["stdout"]["storagePath"]).read_text(encoding="utf-8")
+    assert "3:DATABASE_URL=<postgres-connection-string>" in stdout
+
+
+def test_file_check_fails_when_no_line_contains_the_text(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str],
+) -> None:
+    c, storage, _, wid = sandboxed
+    _commit_file(c, storage, wid, ".env.example", "REDIS_URL=<redis>\n")
+    resp = _file_check(c, wid, ".env.example", "DATABASE_URL=")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["exitCode"] == 1
+
+
+def test_file_check_reads_the_commit_not_the_worktree(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str],
+) -> None:
+    c, storage, _, wid = sandboxed
+    (storage.workspace(wid) / "uncommitted.env").write_text("DATABASE_URL=<x>\n", encoding="utf-8")
+    resp = _file_check(c, wid, "uncommitted.env", "DATABASE_URL=")
+    assert resp.status_code == 200, resp.text
+    assert (resp.json()["exitCode"], resp.json()["dirty"]) == (1, True)
+    stdout = (storage.root / resp.json()["artifacts"]["stdout"]["storagePath"]).read_text(encoding="utf-8")
+    assert "not in" in stdout
+
+
+def test_file_check_needs_its_arguments_and_a_path_inside_the_tree(
+    sandboxed: tuple[TestClient, Storage, FakeSandbox, str],
+) -> None:
+    c, _, _, wid = sandboxed
+    url = f"/v1/workspaces/{wid}/qa:run-suite"
+    assert c.post(url, json={"suite": "file-check"}, headers=suite_auth(wid)).status_code == 400
+    with_unit = {"suite": "unit", "fileCheck": {"path": "a", "contains": "b"}}
+    assert c.post(url, json=with_unit, headers=suite_auth(wid)).status_code == 400
+    for bad in ("../outside", "/etc/passwd", "a/../../b", "HEAD:x", "a\\b"):
+        assert _file_check(c, wid, bad, "x").status_code == 400, bad
+    assert EVIDENCE == []
+
+
 def test_run_suite_unknown_suite_is_404(sandboxed: tuple[TestClient, Storage, FakeSandbox, str]) -> None:
     c, _, _, wid = sandboxed
     assert (

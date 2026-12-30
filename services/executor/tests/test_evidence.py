@@ -83,3 +83,15 @@ def test_scripts_changed() -> None:
     assert scripts_created(None, None) is False
     assert scripts_created(base, base) is False
     assert scripts_created(None, b'{"name": "x"}') is False
+
+
+def test_file_check_lines_lists_matching_lines_with_secrets_masked() -> None:
+    """IN-160: the record's stdout shows which lines matched; a token on one of them is masked like any output."""
+    from aether_executor.evidence import file_check_lines
+
+    token = "ghp_" + "a1B2c3D4e5F6g7H8i9J0" * 2
+    data = f"# x\nDATABASE_URL=<pg>\nTOKEN={token}\nDATABASE_URL_RO=<pg>\n".encode()
+    assert file_check_lines(data, "DATABASE_URL=") == (0, b"2:DATABASE_URL=<pg>\n")
+    code, out = file_check_lines(data, "TOKEN=")
+    assert code == 0 and token.encode() not in out and out.startswith(b"3:TOKEN=")
+    assert file_check_lines(data, "REDIS_URL=") == (1, b"no line contains 'REDIS_URL='\n")

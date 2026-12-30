@@ -23,7 +23,8 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from .command_policy import PHASE_TIMEOUTS, Decision, install_commands, install_inputs
-from .errors import InstallFailed, Upstream
+from .errors import InstallFailed, InvalidInput, Upstream
+from .redact import redact
 
 if TYPE_CHECKING:
     from aether_contracts import ExecutionProfile
@@ -257,6 +258,93 @@ class SuiteResult:
     duration_ms: int
     stdout: str  # artifact sha256
     stderr: str
+
+
+FILE_CHECK = "file-check"
+FILE_CHECK_IMAGE = "none (read from the git object store)"
+
+
+def checked_repo_path(path: str) -> str:
+    """IN-160: a file path inside the tree, as git names it in `<commit>:<path>`. Anything git would read as a revision
+    expression or an escape from the tree is refused rather than resolved."""
+    parts = path.split("/")
+    if (
+        not path
+        or path.startswith("/")
+        or "\\" in path
+        or ":" in path
+        or "\x00" in path
+        or any(p in ("", ".", "..") for p in parts)
+    ):
+        raise InvalidInput(f"fileCheck.path {path!r} must be a relative path inside the repository")
+    return path
+
+
+def file_check_lines(data: bytes, contains: str) -> tuple[int, bytes]:
+    """IN-160: exit 0 and the matching lines (numbered, tokens masked) when a line contains the text, else exit 1."""
+    needle = contains.encode()
+    hits = [b"%d:%s\n" % (i, line.rstrip(b"\r")) for i, line in enumerate(data.split(b"\n"), 1) if needle in line]
+    if not hits:
+        return 1, f"no line contains {contains!r}\n".encode()
+    return 0, redact(b"".join(hits))
+
+
+async def file_check_record(
+    *,
+    git: WorkspaceGit,
+    artifacts: ArtifactStore,
+    workspace_id: str,
+    run_id: str,
+    path: str,
+    contains: str,
+    key: bytes,
+) -> dict[str, Any]:
+    """IN-160: the built-in `file-check` suite. The committed HEAD's copy of `path` is read from the object store (no
+    sandbox, nothing installed or run), so the record shows what the branch says, never an uncommitted edit."""
+    path = checked_repo_path(path)
+    head0, dirty0 = await git.head(workspace_id), await git.is_dirty(workspace_id)
+    started = datetime.now(UTC)
+    data = await git.show(workspace_id, head0, path)
+    if data is None:
+        code, out = 1, f"{path} is not in {head0} (or is larger than 1 MiB)\n".encode()
+    else:
+        code, out = file_check_lines(data, contains)
+    head1, dirty1 = await git.head(workspace_id), await git.is_dirty(workspace_id)
+    duration = int((datetime.now(UTC) - started).total_seconds() * 1000)
+    record: dict[str, Any] = {
+        "id": str(uuid.uuid4()),
+        "workspaceId": workspace_id,
+        "runId": run_id,
+        "headSha": head0,
+        "suite": FILE_CHECK,
+        "argv": [FILE_CHECK, path, "--contains", contains],
+        "sandboxImage": FILE_CHECK_IMAGE,
+        "startedAt": started.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+        "durationMs": max(0, duration),
+        "exitCode": code,
+        "timedOut": False,
+        "dirty": dirty0 or dirty1 or head0 != head1,
+        "scriptsChanged": False,
+        "scriptsCreated": False,
+        "freshInstall": False,
+        "artifacts": {
+            "stdout": _artifact_ref(artifacts, artifacts.put(out)),
+            "stderr": _artifact_ref(artifacts, artifacts.put(b"")),
+        },
+    }
+    record[SIGNATURE_FIELD] = sign(key, record)
+    return record
+
+
+def _artifact_ref(artifacts: ArtifactStore, sha: str) -> dict[str, Any]:
+    path = artifacts.path(sha)
+    if path is None:
+        raise Upstream(f"artifact {sha} is missing from the store")
+    return {
+        "sha256": sha,
+        "sizeBytes": path.stat().st_size,
+        "storagePath": path.relative_to(artifacts.root.parent).as_posix(),
+    }
 
 
 async def run_suite_record(
