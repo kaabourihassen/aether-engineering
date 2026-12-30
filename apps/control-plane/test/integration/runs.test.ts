@@ -249,6 +249,21 @@ describe('walking skeleton protocol (control plane side)', () => {
     expect(await jobIdsOf(run.id)).toHaveLength(1);
   });
 
+  it('a subscription usage limit waits for its reset: QUEUED again and again, no failure counted, no dead letter (IN-157)', async () => {
+    const run = await createRun();
+    const message = "Claude Code call failed (429): You've hit your 5-hour limit · resets 1:10am (UTC)";
+    const report = { workerId: 'worker-1', error: { class: 'TRANSIENT_INFRA', code: 'LLM_UNAVAILABLE', message } };
+    for (let i = 1; i <= 3; i++) { // more than RUN_MAX_INFRA_FAILURES (2)
+      const token = (await claim(run.id)).body.capabilityToken;
+      expect((await t.http.post(`/internal/v1/runs/${run.id}/fail`).set(bearer(token)).send(report)).body.status).toBe('QUEUED');
+      await infra.ownerPool.query(`UPDATE outbox_events SET available_at = now() WHERE payload->>'runId' = $1`, [run.id]);
+    }
+    const { rows } = await infra.ownerPool.query(`SELECT infra_failures FROM agent_runs WHERE id = $1`, [run.id]);
+    expect(rows[0].infra_failures).toBe(0);
+    const { rows: dead } = await infra.ownerPool.query(`SELECT 1 FROM dead_letters WHERE job_id = $1`, [run.id]);
+    expect(dead).toHaveLength(0);
+  });
+
   it('transient infra failure → re-queued with backoff; repeated failures → FAILED + dead letter', async () => {
     const run = await createRun();
     const report = { workerId: 'worker-1', error: { class: 'TRANSIENT_INFRA', code: 'X', message: 'llm 503' } };
