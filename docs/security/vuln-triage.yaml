@@ -4,6 +4,52 @@
 # ahead (the gate refuses a later date): re-check it then. An entry covers its ids for its package in its images only.
 # Binary-classifier matches that duplicate a patched Debian package need no entry; the gate checks those itself.
 entries:
+  - ids: [CVE-2026-157324]
+    package: busybox
+    images: [dashboard]
+    kind: accepted-risk
+    reason: >-
+      Found 2026-12-30 in the dashboard's nginx-unprivileged base (Alpine 3.24.2); `apk upgrade` gives no fixed
+      package yet. The dashboard image serves the built static files and proxies /api to the control plane inside the
+      compose network, published on 127.0.0.1 only; nothing in it runs a busybox applet on request input. Accepted for
+      two weeks so the gate re-checks once Alpine ships the fix.
+    signoff: "KAABOURI Hassen, 2026-12-30"
+    expires: 2027-01-13
+
+  - ids: [CVE-2026-157324]
+    package: busybox-binsh
+    images: [dashboard]
+    kind: accepted-risk
+    reason: Same advisory and exposure as the busybox entry above (the /bin/sh link of the same busybox build).
+    signoff: "KAABOURI Hassen, 2026-12-30"
+    expires: 2027-01-13
+
+  - ids: [CVE-2026-157324]
+    package: ssl_client
+    images: [dashboard]
+    kind: accepted-risk
+    reason: Same advisory and exposure as the busybox entry above (busybox's TLS helper for wget, unused at runtime).
+    signoff: "KAABOURI Hassen, 2026-12-30"
+    expires: 2027-01-13
+
+  - ids: [CVE-2026-120664]
+    package: libcrypto3
+    images: [dashboard]
+    kind: accepted-risk
+    reason: >-
+      Found 2026-12-30 in the dashboard's nginx-unprivileged base (Alpine 3.24.2, OpenSSL 3.5.10-r0); no fixed package
+      yet. nginx in this image serves plain HTTP on 127.0.0.1 and talks plain HTTP to the control plane in the compose
+      network. Accepted for two weeks so the gate re-checks once Alpine ships the fix.
+    signoff: "KAABOURI Hassen, 2026-12-30"
+    expires: 2027-01-13
+
+  - ids: [CVE-2026-120664]
+    package: libssl3
+    images: [dashboard]
+    kind: accepted-risk
+    reason: Same advisory and exposure as the libcrypto3 entry above.
+    signoff: "KAABOURI Hassen, 2026-12-30"
+    expires: 2027-01-13
   - ids: [GHSA-qx49-fqc8-xw99]
     package: mcp
     images: [executor]
