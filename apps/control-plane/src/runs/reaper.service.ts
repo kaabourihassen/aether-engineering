@@ -32,8 +32,14 @@ export class ReaperService implements OnApplicationBootstrap, OnApplicationShutd
     private readonly audit: AuditService,
   ) {}
 
-  onApplicationBootstrap(): void {
+  async onApplicationBootstrap(): Promise<void> {
     if (!this.config.BACKGROUND_JOBS) return;
+    try {
+      const n = await this.graceAfterStart();
+      if (n) this.logger.log(`gave ${n} active run(s) a lease grace period after start`);
+    } catch (err) {
+      this.logger.warn(`lease grace after start failed: ${(err as Error).message}`);
+    }
     this.timer = setInterval(() => {
       if (this.sweeping) return; // a pass still running (Redis or Postgres slow): never overlap
       this.sweeping = true;
@@ -42,6 +48,21 @@ export class ReaperService implements OnApplicationBootstrap, OnApplicationShutd
         .catch((err: Error) => this.logger.error(`reaper failed: ${err.message}`))
         .finally(() => (this.sweeping = false));
     }, this.config.REAPER_INTERVAL_MS);
+  }
+
+  /**
+   * IN-165: while the control plane was down (a restart, a rebuild) no worker could heartbeat, so a lease running out
+   * then says nothing about the worker. At start every active run gets one more lease period: a live worker's next
+   * heartbeat renews it, and a dead worker's run is reaped one lease later instead of being retried at once.
+   */
+  async graceAfterStart(): Promise<number> {
+    const until = sql`greatest(${agentRuns.leaseExpiresAt}, now() + make_interval(secs => ${this.config.RUN_LEASE_SECONDS}))`;
+    const rows = await this.db
+      .update(agentRuns)
+      .set({ leaseExpiresAt: until })
+      .where(inArray(agentRuns.status, ['CLAIMED', 'RUNNING']))
+      .returning({ id: agentRuns.id });
+    return rows.length;
   }
 
   onApplicationShutdown(): void {
