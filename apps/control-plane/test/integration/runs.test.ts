@@ -188,6 +188,16 @@ describe('walking skeleton protocol (control plane side)', () => {
     expect(rows).toHaveLength(1);
   });
 
+  it('IN-165: a lease that ran out while the control plane was down gets a grace period at start', async () => {
+    const run = await createRun();
+    const token = (await claim(run.id)).body.capabilityToken;
+    await infra.ownerPool.query(`UPDATE agent_runs SET lease_expires_at = now() - interval '10 seconds' WHERE id = $1`, [run.id]);
+    expect(await t.app.get(ReaperService).graceAfterStart()).toBeGreaterThanOrEqual(1);
+    expect((await t.app.get(ReaperService).reap()).lost).not.toContain(run.id);
+    const beat = await t.http.post(`/internal/v1/runs/${run.id}/heartbeat`).set(bearer(token)).send({ step: 1, usageSoFar: usage(), status: 'running' });
+    expect(beat.status).toBe(200);
+  });
+
   it('IN-162: a run the PO asked to cancel whose lease then expires is CANCELLED, not retried', async () => {
     const run = await createRun();
     await claim(run.id);
