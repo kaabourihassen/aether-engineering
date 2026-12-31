@@ -108,22 +108,26 @@ export class PullRequestsService implements OnModuleInit {
       await this.outbox.enqueue(tx, { type: WORKFLOW_APPROVED, destination: `workflow:${WORKFLOW_APPROVED}`, payload: { approvalId: a.id } });
     });
     this.hooks.onEffect(WORKFLOW_APPROVED, (p) => this.workflowApproved(String(p.approvalId)));
+    // IN-164: a task lifted back to IMPLEMENTATION_COMPLETE (the PO unblocking a push refusal, or an approved
+    // workflow change) is pushed again; nothing else would, as T5's effect ran when it first got there.
+    this.hooks.onTaskTransitioned(async (tx, task, from) => {
+      if (from !== 'BLOCKED' || task.status !== 'IMPLEMENTATION_COMPLETE') return;
+      await this.outbox.enqueue(tx, { type: 'github.pr.ensure', destination: 'workflow:github.pr.ensure', payload: { taskId: task.id } });
+    });
   }
 
-  /** IN-163: the PO approved the workflow change: the block is lifted and the branch pushed with it. */
+  /** IN-163: the PO approved the workflow change: the block is lifted, and the branch is then pushed with it (IN-164). */
   async workflowApproved(approvalId: string): Promise<void> {
     const [a] = await this.db.select().from(approvals).where(eq(approvals.id, approvalId));
     if (!a || a.status !== 'approved' || !a.decidedBy) return;
-    const lifted = await retryOnConflict(() => this.db.transaction(async (tx) => {
+    await retryOnConflict(() => this.db.transaction(async (tx) => {
       const [task] = await tx.select().from(tasks).where(eq(tasks.id, a.subjectId)).for('update');
-      if (task?.status !== 'BLOCKED' || task.statusBeforeBlock !== 'IMPLEMENTATION_COMPLETE' || !task.blockedReason?.startsWith('PR_POLICY: WORKFLOWS_CHANGED')) return false;
+      if (task?.status !== 'BLOCKED' || task.statusBeforeBlock !== 'IMPLEMENTATION_COMPLETE' || !task.blockedReason?.startsWith('PR_POLICY: WORKFLOWS_CHANGED')) return;
       await this.workflow.transition({
         taskId: task.id, to: 'IMPLEMENTATION_COMPLETE', actor: { type: 'human', userId: a.decidedBy! }, expectedVersion: task.version, approvalId: a.id,
         reason: a.decisionNote?.trim() || 'The Product Owner approved the workflow change.',
-      }, tx);
-      return true;
+      }, tx); // the push follows through the IN-164 hook
     }));
-    if (lifted) await this.queue.add({ kind: 'ensure', taskId: a.subjectId });
   }
 
   /** IN-163: asks the PO to approve the workflow files at `head` (an older pending ask of the task is superseded). */
