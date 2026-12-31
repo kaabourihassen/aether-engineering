@@ -47,6 +47,7 @@ class FakeExecutor:
         self.tokens: list[str | None] = []
         self.routes: list[str] = []
         self.suite_exit = 0  # the exit code qa:run-suite records (M5b)
+        self.suite_requests: list[dict[str, Any]] = []  # IN-160: each qa:run-suite body as sent
 
     def handle(self, req: httpx.Request) -> httpx.Response:
         self.tokens.append(req.headers.get("authorization"))
@@ -74,6 +75,7 @@ class FakeExecutor:
         if route == "git:status":
             return httpx.Response(200, json=self.status())
         if route == "qa:run-suite":
+            self.suite_requests.append(body)
             record = {
                 "id": str(uuid.uuid4()),
                 "workspaceId": WID,

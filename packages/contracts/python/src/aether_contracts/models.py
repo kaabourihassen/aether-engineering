@@ -579,6 +579,22 @@ class GitCommitResult(BaseModel):
     sha: Annotated[str, Field(pattern="^[0-9a-f]{40}$")]
 
 
+class FileCheck(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    path: Annotated[
+        str,
+        Field(
+            description="A path relative to the worktree root, POSIX separators. The executor resolves it and refuses anything outside the worktree.",
+            max_length=4096,
+            min_length=1,
+        ),
+    ]
+    contains: Annotated[str, Field(max_length=500, min_length=1)]
+
+
 class RunSuiteRequest(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -589,6 +605,13 @@ class RunSuiteRequest(BaseModel):
         bool | None,
         Field(
             description="Remove the gitignored files and run the profile's install before the suite (M3d, I3); absent means true. false skips both; the record then says freshInstall=false."
+        ),
+    ] = None
+    file_check: Annotated[
+        FileCheck | None,
+        Field(
+            alias="fileCheck",
+            description="IN-160: only with suite `file-check`. The record exits 0 when a line of `path` in HEAD contains `contains` (exact text, not a pattern), else 1; its stdout lists the matching lines with tokens masked. An uncommitted file is not in HEAD.",
         ),
     ] = None
 

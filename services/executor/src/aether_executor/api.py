@@ -36,7 +36,7 @@ from .artifacts import ArtifactStore
 from .auth import Capability, CapabilityVerifier, RevocationList, require, service_token_matches
 from .command_policy import check, validate_profile
 from .errors import ArtifactRecent, Conflict, Forbidden, InvalidInput, NotFound, ProblemError, Unauthenticated, Upstream
-from .evidence import EvidenceClient, run_suite_record, scanner_run_record
+from .evidence import FILE_CHECK, EvidenceClient, file_check_record, run_suite_record, scanner_run_record
 from .files import WorkspaceFiles
 from .push import Pusher
 from .sandbox import SandboxManager
@@ -291,6 +291,21 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
         wid = allowed("qa.run_suite", cap, workspace_id)
         if ctx.sandbox is None or ctx.evidence is None or not ctx.evidence_key:
             raise Upstream("test evidence is not configured on this executor (sandbox and signing key)")
+        if str(body.suite) == FILE_CHECK or body.file_check is not None:
+            if str(body.suite) != FILE_CHECK or body.file_check is None:
+                raise InvalidInput(f"fileCheck goes with suite {FILE_CHECK!r}, and that suite needs fileCheck")
+            async with ctx.suite_running(wid):
+                record = await file_check_record(
+                    git=git_ws(),
+                    artifacts=ArtifactStore(ctx.storage),
+                    workspace_id=wid,
+                    run_id=cap.run_id,
+                    path=str(getattr(body.file_check.path, "root", body.file_check.path)),
+                    contains=body.file_check.contains,
+                    key=ctx.evidence_key,
+                )
+            await ctx.evidence.post_test_run(record)
+            return record
         profile = ctx.workspaces.profile(wid)
         suite = profile.suites.get(str(body.suite))
         if suite is None:

@@ -76,7 +76,7 @@ describe('agent registry sync (boot)', () => {
     const dir = copyAgents();
     const p = join(dir, 'definitions', 'qa-engineer.yaml');
     writeFileSync(p, readFileSync(p, 'utf8').replace('max_steps: 60', 'max_steps: 61'));
-    await expect(registry.sync(loadAgentFiles(dir))).rejects.toThrow(/qa-engineer@1\.1\.0/);
+    await expect(registry.sync(loadAgentFiles(dir))).rejects.toThrow(/qa-engineer@1\.2\.0/);
   });
 
   it('activates the deployed version when it is bumped, and redeploying the old files rolls back (final review)', async () => {

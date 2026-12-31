@@ -37,6 +37,14 @@ type Ws = { id: string; branch: string };
  *   PASSED → T13, FAILED → T14 (then IN-97's scripted reproduction); a report of a head the PR no longer has is stale;
  * - any other final outcome blocks the task.
  */
+/** IN-160: the executor's built-in check of a committed file; its record's argv is [file-check, path, --contains, text]. */
+export const FILE_CHECK = 'file-check';
+/** IN-160: what a re-run of a file-check needs; it has no profile command to re-run. */
+function fileCheckOf(suite: string, argv: string[] | null): { fileCheck?: { path: string; contains: string } } {
+  if (suite !== FILE_CHECK || argv?.length !== 4 || argv[2] !== '--contains') return {};
+  return { fileCheck: { path: argv[1]!, contains: argv[3]! } };
+}
+
 /** IN-155: the most of a PR description an agent's input carries. */
 export const PR_BODY_MAX = 30_000;
 
@@ -119,7 +127,7 @@ export class QaPolicy implements OnModuleInit {
       if (task?.status !== 'QA_FAILED') return null;
       const ws = await this.workspaceOf(tx, task.id);
       const bugs = await tx
-        .select({ bugId: bugReports.id, suite: testRuns.suite })
+        .select({ bugId: bugReports.id, suite: testRuns.suite, argv: testRuns.argv })
         .from(bugReports)
         .innerJoin(testRuns, eq(testRuns.id, bugReports.testRunId))
         .where(eq(bugReports.qaReportId, qaReportId));
@@ -132,7 +140,7 @@ export class QaPolicy implements OnModuleInit {
         tx,
         {
           agentKey: REPRODUCER, purpose: REPRODUCTION, projectId: task.projectId, taskId: task.id, idempotencyKey: `reproduce:${qaReportId}`,
-          input: { qaReportId, workspace: { id: ws.id }, bugs: bugs.map((b) => ({ ...b, headSha: report.headSha })) },
+          input: { qaReportId, workspace: { id: ws.id }, bugs: bugs.map(({ argv, ...b }) => ({ ...b, headSha: report.headSha, ...fileCheckOf(b.suite, argv) })) },
         },
         QUALITY_ACTOR,
       );

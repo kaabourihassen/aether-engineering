@@ -56,6 +56,15 @@ async def test_reruns_each_bugs_suite_fresh_and_reports_its_test_run() -> None:
     assert set(fake.tokens) == {"Bearer cap-token"}
 
 
+async def test_a_file_check_bug_is_rerun_with_its_file_and_text() -> None:
+    """IN-160: a file-check suite has no command of its own; its bug carries the file and text to check again."""
+    check = {"path": ".env.example", "contains": "DATABASE_URL=<"}
+    bugs = [{"bugId": BUGS[0], "suite": "file-check", "headSha": "c" * 40, "fileCheck": check}]
+    agent, ctx, fake = setup({**reproduction_input(), "bugs": bugs})
+    await agent.run(ctx)
+    assert fake.suite_requests == [{"suite": "file-check", "fresh": True, "fileCheck": check}]
+
+
 async def test_uses_no_model() -> None:
     # The registry has no model client at all, yet the agent is created and runs.
     agent, ctx, _ = setup(reproduction_input())
