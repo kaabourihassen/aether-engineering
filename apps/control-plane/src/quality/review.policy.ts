@@ -14,7 +14,7 @@ import { GithubSyncWorker } from '../github/github-sync.worker.js';
 import { PullRequestReviewsService } from '../github/pull-request-reviews.service.js';
 import { PullRequestsService } from '../github/pull-requests.service.js';
 import { OutboxService } from '../outbox/outbox.service.js';
-import { productOwnerNotes } from '../tasks/po-notes.js';
+import { approvedArchitectureDecisions, productOwnerNotes } from '../tasks/po-notes.js';
 import { countRuns, UNFINISHED_RUN } from '../planning/plan-runs.service.js';
 import { RunsService } from '../runs/runs.service.js';
 import { type RunError, WorkflowHooks } from '../workflow/policy-hooks.js';
@@ -300,6 +300,8 @@ export class ReviewPolicy implements OnModuleInit, OnApplicationBootstrap {
         testRuns: ws ? await this.headTestRuns(tx, ws.id, pr.headSha) : [] },
       // IN-137: the Product Owner's decisions on the task.
       productOwnerNotes: await productOwnerNotes(tx, task.id),
+      // IN-161: the ADRs in force, so a review can check the work against the decisions, which are not in the repository.
+      approvedArchitectureDecisions: await approvedArchitectureDecisions(tx, task.projectId),
       ...(ws ? { workspace: { id: ws.id, branch: ws.branch, baseRef: repo!.defaultBranch } } : {}),
     };
   }

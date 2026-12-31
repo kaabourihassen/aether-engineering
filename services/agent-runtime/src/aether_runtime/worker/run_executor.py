@@ -99,9 +99,19 @@ class RunExecutor:
             output = await agent.run(ctx)
             status = "succeeded"
         except LeaseLost:
-            log.warning("run %s lease lost; abandoning attempt without reporting", run_id, extra=extra)
-            await _stop(lease, sink)
-            return "abandoned"
+            # IN-162: the executor refuses a run whose token a cancel or pause revoked before the next heartbeat
+            # carries the directive. Ask the control plane once: only a lease it no longer honours is abandoned.
+            if lease.current() != "lost":
+                await lease.beat()
+            directive = lease.current()
+            if directive == "cancel":
+                status = "cancelled"
+            elif directive == "pause":
+                status = "paused"
+            else:
+                log.warning("run %s lease lost; abandoning attempt without reporting", run_id, extra=extra)
+                await _stop(lease, sink)
+                return "abandoned"
         except RunCancelled:
             status = "cancelled"
         except RunPaused:
