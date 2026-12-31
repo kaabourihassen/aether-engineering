@@ -983,6 +983,20 @@ def test_push_route_needs_the_service_token_and_answers_policy_refusals_as_409(
     assert other.status_code == 404
 
 
+def test_workflow_changes_route_needs_the_service_token_and_a_commit_id(client: tuple[TestClient, Storage]) -> None:
+    """IN-163: the PO's approval reads the task's workflow changes through an admin route."""
+    c, storage = client
+    url = seed_source(storage, "wfchanges")
+    wid = new_id()
+    assert c.post("/v1/admin/workspaces", json=provision_body(url, wid), headers=ADMIN).status_code == 200
+    route = f"/v1/admin/workspaces/{wid}/workflow-changes"
+    assert c.get(route, params={"headSha": "0" * 40}).status_code == 401
+    assert c.get(route, params={"headSha": "main"}, headers=ADMIN).status_code == 400
+    moved = c.get(route, params={"headSha": "0" * 40}, headers=ADMIN)
+    assert moved.status_code == 409
+    assert moved.json()["code"] == "HEAD_MOVED"
+
+
 def test_update_base_route_needs_the_service_token_and_reports_an_up_to_date_branch(
     client: tuple[TestClient, Storage],
 ) -> None:

@@ -11,7 +11,8 @@
     "pull_requests": "write",
     "checks": "read",
     "statuses": "read",
-    "issues": "read"
+    "issues": "read",
+    "workflows": "write"
   },
   "default_events": [
     "pull_request",

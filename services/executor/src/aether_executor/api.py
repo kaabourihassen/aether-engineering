@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import tempfile
 from collections import Counter
 from collections.abc import AsyncIterator
@@ -246,6 +247,14 @@ def install(app: FastAPI, ctx: ExecutorContext) -> None:
         wid = checked_id(workspace_id, "workspaceId")
         async with ctx.mutation(wid):
             return to_wire(await pusher.push(wid, body))
+
+    @adm.get("/workspaces/{workspace_id}/workflow-changes")
+    async def admin_workflow_changes(workspace_id: str, headSha: str) -> dict[str, Any]:
+        """IN-163: the task's .github/workflows changes at headSha, for the Product Owner's approval."""
+        wid = checked_id(workspace_id, "workspaceId")
+        if not re.fullmatch(r"[0-9a-f]{40}", headSha):
+            raise InvalidInput("headSha must be a 40-character commit id")
+        return to_wire(await pusher.workflow_changes(wid, headSha))
 
     @adm.post("/workspaces/{workspace_id}/git:update-base")
     async def admin_update_base(workspace_id: str, body: UpdateBaseRequest) -> dict[str, Any]:

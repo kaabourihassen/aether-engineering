@@ -139,6 +139,27 @@ describe('deciding a merge approval (IN-108; M5 AC 6)', () => {
     expect(t17!.evidence).toContainEqual({ type: 'approval', id: f.approval.id });
   });
 
+  it('IN-163: a task with an approved workflow change is merged with a token that may merge workflows', async () => {
+    const f = await awaitingApproval();
+    const perms = h.fake.installations[0]!.permissions;
+    perms.workflows = 'write';
+    try {
+      await q(
+        `INSERT INTO approvals (id, project_id, kind, subject_type, subject_id, summary, details, requested_by, status, decided_by, decided_at)
+         SELECT gen_random_uuid(), project_id, 'sensitive_operation', 'task', id, 'Workflow change', $2::jsonb, '{"type":"system","component":"github-sync"}', 'approved', $3, now()
+         FROM tasks WHERE id = $1`,
+        [f.task.id, JSON.stringify({ operation: 'workflow_change', files: [{ path: '.github/workflows/ci.yml', blobSha: 'b'.repeat(40) }] }), po.user.id],
+      );
+      expect((await approve(f.approval.id)).status).toBe(200);
+      await h.deliver();
+      await h.deliver();
+      expect(h.fake.merges).toEqual([expect.objectContaining({ number: f.pr.number, sha: H })]);
+      expect(h.fake.minted.map((m) => (m.body as { permissions: Record<string, string> }).permissions)).toContainEqual({ contents: 'write', pull_requests: 'write', workflows: 'write' });
+    } finally {
+      delete perms.workflows;
+    }
+  });
+
   it('an approval decided before the platform merged by itself is merged by the catch-up at start (IN-143)', async () => {
     const f = await awaitingApproval();
     await enrolled();

@@ -4,6 +4,7 @@ import { GithubSyncQueue } from '../../src/github/github-sync.queue.js';
 import { GITHUB_SYNC_QUEUE } from '../../src/queue/queue.module.js';
 import { scanForTokens } from '../support/token-scan.js';
 import { PullRequestsService } from '../../src/github/pull-requests.service.js';
+import { totp } from '../../src/auth/totp.js';
 import { RepositoriesService } from '../../src/repositories/repositories.service.js';
 import { drainGithubSync, waitingGithubSyncJobIds } from '../support/drain-queue.js';
 import type { FakeGithub } from '../support/fake-github.js';
@@ -124,6 +125,83 @@ describe('pull request ensure (IN-79)', () => {
     const shas = pushes().map((p) => p.body!.expectedLocalSha);
     expect(new Set(shas)).toEqual(new Set([H]));
     expect((await taskRow(task.id)).status).toBe('PR_OPEN');
+  });
+
+  describe('IN-163: a workflow change goes through the Product Owner', () => {
+    const CI = { path: '.github/workflows/ci.yml', change: 'added', blobSha: 'b'.repeat(40), content: 'on: push\n', truncated: false };
+    const changes = { baseSha: BASE, headSha: H, files: [CI], diff: '+on: push\n', diffTruncated: false };
+    const refuse = () => h.answerNextPush({ status: 409, code: 'WORKFLOWS_CHANGED', detail: "a commit changes .github/workflows; the change needs the Product Owner's approval" });
+    const pending = (taskId: string) => q<{ id: string; status: string; bound_sha: string; summary: string; details: Record<string, unknown> }>(
+      "SELECT id, status, bound_sha, summary, details FROM approvals WHERE subject_id = $1 AND kind = 'sensitive_operation' ORDER BY created_at", [taskId]);
+    const grantWorkflows = (on: boolean) => {
+      const perms = fake.installations[0]!.permissions;
+      if (on) perms.workflows = 'write';
+      else delete perms.workflows;
+    };
+    afterEach(() => grantWorkflows(false));
+    let owner: Awaited<ReturnType<typeof login>> | undefined;
+    // Later tests log in without a code: the enrolment ends with this block.
+    afterAll(() => q('UPDATE users SET totp_enabled_at = NULL, totp_secret_enc = NULL'));
+    let secret = '';
+    /** The PO approves with a fresh TOTP code, as the dashboard does (sensitive operations need step-up). */
+    const approve = async (id: string) => {
+      if (!owner) {
+        owner = await login(t);
+        secret = (await owner.agent.post('/api/v1/auth/totp/enroll').set('x-csrf-token', owner.csrf)).body.secret as string;
+        expect((await owner.agent.post('/api/v1/auth/totp/verify').set('x-csrf-token', owner.csrf).send({ code: totp(secret) })).status).toBe(204);
+      }
+      const res = await owner.agent.post(`/api/v1/approvals/${id}/approve`).set('x-csrf-token', owner.csrf).send({ totpCode: totp(secret) });
+      expect(res.status).toBe(200);
+    };
+
+    it('the refusal asks the PO with the files and the diff; approving pushes exactly that change with a workflows token', async () => {
+      grantWorkflows(true);
+      const { task } = await completedTask();
+      h.answerWorkflowChanges(changes);
+      refuse();
+      await deliver();
+      const row = await taskRow(task.id);
+      expect(row.status).toBe('BLOCKED');
+      expect(row.blocked_reason).toMatch(/^PR_POLICY: WORKFLOWS_CHANGED .*Product Owner/);
+      const [ask] = await pending(task.id);
+      expect(ask).toMatchObject({ status: 'pending', bound_sha: H });
+      expect(ask!.summary).toContain('.github/workflows/ci.yml');
+      expect(ask!.details).toMatchObject({ operation: 'workflow_change', headSha: H, files: [CI], diff: '+on: push\n' });
+
+      await approve(ask!.id);
+      await deliver();
+      const push = pushes().at(-1)!;
+      expect(push.body).toMatchObject({ expectedLocalSha: H, approvedWorkflowFiles: [{ path: CI.path, blobSha: CI.blobSha }] });
+      expect(fake.minted.find((m) => m.token === push.body!.token)?.body).toMatchObject({ permissions: { contents: 'write', workflows: 'write' } });
+      expect((await taskRow(task.id)).status).toBe('PR_OPEN');
+    });
+
+    it('without the Workflows permission on the GitHub App, the approved push blocks and names the setting', async () => {
+      const { task } = await completedTask();
+      h.answerWorkflowChanges(changes);
+      refuse();
+      await deliver();
+      const [ask] = await pending(task.id);
+      await approve(ask!.id);
+      await deliver();
+      const row = await taskRow(task.id);
+      expect(row.status).toBe('BLOCKED');
+      expect(row.blocked_reason).toMatch(/^PR_POLICY: WORKFLOWS_PERMISSION .*Workflows/);
+    });
+
+    it('a new refusal for other content supersedes the pending approval', async () => {
+      const { task } = await completedTask();
+      h.answerWorkflowChanges(changes);
+      refuse();
+      await deliver();
+      await q("UPDATE tasks SET status = 'IMPLEMENTATION_COMPLETE', blocked_reason = NULL, status_before_block = NULL WHERE id = $1", [task.id]);
+      h.answerWorkflowChanges({ ...changes, files: [{ ...CI, blobSha: 'c'.repeat(40) }] });
+      refuse();
+      await t.app.get(PullRequestsService).ensure(task.id);
+      expect((await pending(task.id)).map((a) => [a.status, (a.details.files as { blobSha: string }[])[0]!.blobSha])).toEqual([
+        ['superseded', 'b'.repeat(40)], ['pending', 'c'.repeat(40)],
+      ]);
+    });
   });
 
   it("executor WORKFLOWS_CHANGED → the task is BLOCKED with reason 'PR_POLICY: WORKFLOWS_CHANGED …' and policy.denied audited", async () => {

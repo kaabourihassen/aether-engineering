@@ -182,6 +182,81 @@ async def test_a_commit_touching_github_workflows_is_refused_before_the_remote(
     assert len(git_remote.authorizations) == before
 
 
+def blob(storage: Storage, sha: str, path: str) -> str:
+    return git(f"--git-dir={storage.mirror(REPO)}", "rev-parse", f"{sha}:{path}")
+
+
+async def test_an_approved_workflow_change_is_pushed(storage: Storage, git_remote: GitRemote) -> None:
+    """IN-163: the PO approved exactly these workflow blobs, so the push goes through."""
+    ws, wid, g = await provisioned(storage, git_remote)
+    sha = commit(storage, wid, {".github/workflows/ci.yml": "on: push\n", "a.txt": "a\n"})
+    approved = [{"path": ".github/workflows/ci.yml", "blobSha": blob(storage, sha, ".github/workflows/ci.yml")}]
+    result = await Pusher(storage, g, ws).push(wid, push_req(git_remote, sha, approvedWorkflowFiles=approved))
+    assert result.remote_sha == sha
+    assert remote_sha(git_remote) == sha
+
+
+async def test_a_later_commit_that_keeps_the_approved_workflow_is_pushed(
+    storage: Storage, git_remote: GitRemote
+) -> None:
+    ws, wid, g = await provisioned(storage, git_remote)
+    first = commit(storage, wid, {".github/workflows/ci.yml": "on: push\n"})
+    approved = [{"path": ".github/workflows/ci.yml", "blobSha": blob(storage, first, ".github/workflows/ci.yml")}]
+    sha = commit(storage, wid, {"b.txt": "b\n"}, message="review fix")
+    result = await Pusher(storage, g, ws).push(wid, push_req(git_remote, sha, approvedWorkflowFiles=approved))
+    assert result.remote_sha == sha
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {".github/workflows/ci.yml": "on: [push, pull_request]\n"},  # a byte changed after the approval
+        {".github/workflows/release.yml": "on: push\n"},  # a workflow the PO never saw
+    ],
+)
+async def test_a_workflow_change_beyond_the_approval_is_refused(
+    storage: Storage, git_remote: GitRemote, change: dict[str, str]
+) -> None:
+    ws, wid, g = await provisioned(storage, git_remote)
+    first = commit(storage, wid, {".github/workflows/ci.yml": "on: push\n"})
+    approved = [{"path": ".github/workflows/ci.yml", "blobSha": blob(storage, first, ".github/workflows/ci.yml")}]
+    sha = commit(storage, wid, change, message="more")
+    req = push_req(git_remote, sha, approvedWorkflowFiles=approved)
+    assert await refused(Pusher(storage, g, ws), wid, req) == "WORKFLOWS_CHANGED"
+    assert remote_sha(git_remote) is None
+
+
+async def test_workflow_changes_lists_each_file_with_its_content_and_the_diff(
+    storage: Storage, git_remote: GitRemote
+) -> None:
+    ws, wid, g = await provisioned(storage, git_remote)
+    sha = commit(storage, wid, {".github/workflows/ci.yml": "on: push\njobs: {}\n", "a.txt": "a\n"})
+    out = await Pusher(storage, g, ws).workflow_changes(wid, sha)
+    assert out.head_sha == sha
+    assert [(f.path, f.change, f.blob_sha, f.content, f.truncated) for f in out.files] == [
+        (
+            ".github/workflows/ci.yml",
+            "added",
+            blob(storage, sha, ".github/workflows/ci.yml"),
+            "on: push\njobs: {}\n",
+            False,
+        )
+    ]
+    assert "+jobs: {}" in out.diff
+    assert "a.txt" not in out.diff
+    assert out.diff_truncated is False
+
+
+async def test_workflow_changes_refuses_a_head_that_is_not_the_branch_head(
+    storage: Storage, git_remote: GitRemote
+) -> None:
+    ws, wid, g = await provisioned(storage, git_remote)
+    commit(storage, wid, {".github/workflows/ci.yml": "on: push\n"})
+    with pytest.raises(ProblemError) as err:
+        await Pusher(storage, g, ws).workflow_changes(wid, "0" * 40)
+    assert err.value.code == "HEAD_MOVED"
+
+
 async def test_a_remote_branch_with_a_commit_we_do_not_have_is_conflict(
     storage: Storage, git_remote: GitRemote
 ) -> None:

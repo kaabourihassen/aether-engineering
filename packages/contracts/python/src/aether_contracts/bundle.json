@@ -1012,6 +1012,112 @@
             "minLength": 1,
             "maxLength": 200
           }
+        },
+        "approvedWorkflowFiles": {
+          "type": "array",
+          "maxItems": 50,
+          "description": "IN-163: the workflow files the Product Owner approved (path and blob id, null for a deletion). With it the push is allowed only when the .github/workflows paths changed since the fork point, and their blobs at the head, are exactly these; the token then also carries workflows:write.",
+          "items": {
+            "$ref": "#/$defs/WorkflowFileRef"
+          }
+        }
+      }
+    },
+    "WorkflowFileRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "blobSha"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "blobSha": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{40}$"
+        }
+      }
+    },
+    "WorkflowChangesResult": {
+      "type": "object",
+      "description": "IN-163: GET /v1/admin/workspaces/{id}/workflow-changes (service token). The .github/workflows files changed between the workspace's fork point and its task branch head, read from the git object store: each file's content at the head (at most 64 KiB, null for a deletion) and the unified diff (at most 256 KiB).",
+      "additionalProperties": false,
+      "required": [
+        "baseSha",
+        "headSha",
+        "files",
+        "diff",
+        "diffTruncated"
+      ],
+      "properties": {
+        "baseSha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "headSha": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "files": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "change",
+              "blobSha",
+              "content",
+              "truncated"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              },
+              "change": {
+                "type": "string",
+                "enum": [
+                  "added",
+                  "modified",
+                  "deleted"
+                ]
+              },
+              "blobSha": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[0-9a-f]{40}$"
+              },
+              "content": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 65536
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "diff": {
+          "type": "string",
+          "maxLength": 262144
+        },
+        "diffTruncated": {
+          "type": "boolean"
         }
       }
     },

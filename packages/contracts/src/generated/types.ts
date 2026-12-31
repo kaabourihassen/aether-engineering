@@ -1508,6 +1508,42 @@ export interface GitPushRequest {
    * @maxItems 100
    */
   protectedBranches: string[];
+  /**
+   * IN-163: the workflow files the Product Owner approved (path and blob id, null for a deletion). With it the push is allowed only when the .github/workflows paths changed since the fork point, and their blobs at the head, are exactly these; the token then also carries workflows:write.
+   *
+   * @maxItems 50
+   */
+  approvedWorkflowFiles?: WorkflowFileRef[];
+}
+/**
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "WorkflowFileRef".
+ */
+export interface WorkflowFileRef {
+  path: string;
+  blobSha: string | null;
+}
+/**
+ * IN-163: GET /v1/admin/workspaces/{id}/workflow-changes (service token). The .github/workflows files changed between the workspace's fork point and its task branch head, read from the git object store: each file's content at the head (at most 64 KiB, null for a deletion) and the unified diff (at most 256 KiB).
+ *
+ * This interface was referenced by `AetherContracts`'s JSON-Schema
+ * via the `definition` "WorkflowChangesResult".
+ */
+export interface WorkflowChangesResult {
+  baseSha: string;
+  headSha: string;
+  /**
+   * @maxItems 50
+   */
+  files: {
+    path: string;
+    change: 'added' | 'modified' | 'deleted';
+    blobSha: string | null;
+    content: string | null;
+    truncated: boolean;
+  }[];
+  diff: string;
+  diffTruncated: boolean;
 }
 /**
  * This interface was referenced by `AetherContracts`'s JSON-Schema

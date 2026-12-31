@@ -1,4 +1,4 @@
-import { assertContract, type ExecutionProfile, type GitPushRequest, type GitPushResult, type GitStatusResult, type WorkspaceProvisionRequest, type WorkspaceProvisionResult } from '@aether/contracts';
+import { assertContract, type ExecutionProfile, type GitPushRequest, type GitPushResult, type GitStatusResult, type WorkflowChangesResult, type WorkspaceProvisionRequest, type WorkspaceProvisionResult } from '@aether/contracts';
 import { Inject, Injectable } from '@nestjs/common';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 
@@ -55,6 +55,12 @@ export class ExecutorClient {
   async push(workspaceId: string, req: GitPushRequest): Promise<GitPushResult> {
     const res = await this.call('POST', `/v1/admin/workspaces/${encodeURIComponent(workspaceId)}/git:push`, assertContract('GitPushRequest', req), [], 120_000);
     return assertContract('GitPushResult', await res.json());
+  }
+
+  /** IN-163: the task branch's .github/workflows changes at `headSha` (contents and diff), for the PO's approval. */
+  async workflowChanges(workspaceId: string, headSha: string): Promise<WorkflowChangesResult> {
+    const res = await this.call('GET', `/v1/admin/workspaces/${encodeURIComponent(workspaceId)}/workflow-changes?headSha=${encodeURIComponent(headSha)}`, undefined);
+    return assertContract('WorkflowChangesResult', await res.json());
   }
 
   /** IN-144: merge the default branch into the task branch; a conflict changes nothing and is reported. */
