@@ -170,6 +170,7 @@ describe('pull request ensure (IN-79)', () => {
 
       await approve(ask!.id);
       await deliver();
+      await deliver(); // the lift, then the push it enqueues (IN-164)
       const push = pushes().at(-1)!;
       expect(push.body).toMatchObject({ expectedLocalSha: H, approvedWorkflowFiles: [{ path: CI.path, blobSha: CI.blobSha }] });
       expect(fake.minted.find((m) => m.token === push.body!.token)?.body).toMatchObject({ permissions: { contents: 'write', workflows: 'write' } });
@@ -184,6 +185,7 @@ describe('pull request ensure (IN-79)', () => {
       const [ask] = await pending(task.id);
       await approve(ask!.id);
       await deliver();
+      await deliver(); // the lift, then the push it enqueues (IN-164)
       const row = await taskRow(task.id);
       expect(row.status).toBe('BLOCKED');
       expect(row.blocked_reason).toMatch(/^PR_POLICY: WORKFLOWS_PERMISSION .*Workflows/);
@@ -214,6 +216,22 @@ describe('pull request ensure (IN-79)', () => {
     const [audit] = await q<{ data: Record<string, unknown> }>("SELECT data FROM audit.events WHERE action = 'policy.denied' AND subject_id = $1", [task.id]);
     expect(audit?.data).toMatchObject({ code: 'WORKFLOWS_CHANGED', operation: 'git.push' });
     expect(fake.pulls.filter((p) => p.repo === repo.full)).toHaveLength(0);
+  });
+
+  it('IN-164: the PO unblocking a task blocked at push pushes it again', async () => {
+    const { task, repo } = await completedTask();
+    h.answerNextPush({ status: 409, code: 'REMOTE_REJECTED', detail: 'GitHub refused the push: push declined due to repository rule violations' });
+    await deliver();
+    const blocked = await taskRow(task.id);
+    expect(blocked.status).toBe('BLOCKED');
+    const owner = await login(t);
+    const res = await owner.agent.post(`/api/v1/tasks/${task.id}/transitions`).set('x-csrf-token', owner.csrf).set('if-match', `"${blocked.version}"`)
+      .send({ to: 'IMPLEMENTATION_COMPLETE', reason: 'The repository rule was removed.' });
+    expect(res.status).toBe(200);
+    await deliver();
+    expect(pushes()).toHaveLength(2);
+    expect(fake.pulls.filter((p) => p.repo === repo.full)).toHaveLength(1);
+    expect((await taskRow(task.id)).status).toBe('PR_OPEN');
   });
 
   it("executor CONFLICT → BLOCKED with 'PR_POLICY: CONFLICT …'", async () => {
