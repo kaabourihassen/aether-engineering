@@ -60,6 +60,14 @@ export class ReaperService implements OnApplicationBootstrap, OnApplicationShutd
 
       for (const run of expired) {
         const actor = { type: 'system', component: 'reaper' } as const;
+        // IN-162: the PO asked this run to stop; a worker that never reported is not a reason to run it again.
+        if (run.directive === 'cancel') {
+          const cancelled = await this.runs.setStatus(tx, run, 'CANCELLED', { finishedAt: new Date() });
+          await this.audit.append(tx, { actor, action: 'run.cancelled', subject: { type: 'agent_run', id: run.id }, data: { reason: 'lease expired after a cancel request', attempt: run.attempt } });
+          await this.runs.notifyCompleted(tx, cancelled);
+          result.lost.push(run.id);
+          continue;
+        }
         const lost = await this.runs.setStatus(tx, run, 'LOST', { finishedAt: new Date(), error: { class: 'TRANSIENT_INFRA', code: 'LEASE_EXPIRED', message: `Worker ${run.workerId} stopped heartbeating` } });
         await this.audit.append(tx, { actor, action: 'run.lost', subject: { type: 'agent_run', id: run.id }, data: { workerId: run.workerId, attempt: run.attempt } });
         result.lost.push(run.id);

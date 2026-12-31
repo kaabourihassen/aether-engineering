@@ -8,6 +8,7 @@ import { vi } from 'vitest';
 import { drainGithubSync, waitingGithubSyncJobIds } from '../support/drain-queue.js';
 import { claim, complete } from './runtime-sim.js';
 import { WorkflowService } from '../../src/workflow/workflow.service.js';
+import { approvedArchitectureDecisions } from '../../src/tasks/po-notes.js';
 import { H, usePrHarness } from './pr-harness.js';
 
 /** M5a (IN-87..IN-91): Code Reviewer runs, their records and what they do to the task. */
@@ -292,6 +293,37 @@ describe('change cycles (IN-90)', () => {
     const [dev] = await q<{ input: Record<string, unknown> }>(
       "SELECT input FROM agent_runs WHERE task_id = $1 AND purpose = 'implementation' ORDER BY queued_at DESC LIMIT 1", [task.id]);
     expect(dev!.input.approvedArchitectureDecisions).toEqual([expect.objectContaining({ summary: 'ADR: ADR-001 (revised): npm workspaces', approvedAt: expect.any(String) })]);
+  });
+
+  it("the review's input carries the project's approved architecture decisions (IN-161)", async () => {
+    const { run } = await underReview();
+    expect(run.input).toHaveProperty('approvedArchitectureDecisions');
+  });
+
+  it('IN-161: each approved ADR carries its decision, and an ADR that an approved revision replaced is left out', async () => {
+    const { task } = await underReview();
+    const [po] = await q<{ id: string }>('SELECT id FROM users ORDER BY created_at LIMIT 1');
+    const [gen] = await q<{ id: string }>('SELECT gen_random_uuid() AS id');
+    const original = gen!.id;
+    const adr = (title: string, decision: string) => ({ title, context: 'c', decision, consequences: 'q', alternatives: [] });
+    const rows: [string, string, Record<string, unknown>][] = [
+      [original, 'ADR: ADR-002: Fastify', { adr: adr('ADR-002: Fastify', 'Use Fastify 5.') }],
+      ['', 'ADR: ADR-002 (revised): Express 5', { revision: { adr: adr('ADR-002 (revised): Express 5', 'Use Express 5 with TypeScript.'), supersedesDocumentId: original } }],
+      ['', 'ADR: ADR-003: tenants', { adr: adr('ADR-003: tenants', 'x'.repeat(10_000)) }],
+    ];
+    for (const [subject, summary, details] of rows) {
+      await q(
+        `INSERT INTO approvals (id, project_id, kind, subject_type, subject_id, summary, details, status, requested_by, decided_by, decided_at)
+         SELECT gen_random_uuid(), project_id, 'architecture', 'memory_document', COALESCE(NULLIF($2, '')::uuid, gen_random_uuid()), $3, $4::jsonb, 'approved',
+                '{"type":"agent","agentKey":"architect"}', $5::uuid, now()
+         FROM tasks WHERE id = $1`,
+        [task.id, subject, summary, JSON.stringify(details), po!.id],
+      );
+    }
+    const decisions = await approvedArchitectureDecisions(h.t.app.get<Db>(DB), task.projectId);
+    expect(decisions.map((d) => d.summary).sort()).toEqual(['ADR: ADR-002 (revised): Express 5', 'ADR: ADR-003: tenants']);
+    expect(decisions.find((d) => d.summary.includes('revised'))).toMatchObject({ decision: 'Use Express 5 with TypeScript.' });
+    expect(decisions.find((d) => d.summary.includes('ADR-003'))!.decision!.length).toBeLessThanOrEqual(4000);
   });
 
   it('after the developer completes again, the re-review targets the new SHA', async () => {

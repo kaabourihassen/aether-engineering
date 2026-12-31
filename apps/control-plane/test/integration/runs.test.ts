@@ -188,6 +188,20 @@ describe('walking skeleton protocol (control plane side)', () => {
     expect(rows).toHaveLength(1);
   });
 
+  it('IN-162: a run the PO asked to cancel whose lease then expires is CANCELLED, not retried', async () => {
+    const run = await createRun();
+    await claim(run.id);
+    const asked = await po.agent.post(`/api/v1/runs/${run.id}/cancel`).set('x-csrf-token', po.csrf);
+    expect(asked.status).toBe(200);
+    await infra.ownerPool.query(`UPDATE agent_runs SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [run.id]);
+    const reaped = await t.app.get(ReaperService).reap();
+    expect(reaped.retried).toEqual([]);
+    const attempts = (await po.agent.get(`/api/v1/runs?rootRunId=${run.id}`)).body.items;
+    expect(attempts.map((a: { attempt: number; status: string }) => [a.attempt, a.status])).toEqual([[1, 'CANCELLED']]);
+    const { rows } = await infra.ownerPool.query('SELECT job_id FROM dead_letters WHERE job_id = $1', [run.id]);
+    expect(rows).toHaveLength(0);
+  });
+
   // M7c (doc 14 §4 "Redis restart … no lost runs"): a run whose BullMQ job is gone (Redis lost it) would stay QUEUED forever.
   /** Dispatches pending outbox rows, then makes the run and its dispatch look older than the redispatch threshold. */
   async function dispatchedAndAged(runId: string) {

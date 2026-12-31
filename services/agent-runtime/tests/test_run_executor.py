@@ -214,6 +214,49 @@ async def test_lost_lease_abandons_attempt_without_reporting(executor: RunExecut
     assert complete.call_count == 0
 
 
+def refused_by_the_executor(executor: RunExecutor, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The agent's next executor call is refused RUN_NOT_ACTIVE, as when a cancel revoked the run's token there."""
+    from aether_runtime.agents.base import LeaseLost
+
+    class Refused:
+        async def run(self, ctx: Any) -> dict[str, Any]:
+            raise LeaseLost("RUN_NOT_ACTIVE: the run's capability was revoked")
+
+    monkeypatch.setattr(executor._registry, "create", lambda spec: Refused())
+
+
+@respx.mock
+async def test_an_executor_refusal_after_a_cancel_reports_cancelled(
+    executor: RunExecutor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """IN-162: a cancel revokes the token at the executor before the next heartbeat carries the directive; the run
+    asks the control plane once and reports `cancelled` instead of vanishing (which made the reaper retry it)."""
+    refused_by_the_executor(executor, monkeypatch)
+    respx.post(f"{BASE}/internal/v1/runs/{RUN_ID}/claim").mock(return_value=httpx.Response(200, json=claim_body()))
+    respx.post(f"{BASE}/internal/v1/runs/{RUN_ID}/heartbeat").mock(side_effect=[heartbeat_ok(), heartbeat_ok("cancel")])
+    respx.post(f"{BASE}/internal/v1/runs/{RUN_ID}/events").mock(return_value=httpx.Response(202, json={}))
+    complete = respx.post(f"{BASE}/internal/v1/runs/{RUN_ID}/complete").mock(return_value=httpx.Response(200, json={}))
+
+    assert await executor.process(job()) == "completed"
+    assert json.loads(complete.calls[0].request.content)["status"] == "cancelled"
+
+
+@respx.mock
+async def test_an_executor_refusal_with_the_lease_really_lost_still_abandons(
+    executor: RunExecutor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refused_by_the_executor(executor, monkeypatch)
+    respx.post(f"{BASE}/internal/v1/runs/{RUN_ID}/claim").mock(return_value=httpx.Response(200, json=claim_body()))
+    respx.post(f"{BASE}/internal/v1/runs/{RUN_ID}/heartbeat").mock(
+        side_effect=[heartbeat_ok(), httpx.Response(409, json={"code": "LEASE_LOST"})]
+    )
+    respx.post(f"{BASE}/internal/v1/runs/{RUN_ID}/events").mock(return_value=httpx.Response(202, json={}))
+    complete = respx.post(f"{BASE}/internal/v1/runs/{RUN_ID}/complete")
+
+    assert await executor.process(job()) == "abandoned"
+    assert complete.call_count == 0
+
+
 @respx.mock
 async def test_control_plane_down_at_claim_propagates_so_the_queue_retries(executor: RunExecutor) -> None:
     respx.post(f"{BASE}/internal/v1/runs/{RUN_ID}/claim").mock(return_value=httpx.Response(503))
