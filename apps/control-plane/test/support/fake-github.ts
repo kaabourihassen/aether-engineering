@@ -199,6 +199,9 @@ export class FakeGithub {
           if (b.repository_ids?.some((id) => !own.includes(id))) {
             return send(422, { message: 'There is at least one repository that does not exist or is not accessible to the parent installation.' });
           }
+          // As GitHub does: a token cannot ask for a permission the installation was not granted.
+          const missing = Object.keys(b.permissions ?? {}).filter((k) => !(k in inst.permissions));
+          if (missing.length) return send(422, { message: `The permissions requested are not granted to this installation: ${missing.join(', ')}` });
           const token = `ghs_${randomBytes(18).toString('hex')}`;
           this.tokens.set(token, { installationId: inst.id, repositoryIds: b.repository_ids ?? null, permissions: b.permissions ?? inst.permissions });
           this.minted.push({ token, body });

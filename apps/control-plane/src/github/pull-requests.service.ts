@@ -1,14 +1,18 @@
 import { createHash } from 'node:crypto';
 import type { ImplementationReport } from '@aether/contracts';
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Actor } from '../audit/audit-hash.js';
 import { AuditService } from '../audit/audit.service.js';
 import { newId } from '../common/ids.js';
 import { problems } from '../common/problem.js';
+import { ApprovalsService } from '../approvals/approvals.service.js';
 import { DB, type Db } from '../database/database.module.js';
+import { retryOnConflict } from '../database/tx-retry.js';
+import { OutboxService } from '../outbox/outbox.service.js';
 import {
-  acceptanceCriteria, agentRuns, agents, githubInstallations, prCommits, pullRequests, type PullRequestRow, repositories, tasks, testRuns, workspaces,
+  acceptanceCriteria, agentRuns, agents, approvals, githubInstallations, prCommits, pullRequests, type PullRequestRow, repositories, type TaskRow, tasks, testRuns,
+  workspaces,
 } from '../database/schema.js';
 import { ExecutorClient, ExecutorRejected } from '../workspaces/executor.client.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
@@ -19,6 +23,30 @@ import { GithubSyncQueue } from './github-sync.queue.js';
 import { prTitle, renderPrBody } from './pr-body.js';
 
 const DIFF_LIMIT = 2 * 1024 * 1024;
+/** IN-163: the effect that lifts a task blocked on a workflow change once the PO approved it. */
+const WORKFLOW_APPROVED = 'github.workflow_change.approved';
+export const WORKFLOW_CHANGE = 'workflow_change';
+const WORKFLOWS_PERMISSION =
+  'the GitHub App cannot push workflow files: give it the Workflows "Read and write" permission (GitHub → Settings → Developer settings → ' +
+  'GitHub Apps → Permissions & events), accept the new permission on the installation, then unblock the task';
+
+export interface WorkflowFileRef { path: string; blobSha: string | null }
+
+/** IN-163: the workflow files of the task's latest approved workflow change, or null when the PO approved none. */
+export async function approvedWorkflowFiles(db: Pick<Db, 'select'>, taskId: string): Promise<WorkflowFileRef[] | null> {
+  const [a] = await db
+    .select({ details: approvals.details })
+    .from(approvals)
+    .where(and(
+      eq(approvals.subjectType, 'task'), eq(approvals.subjectId, taskId), eq(approvals.kind, 'sensitive_operation'), eq(approvals.status, 'approved'),
+      sql`${approvals.details}->>'operation' = ${WORKFLOW_CHANGE}`,
+    ))
+    .orderBy(desc(approvals.decidedAt))
+    .limit(1);
+  const files = (a?.details as { files?: { path?: unknown; blobSha?: unknown }[] } | undefined)?.files;
+  if (!Array.isArray(files)) return null;
+  return files.map((f) => ({ path: String(f.path), blobSha: typeof f.blobSha === 'string' ? f.blobSha : null }));
+}
 
 export const GITHUB_SYNC: Actor = { type: 'system', component: 'github-sync' };
 
@@ -67,11 +95,61 @@ export class PullRequestsService implements OnModuleInit {
     private readonly audit: AuditService,
     private readonly hooks: WorkflowHooks,
     private readonly queue: GithubSyncQueue,
+    private readonly approvals: ApprovalsService,
+    private readonly outbox: OutboxService,
   ) {}
 
   onModuleInit(): void {
     // IN-82: the relay runs effects inside its claim transaction; the push and the GitHub calls run on the queue.
     this.hooks.onEffect('github.pr.ensure', (p) => this.queue.add({ kind: 'ensure', taskId: String(p.taskId) }));
+    this.hooks.onApprovalDecided(async (tx, a) => {
+      if (a.kind !== 'sensitive_operation' || a.status !== 'approved' || a.subjectType !== 'task' || !a.decidedBy) return;
+      if ((a.details as { operation?: unknown }).operation !== WORKFLOW_CHANGE) return;
+      await this.outbox.enqueue(tx, { type: WORKFLOW_APPROVED, destination: `workflow:${WORKFLOW_APPROVED}`, payload: { approvalId: a.id } });
+    });
+    this.hooks.onEffect(WORKFLOW_APPROVED, (p) => this.workflowApproved(String(p.approvalId)));
+  }
+
+  /** IN-163: the PO approved the workflow change: the block is lifted and the branch pushed with it. */
+  async workflowApproved(approvalId: string): Promise<void> {
+    const [a] = await this.db.select().from(approvals).where(eq(approvals.id, approvalId));
+    if (!a || a.status !== 'approved' || !a.decidedBy) return;
+    const lifted = await retryOnConflict(() => this.db.transaction(async (tx) => {
+      const [task] = await tx.select().from(tasks).where(eq(tasks.id, a.subjectId)).for('update');
+      if (task?.status !== 'BLOCKED' || task.statusBeforeBlock !== 'IMPLEMENTATION_COMPLETE' || !task.blockedReason?.startsWith('PR_POLICY: WORKFLOWS_CHANGED')) return false;
+      await this.workflow.transition({
+        taskId: task.id, to: 'IMPLEMENTATION_COMPLETE', actor: { type: 'human', userId: a.decidedBy! }, expectedVersion: task.version, approvalId: a.id,
+        reason: a.decisionNote?.trim() || 'The Product Owner approved the workflow change.',
+      }, tx);
+      return true;
+    }));
+    if (lifted) await this.queue.add({ kind: 'ensure', taskId: a.subjectId });
+  }
+
+  /** IN-163: asks the PO to approve the workflow files at `head` (an older pending ask of the task is superseded). */
+  private async askWorkflowApproval(task: TaskRow, workspaceId: string, head: string): Promise<void> {
+    const changes = await this.executor.workflowChanges(workspaceId, head);
+    const files = changes.files.map((f: { path: string }) => f.path);
+    await retryOnConflict(() => this.db.transaction(async (tx) => {
+      const live = await tx
+        .select({ id: approvals.id, details: approvals.details })
+        .from(approvals)
+        .where(and(
+          eq(approvals.subjectType, 'task'), eq(approvals.subjectId, task.id), eq(approvals.kind, 'sensitive_operation'), eq(approvals.status, 'pending'),
+          sql`${approvals.details}->>'operation' = ${WORKFLOW_CHANGE}`,
+        ))
+        .for('update');
+      const same = (d: unknown) => JSON.stringify((d as { files?: unknown }).files) === JSON.stringify(changes.files);
+      if (live.some((l) => same(l.details))) return;
+      if (live.length) {
+        await tx.update(approvals).set({ status: 'superseded' }).where(inArray(approvals.id, live.map((l) => l.id)));
+      }
+      await this.approvals.request(tx, {
+        projectId: task.projectId, kind: 'sensitive_operation', subjectType: 'task', subjectId: task.id, boundSha: head, requestedBy: GITHUB_SYNC,
+        summary: `Workflow change in ${task.key}: ${files.join(', ')}`.slice(0, 500),
+        details: { operation: WORKFLOW_CHANGE, taskKey: task.key, ...changes },
+      });
+    }));
   }
 
   async ensure(taskId: string): Promise<void> {
@@ -121,12 +199,26 @@ export class PullRequestsService implements OnModuleInit {
         .where(and(eq(pullRequests.repositoryId, repo.id), eq(pullRequests.headBranch, ws.branch), eq(pullRequests.state, 'open')))
         .limit(1);
       if (known) await this.db.insert(prCommits).values({ pullRequestId: known.id, sha: head, runId: run.id, pushedAt: startedAt }).onConflictDoNothing();
+      // IN-163: a workflow change the PO approved goes out with a token that may push workflows, and only as approved.
+      const workflowFiles = await approvedWorkflowFiles(this.db, taskId);
+      let pushToken: string;
       try {
-        const pushToken = await broker.token({ ...scope, permissions: { contents: 'write' } });
+        pushToken = await broker.token({ ...scope, permissions: workflowFiles ? { contents: 'write', workflows: 'write' } : { contents: 'write' } });
+      } catch (err) {
+        if (workflowFiles && err instanceof GithubError && err.status === 422) throw new PolicyRefusal('WORKFLOWS_PERMISSION', WORKFLOWS_PERMISSION);
+        throw err;
+      }
+      try {
         await this.executor.push(ws.id, {
           branch: ws.branch, expectedLocalSha: head, token: pushToken, defaultBranch: repo.defaultBranch, protectedBranches: repo.protectedBranches,
+          ...(workflowFiles ? { approvedWorkflowFiles: workflowFiles } : {}),
         });
       } catch (err) {
+        if (err instanceof ExecutorRejected && err.code === 'WORKFLOWS_CHANGED') {
+          if (workflowFiles && err.detail.startsWith('GitHub refused')) throw new PolicyRefusal('WORKFLOWS_PERMISSION', WORKFLOWS_PERMISSION);
+          await this.askWorkflowApproval(task, ws.id, head);
+          throw new PolicyRefusal(err.code, `${err.detail}; it is waiting on the approvals page`);
+        }
         if (err instanceof ExecutorRejected) throw new PolicyRefusal(err.code || `HTTP_${err.status}`, err.detail);
         throw err;
       }

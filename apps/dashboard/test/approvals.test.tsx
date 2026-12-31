@@ -196,4 +196,22 @@ describe('approval centre (Task 7)', () => {
       expect(await axeViolations(container)).toEqual([]);
     });
   });
+
+  it('shows a workflow change with each file and the diff, inert (IN-163)', async () => {
+    const details = {
+      operation: 'workflow_change', taskKey: 'LW-73', headSha: 'a'.repeat(40), baseSha: 'b'.repeat(40),
+      files: [{ path: '.github/workflows/ci.yml', change: 'added', blobSha: 'c'.repeat(40), content: 'on: push\njobs:\n  test: {}\n<script>x</script>\n', truncated: false }],
+      diff: '+on: push\n', diffTruncated: false,
+    };
+    serve(() => ({ ...approval({ kind: 'sensitive_operation', subjectType: 'task', summary: 'Workflow change in LW-73: .github/workflows/ci.yml', details }), subject: null }), () => HttpResponse.json(approval()));
+    const { container } = renderApp(`/approvals/${A1}`);
+    const review = await screen.findByRole('region', { name: 'Workflow change' });
+    expect(review).toHaveTextContent('.github/workflows/ci.yml');
+    expect(review).toHaveTextContent('added');
+    expect(review).toHaveTextContent('<script>x</script>');
+    expect(within(review).getByLabelText('Diff')).toHaveTextContent('+on: push');
+    expect(container.querySelector('script')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
 });

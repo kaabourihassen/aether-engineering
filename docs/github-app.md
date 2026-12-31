@@ -16,7 +16,7 @@ The manifest (`infra/github/app-manifest.json`) asks for exactly these (doc 10 �
 | Checks | Read |
 | Commit statuses | Read |
 | Issues | Read (optional) |
-| **Workflows** | **None**: GitHub then rejects any push that changes `.github/workflows/*` |
+| **Workflows** | **Read and write**, used only after the Product Owner approves a workflow change with TOTP (IN-163). Only the push and the merge of that task get a token with it, and the executor pushes only the exact files approved. Without it, an approved change blocks with `WORKFLOWS_PERMISSION` |
 | **Administration** | **None**: the App cannot change branch protection or repository settings |
 
 Events: `installation` and `installation_repositories` (GitHub always sends both to Apps, so the manifest does not list them; listing them makes GitHub reject it), `pull_request`, `pull_request_review`, `pull_request_review_comment`, `push`, `check_suite`, `check_run`, `status`.
@@ -26,7 +26,7 @@ Events: `installation` and `installation_repositories` (GitHub always sends both
 1. Edit `infra/github/app-manifest.json`:
    - set `hook_attributes.url` to the public URL of your tunnel, or set `"active": false` and skip webhooks (the M4c reconciler polls);
    - set `name` to something unique on GitHub.
-2. Go to **Settings → Developer settings → GitHub Apps → New GitHub App**. To use the manifest flow instead, post the manifest to `https://github.com/settings/apps/new` (or `https://github.com/organizations/<org>/settings/apps/new`). Either way, check that the permissions match the table above and that Workflows and Administration are **No access**.
+2. Go to **Settings → Developer settings → GitHub Apps → New GitHub App**. To use the manifest flow instead, post the manifest to `https://github.com/settings/apps/new` (or `https://github.com/organizations/<org>/settings/apps/new`). Either way, check that the permissions match the table above and that Administration is **No access**.
 3. Note the **App ID** and the **slug** (the last part of the App's URL).
 
 ## 2. Give the control plane its credentials
@@ -76,7 +76,7 @@ The workspace of a GitHub repository is fetched with a short-lived `contents: re
 
 When a developer task reaches `IMPLEMENTATION_COMPLETE`, Aether itself delivers the work; the agent never pushes:
 
-1. The executor pushes the task branch (`feature/AE-142-add-invoice-csv-export`) with a `contents: write` token limited to the repository. It never force-pushes, and it refuses the default branch, any branch in the repository's `protectedBranches`, a branch that is not the task's own, and any change under `.github/workflows` (a human must make that change).
+1. The executor pushes the task branch (`feature/AE-142-add-invoice-csv-export`) with a `contents: write` token limited to the repository. It never force-pushes, and it refuses the default branch, any branch in the repository's `protectedBranches`, a branch that is not the task's own, and any change under `.github/workflows` that the Product Owner has not approved. A refused workflow change opens a **Workflow change** approval that shows each file and the diff. Approving it with TOTP pushes exactly those files (IN-163).
 2. Aether opens the pull request to the default branch, or updates the one already open for the branch. The body follows doc 10 §6: the "Tests executed" table is read from the stored test runs on the pushed commit, never from the agent's report.
 3. The task moves to `PR_OPEN`. `GET /api/v1/tasks/{id}/pull-request` shows the pull request and `GET /api/v1/pull-requests/{id}/diff` its diff.
 
@@ -112,3 +112,13 @@ Reviews from Aether's agents (M5) are posted as a single GitHub review with inli
 
 1. Generate a new one with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))" > infra/compose/secrets/github_webhook_secret`.
 2. Restart the control plane, then paste the new secret into the App's webhook settings straight away. Deliveries signed with the old secret are rejected with 401 until you do; GitHub's **Redeliver** button resends them.
+
+## Workflow changes (IN-163)
+
+Agents write workflow files like any other file, but a workflow change reaches GitHub only through an approval:
+
+1. The push is refused with `WORKFLOWS_CHANGED`. The task blocks, and a **Workflow change** approval appears. It shows every changed file under `.github/workflows`, its content and the diff.
+2. Approve it with your TOTP code. The block is lifted and the branch is pushed with a token that carries `workflows: write` for that repository only. The executor checks that the workflow files at the head are byte for byte the approved ones.
+3. Any later change to a workflow file of the task (a review fix, say) is refused again and opens a new approval. The older one is superseded.
+
+This needs the App's **Workflows: Read and write** permission. To add it to an existing App, open **Settings → Developer settings → GitHub Apps → (the App) → Permissions & events**, set Workflows to **Read and write**, and save. Then accept the new permission on the installation (**Settings → Applications → Installed GitHub Apps → Configure**). Until both are done, an approved change blocks with `WORKFLOWS_PERMISSION`.

@@ -48,6 +48,7 @@ export interface ContractTypes {
   ExecResult: T.ExecResult;
   GitPushRequest: T.GitPushRequest;
   GitPushResult: T.GitPushResult;
+  WorkflowChangesResult: T.WorkflowChangesResult;
   GitStatusResult: T.GitStatusResult;
   GitDiffRequest: T.GitDiffRequest;
   GitDiffResult: T.GitDiffResult;

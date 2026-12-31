@@ -12,7 +12,7 @@ from __future__ import annotations
 import fnmatch
 import logging
 
-from aether_contracts import GitPushRequest, GitPushResult
+from aether_contracts import GitPushRequest, GitPushResult, WorkflowChangesResult
 
 from .errors import NotFound, PushRefused, Upstream
 from .git import Git
@@ -21,6 +21,9 @@ from .workspaces import Workspaces
 
 log = logging.getLogger("aether_executor.push")
 WORKFLOWS = ".github/workflows/"
+MAX_FILE = 64 * 1024
+MAX_DIFF = 256 * 1024
+MAX_FILES = 50
 
 
 class Pusher:
@@ -48,12 +51,15 @@ class Pusher:
             head = (await self.git.run([gd, "rev-parse", "--verify", f"{ref}^{{commit}}"])).stdout.strip()
             if head != req.expected_local_sha:
                 raise PushRefused("HEAD_MOVED", f"the branch head is {head}, not {req.expected_local_sha}")
-            diff = [gd, "diff", "--name-only", "--no-renames", "-z", base, head]  # a rename lists both paths
-            changed = (await self.git.run(diff)).stdout.split("\0")
-            if any(path.startswith(WORKFLOWS) for path in changed):
-                raise PushRefused(
-                    "WORKFLOWS_CHANGED", "a commit changes .github/workflows; a human must make that change"
-                )
+            changed = await self._workflow_blobs(gd, base, head)
+            if changed:
+                approved = {f.path: f.blob_sha for f in req.approved_workflow_files or []}
+                if changed != approved:
+                    # IN-163: only the exact blobs the Product Owner approved go out.
+                    raise PushRefused(
+                        "WORKFLOWS_CHANGED",
+                        "a commit changes .github/workflows; the change needs the Product Owner's approval",
+                    )
             listed = await self.git.run([gd, "ls-remote", "--heads", "origin", ref], token=req.token, timeout_s=120)
             remote = next((line.split()[0] for line in listed.stdout.splitlines() if line.endswith(f"\t{ref}")), None)
             if remote == head:
@@ -80,6 +86,57 @@ class Pusher:
             await self._track(gd, branch, head)
             log.info("pushed workspace %s branch %s at %s", wid, branch, head)
             return GitPushResult.model_validate({"remoteSha": head, "created": True})
+
+    async def workflow_changes(self, workspace_id: str, head_sha: str) -> WorkflowChangesResult:
+        """IN-163: the workflow files the task changed, with their content at the head, for the PO's approval."""
+        wid = checked_id(workspace_id, "workspaceId")
+        base = self.workspaces.base_of(wid)
+        admin = self.git.admin_dir(wid)
+        if admin is None:
+            raise NotFound(f"workspace {wid} is not ready")
+        mirror = admin.parent.parent
+        branch = Workspaces.branch_of(admin)
+        gd = f"--git-dir={mirror}"
+        async with self.git.lock(mirror.name.removesuffix(".git")):
+            head = (await self.git.run([gd, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"])).stdout.strip()
+            if head != head_sha:
+                raise PushRefused("HEAD_MOVED", f"the branch head is {head}, not {head_sha}")
+            blobs = await self._workflow_blobs(gd, base, head)
+            files = []
+            for path in sorted(blobs)[:MAX_FILES]:
+                sha = blobs[path]
+                existed = (await self.git.run([gd, "cat-file", "-e", f"{base}:{path}"], check=False)).returncode == 0
+                content: str | None = None
+                truncated = False
+                if sha is not None:
+                    data, truncated = await self.git.capped(
+                        [gd, "cat-file", "blob", sha], cwd=mirror, max_bytes=MAX_FILE
+                    )
+                    content = data[:MAX_FILE].decode("utf-8", errors="replace")
+                change = "deleted" if sha is None else "modified" if existed else "added"
+                files.append(
+                    {"path": path, "change": change, "blobSha": sha, "content": content, "truncated": truncated}
+                )
+            diff = (await self.git.run([gd, "diff", "--no-renames", base, head, "--", WORKFLOWS])).stdout
+        return WorkflowChangesResult.model_validate(
+            {
+                "baseSha": base,
+                "headSha": head,
+                "files": files,
+                "diff": diff[:MAX_DIFF],
+                "diffTruncated": len(diff) > MAX_DIFF,
+            }
+        )
+
+    async def _workflow_blobs(self, gd: str, base: str, head: str) -> dict[str, str | None]:
+        """Each .github/workflows path changed since the fork point, with its blob at the head (None: deleted)."""
+        diff = [gd, "diff", "--name-only", "--no-renames", "-z", base, head]  # a rename lists both paths
+        changed = [p for p in (await self.git.run(diff)).stdout.split("\0") if p.startswith(WORKFLOWS)]
+        out: dict[str, str | None] = {}
+        for path in changed:
+            got = await self.git.run([gd, "rev-parse", "--verify", "--quiet", f"{head}:{path}"], check=False)
+            out[path] = got.stdout.strip() if got.returncode == 0 else None
+        return out
 
     async def _ancestor(self, gd: str, branch: str, remote: str, head: str, token: str) -> bool:
         """Whether the remote head is already in the local branch (fetched first when we lack the commit)."""

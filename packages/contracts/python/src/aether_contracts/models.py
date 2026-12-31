@@ -468,22 +468,37 @@ class ProtectedBranch(RootModel[str]):
     root: Annotated[str, Field(max_length=200, min_length=1)]
 
 
-class GitPushRequest(BaseModel):
+class WorkflowFileRef(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         populate_by_name=True,
     )
-    branch: Annotated[str, Field(max_length=100, min_length=1)]
-    expected_local_sha: Annotated[
-        str, Field(alias="expectedLocalSha", pattern="^[0-9a-f]{40}$")
-    ]
-    token: Annotated[str, Field(max_length=512, min_length=20)]
-    default_branch: Annotated[
-        str, Field(alias="defaultBranch", max_length=255, min_length=1)
-    ]
-    protected_branches: Annotated[
-        list[ProtectedBranch], Field(alias="protectedBranches", max_length=100)
-    ]
+    path: Annotated[str, Field(max_length=500, min_length=1)]
+    blob_sha: Annotated[str | None, Field(alias="blobSha", pattern="^[0-9a-f]{40}$")]
+
+
+class File(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    path: Annotated[str, Field(max_length=500, min_length=1)]
+    change: Literal["added", "modified", "deleted"]
+    blob_sha: Annotated[str | None, Field(alias="blobSha", pattern="^[0-9a-f]{40}$")]
+    content: Annotated[str | None, Field(max_length=65536)]
+    truncated: bool
+
+
+class WorkflowChangesResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    base_sha: Annotated[str, Field(alias="baseSha", pattern="^[0-9a-f]{40}$")]
+    head_sha: Annotated[str, Field(alias="headSha", pattern="^[0-9a-f]{40}$")]
+    files: Annotated[list[File], Field(max_length=50)]
+    diff: Annotated[str, Field(max_length=262144)]
+    diff_truncated: Annotated[bool, Field(alias="diffTruncated")]
 
 
 class GitPushResult(BaseModel):
@@ -497,7 +512,7 @@ class GitPushResult(BaseModel):
     ]
 
 
-class File(BaseModel):
+class File1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
         populate_by_name=True,
@@ -520,7 +535,7 @@ class GitStatusResult(BaseModel):
     base_sha: Annotated[str, Field(alias="baseSha", pattern="^[0-9a-f]{40}$")]
     ahead: Annotated[int, Field(ge=0)]
     dirty: bool
-    files: Annotated[list[File], Field(max_length=5000)]
+    files: Annotated[list[File1], Field(max_length=5000)]
     truncated: bool
     merge_conflicts: Annotated[
         list[MergeConflict] | None,
@@ -1813,6 +1828,32 @@ class WorkspaceProvisionRequest(BaseModel):
             alias="taskKey",
             description="The task's key (e.g. AE-142), for the Aether-Task commit trailer (doc 10 §6).",
             pattern="^[A-Z][A-Z0-9]{1,9}-[0-9]{1,9}$",
+        ),
+    ] = None
+
+
+class GitPushRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        populate_by_name=True,
+    )
+    branch: Annotated[str, Field(max_length=100, min_length=1)]
+    expected_local_sha: Annotated[
+        str, Field(alias="expectedLocalSha", pattern="^[0-9a-f]{40}$")
+    ]
+    token: Annotated[str, Field(max_length=512, min_length=20)]
+    default_branch: Annotated[
+        str, Field(alias="defaultBranch", max_length=255, min_length=1)
+    ]
+    protected_branches: Annotated[
+        list[ProtectedBranch], Field(alias="protectedBranches", max_length=100)
+    ]
+    approved_workflow_files: Annotated[
+        list[WorkflowFileRef] | None,
+        Field(
+            alias="approvedWorkflowFiles",
+            description="IN-163: the workflow files the Product Owner approved (path and blob id, null for a deletion). With it the push is allowed only when the .github/workflows paths changed since the fork point, and their blobs at the head, are exactly these; the token then also carries workflows:write.",
+            max_length=50,
         ),
     ] = None
 

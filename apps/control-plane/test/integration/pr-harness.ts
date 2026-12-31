@@ -41,6 +41,7 @@ const branchOf: Record<string, { full: string; branch: string }> = {};
 let executor: Server;
 /** IN-149: what the fake executor answers to git:update-base (null: 404, as an executor without the route). */
 let updateBaseAnswer: Record<string, unknown> | null = null;
+let workflowChanges: Record<string, unknown> = {};
 let infra: Infra;
 let fake: FakeGithub;
 let t: TestApp;
@@ -77,6 +78,9 @@ beforeAll(async () => {
       if (req.method === 'POST' && /^\/v1\/admin\/workspaces\/([^/]+)\/git:update-base$/.test(req.url!)) {
         return updateBaseAnswer ? json(200, updateBaseAnswer) : json(404, { type: 'about:blank', title: 'Not found', status: 404, code: 'NOT_FOUND' });
       }
+      if (req.method === 'GET' && /^\/v1\/admin\/workspaces\/([^/]+)\/workflow-changes\?headSha=[0-9a-f]{40}$/.test(req.url!)) {
+        return json(200, workflowChanges);
+      }
       const push = /^\/v1\/admin\/workspaces\/([^/]+)\/git:push$/.exec(req.url!);
       if (req.method === 'POST' && push) {
         if (pushAnswer) {
@@ -101,7 +105,7 @@ beforeAll(async () => {
   await new Promise<void>((r) => executor.listen(0, '127.0.0.1', r));
   fake = await new FakeGithub().start();
   fake.installations = [
-    { id: 301, account: { login: 'acme', type: 'Organization' }, permissions: { metadata: 'read', contents: 'write', pull_requests: 'write' }, events: ['push', 'pull_request'], repository_selection: 'selected' },
+    { id: 301, account: { login: 'acme', type: 'Organization' }, permissions: { metadata: 'read', contents: 'write', pull_requests: 'write', checks: 'read', statuses: 'read', issues: 'read' }, events: ['push', 'pull_request'], repository_selection: 'selected' },
   ];
   infra = await startInfra();
   t = await startApp(infra, { ...githubEnv(fake), EXECUTOR_URL: `http://127.0.0.1:${(executor.address() as AddressInfo).port}` });
@@ -200,6 +204,8 @@ async function testRun(workspaceId: string, suite: string, headSha: string, exit
     nextSeq: () => ++seq,
     answerUpdateBase: (a: Record<string, unknown> | null) => { updateBaseAnswer = a; },
     answerNextPush: (a: { status: number; code: string; detail: string }) => { pushAnswer = a; },
+    /** IN-163: what the fake executor answers for a workspace's workflow changes. */
+    answerWorkflowChanges: (a: Record<string, unknown>) => { workflowChanges = a; },
     /** The head the fake executor reports for a workspace (a new commit by the developer). */
     setHead: (workspaceId: string, sha: string) => { heads[workspaceId] = sha; },
     /** Tells the fake executor which fake-GitHub repository and branch a workspace pushes to (completedTask does this itself). */

@@ -7,6 +7,7 @@ import { approvals, githubInstallations, pullRequests, repositories, tasks, user
 import { OutboxService } from '../outbox/outbox.service.js';
 import { WorkflowHooks } from '../workflow/policy-hooks.js';
 import { WorkflowService } from '../workflow/workflow.service.js';
+import { approvedWorkflowFiles } from './pull-requests.service.js';
 import { WorkspacesService } from '../workspaces/workspaces.service.js';
 import { GithubApp } from './github-app.js';
 import { GithubError } from './github.client.js';
@@ -92,7 +93,10 @@ export class PullRequestMergeService implements OnModuleInit, OnApplicationBoots
     if (!row || row.repoId === null || !row.full || row.pr.state !== 'open' || row.pr.headSha !== a.a.boundSha) return; // T20 asks again
     const { client, broker } = this.github.require();
     try {
-      const token = await broker.token({ installationId: row.installationId, repositoryIds: [row.repoId], permissions: { contents: 'write', pull_requests: 'write' } });
+      // IN-163: GitHub merges a PR that changes workflows only with a token that may write them; the PO approved that change.
+      const permissions: Record<string, 'write'> = { contents: 'write', pull_requests: 'write' };
+      if (await approvedWorkflowFiles(this.db, a.a.subjectId)) permissions.workflows = 'write';
+      const token = await broker.token({ installationId: row.installationId, repositoryIds: [row.repoId], permissions });
       // A merge commit keeps the approved commits themselves in the default branch's history.
       await client.request('PUT', `/repos/${row.full}/pulls/${row.pr.number}/merge`, {
         auth: { token }, installationId: row.installationId, body: { sha: a.a.boundSha, merge_method: 'merge' },

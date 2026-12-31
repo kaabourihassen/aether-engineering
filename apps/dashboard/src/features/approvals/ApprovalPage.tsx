@@ -15,6 +15,7 @@ import { PlanReview } from './PlanReview';
 import { ReviseForm } from './ReviseForm';
 import { revisionOf, RevisionReview } from './RevisionReview';
 import { WithdrawForm } from './WithdrawForm';
+import { workflowChangeOf, WorkflowChangeReview } from './WorkflowChangeReview';
 
 export function ApprovalPage() {
   const { approvalId = '' } = useParams();
@@ -27,6 +28,7 @@ export function ApprovalPage() {
   const [withdrawn, setWithdrawn] = useState(false);
   const a = detail.data;
   const revision = a ? revisionOf(a.details) : null;
+  const workflowChange = a ? workflowChangeOf(a.details) : null;
   const revisable = a?.kind === 'architecture' && a.status === 'approved' && a.subject?.type === 'memory_document' && a.subject.status === 'active';
   return (
     <>
@@ -67,6 +69,7 @@ export function ApprovalPage() {
             ) : null}
           </dl>
           {revision ? <RevisionReview revision={revision} /> : null}
+          {workflowChange ? <WorkflowChangeReview change={workflowChange} /> : null}
           {a.status === 'pending' ? <DecisionForm approvalId={a.id} onConflict={setConflict} /> : null}
           {revisable ? <ReviseForm approvalId={a.id} /> : null}
           {a.kind === 'merge' && a.status === 'approved' && owner ? <WithdrawForm approvalId={a.id} onWithdrawn={() => setWithdrawn(true)} /> : null}
